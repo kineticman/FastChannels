@@ -80,6 +80,9 @@ REDIRECT_URL = (f'{SITE}/tve/adobetve/login?requestorId={REQUESTOR_ID}&resetTveS
 _LICENSE_URL = 'https://license.drm.indazn.com/widevine/v1/license'
 _IMAGE = 'https://image.discovery.indazn.com/ca/v3/{kind}/none/{id}/{fit}/center/center/none/80/400/300/png/image?brand=dazn'
 _APP_VERSION = '0.150.1-hotfix.f8b078689'
+# DAZN's license URL remembers this from the Playback request. With 'microsoft' it refuses
+# (403 10802) a Fire TV's challenge; any other value was accepted (issue #109, 2026-11-28).
+_MANUFACTURER = 'unknown'
 # The rail lists the free channels with no zone at all; a zone only adds
 # regional tiles (yes_national → YES National), so every zone comes from
 # the token's `geo` claim. (Was 'cle_cv', an Ohio zone from the build
@@ -454,7 +457,8 @@ class DaznTVEScraper(BaseScraper):
         asset = raw_url[len(SCHEME):].strip('/')
         streams = dict(self.cache.get('dazn_streams') or {})
         cached = streams.get(asset)
-        if cached and float(cached.get('exp') or 0) - time.time() > _STREAM_MARGIN:
+        if (cached and cached.get('mfr') == _MANUFACTURER
+                and float(cached.get('exp') or 0) - time.time() > _STREAM_MARGIN):
             return cached
         token, device_id = self._token()
         user = claims(token).get('user', '')
@@ -462,7 +466,7 @@ class DaznTVEScraper(BaseScraper):
         r = cffi_requests.get(PLAYBACK_URL, impersonate=IMPERSONATE, timeout=20, params={
             'AppVersion': _APP_VERSION, 'DrmType': 'WIDEVINE', 'Format': 'MPEG-DASH',
             'PlayerId': '@dazn/peng-html5-core/web/web', 'Platform': 'web', 'Model': 'unknown', 'Secure': 'true',
-            'Manufacturer': 'microsoft', 'PlayReadyInitiator': 'false', 'Capabilities': 'mta', 'AssetId': asset,
+            'Manufacturer': _MANUFACTURER, 'PlayReadyInitiator': 'false', 'Capabilities': 'mta', 'AssetId': asset,
             'MtaLanguageCode': '', 'LanguageCode': 'en',
             'SessionId': f'{int(time.time() * 1000)}-{user.split("-")[-1]}-{asset}-{uuid.uuid4().hex[:6].upper()}'},
             headers={'Authorization': f'Bearer {token}', 'Origin': SITE, 'Referer': SITE + '/', 'x-brand': 'DAZN',
@@ -482,6 +486,7 @@ class DaznTVEScraper(BaseScraper):
         manifest = pick['ManifestUrl'] + ('&' if '?' in pick['ManifestUrl'] else '?') + \
             f"{cdn.get('Name', 'dazn-token')}={quote(cdn.get('Value', ''), safe='')}"
         entry = {'manifest': manifest, 'la_url': pick.get('LaUrl') or _LICENSE_URL, 'user': user,
+                 'mfr': _MANUFACTURER,
                  'token_param': f"{cdn.get('Name', 'dazn-token')}={quote(cdn.get('Value', ''), safe='')}",
                  'exp': time.time() + float(cdn.get('ExpirySeconds') or 3600)}
         streams[asset] = entry
