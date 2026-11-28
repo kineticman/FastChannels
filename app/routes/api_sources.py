@@ -605,14 +605,15 @@ def espn_event_preview(source_id):
     if source.name != 'espn':
         return jsonify({'error': 'Not an ESPN source'}), 404
     from ..config_store import load_source_cache, persist_source_cache_updates
-    from ..scrapers.espn import (EVENT_END_GRACE_SECONDS, EVENT_PREVIEW_CACHE_KEY, EVENT_TEAMS_CACHE_KEY,
-                                 ESPNScraper, attach_event_teams, event_playable,
+    from ..scrapers.espn import (EVENT_END_GRACE_SECONDS, EVENT_PREVIEW_CACHE_KEY, EVENT_SERVICE_LABELS,
+                                 EVENT_TEAMS_CACHE_KEY, ESPNScraper, attach_event_teams, event_playable,
                                  event_preview_summary)
     cache = load_source_cache(source.id)
     summary = cache.get(EVENT_PREVIEW_CACHE_KEY)
     # Summaries saved before team filtering have no teams for the team picker.
     if (not isinstance(summary, dict) or _time.time() - float(summary.get('fetched_at') or 0) > 12 * 3600
-            or any('teams' not in e for e in summary.get('events') or [])):
+            or any('teams' not in e for e in summary.get('events') or [])
+            or summary.get('known_services') != list(EVENT_SERVICE_LABELS)):
         try:
             airings = [a for a in ESPNScraper(config=source.config or {})._candidate_event_airings()
                        if event_playable(a, source.config or {})]
@@ -855,7 +856,8 @@ def save_source_config(source_id):
         _toggle_enabled(old, key) != _toggle_enabled(current, key)
         for key in ('exclude_fast_channels', 'use_provider_numbers')
     )
-    espn_event_keys = ('include_espn_plus_events', 'include_acc_extra_events', 'include_sec_plus_events')
+    from ..scrapers.espn import EVENT_SERVICE_CONFIG_KEYS
+    espn_event_keys = tuple(EVENT_SERVICE_CONFIG_KEYS.values())
     espn_events_changed = source.name == 'espn' and (
         any(_toggle_enabled(old, key) != _toggle_enabled(current, key) for key in espn_event_keys)
         or _espn_event_filter(old) != _espn_event_filter(current)

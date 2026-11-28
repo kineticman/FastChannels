@@ -4235,8 +4235,8 @@
             <span class="espn-match" id="espn-match-${sourceId}" aria-live="polite"></span>
           </div>
           <div class="config-note">
-            Adds upcoming events as temporary channels with guide data. ESPN+ events need an ESPN account;
-            ACC Extra and SEC Plus events also play with a TV provider. Only events your sign-in can play are listed.
+            Adds upcoming events as temporary channels with guide data. ACC Extra, SEC Plus and ESPN on ABC events
+            play with a TV provider; the others need an ESPN account. Only events your sign-in can play are listed.
             Channels retire two hours after their scheduled end and are deleted a day later.
           </div>
           <div class="espn-services">
@@ -4249,6 +4249,11 @@
             <label><input type="checkbox" data-key="include_sec_plus_events"
                    ${String(values.include_sec_plus_events || 'false').toLowerCase() === 'true' ? 'checked' : ''}
                    onchange="espnEventsRefresh(${sourceId})">SEC Plus</label>
+            ${[['include_espn_unlimited_events', 'ESPN Unlimited'], ['include_espn_abc_events', 'ESPN on ABC'],
+               ['include_cw_sports_events', 'CW Sports'], ['include_espn_free_events', '@ESPN']].map(([key, label]) => `
+            <label><input type="checkbox" data-key="${key}"
+                   ${String(values[key] || 'false').toLowerCase() === 'true' ? 'checked' : ''}
+                   onchange="espnEventsRefresh(${sourceId})">${label}</label>`).join('')}
           </div>
           <div class="espn-filter" id="espn-filter-${sourceId}">
             <div class="espn-mode" role="radiogroup" aria-label="Sports">
@@ -4321,6 +4326,10 @@
         include_espn_plus_events: 'espn_plus',
         include_acc_extra_events: 'acc_extra',
         include_sec_plus_events: 'sec_plus',
+        include_espn_unlimited_events: 'espn_unlimited',
+        include_espn_abc_events: 'espn_abc',
+        include_cw_sports_events: 'cw_sports',
+        include_espn_free_events: 'espn_free',
       };
       return Object.entries(keys).filter(([key]) =>
         document.querySelector(`#source-config-${sourceId} [data-key="${key}"]`)?.checked

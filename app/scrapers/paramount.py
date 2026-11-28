@@ -569,6 +569,10 @@ class ParamountScraper(BaseScraper):
                 category = 'Movies'
             logo = c.get('filePathLogoSelected') or c.get('filePathLogo')
             name = (c.get('channelName') or slug).strip()
+            # Names like "Movies" or "Crime & Justice" need the brand to be told
+            # apart; Showtime is its own brand.
+            if slug not in SHOWTIME_SLUGS and not name.lower().startswith('paramount'):
+                name = f'Paramount+ {name}'
             out.append(ChannelData(
                 source_channel_id=f'{CHANNEL_PREFIX}{slug}',
                 name=name,
