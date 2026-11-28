@@ -55,6 +55,7 @@ from .fox_tve_proxy import (
     fox_tve_proxy_bp,
 )
 from .paramount_proxy import configure_paramount_proxy, paramount_proxy_bp
+from .plex_proxy import plex_proxy_bp, playlist_url as _plex_playlist_url
 from .free_networks_proxy import configure_free_networks_proxy, free_networks_proxy_bp, needs_proxy as _free_networks_needs_proxy
 from .warner_proxy import configure_warner_proxy, warner_proxy_bp
 
@@ -422,6 +423,7 @@ configure_paramount_proxy(
     channel_is_retired=_channel_is_retired,
 )
 play_bp.register_blueprint(paramount_proxy_bp)
+play_bp.register_blueprint(plex_proxy_bp)
 configure_free_networks_proxy(
     unavailable_response=_unavailable_response,
     gone_response=_gone_response,
@@ -3821,6 +3823,10 @@ def play(source_name: str, channel_id: str):
         return cnn_manifest_response(resolved_url, renew=lambda: _renew_cnn_stream(scraper, channel))
     if _is_hudl_master(resolved_url):
         return hudl_master_response(resolved_url)
+    # Plex ad-break segment URLs have no extension, which ends the stream in
+    # strict FFmpeg players; the proxy playlists add one (see plex_proxy).
+    if source_name == 'plex':
+        return redirect(_plex_playlist_url(resolved_url) or resolved_url, 302)
     return redirect(resolved_url, 302)
 
 
