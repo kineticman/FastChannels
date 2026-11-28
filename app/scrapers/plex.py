@@ -405,6 +405,9 @@ def _merge_luma_into_gaps(
 
 # ── Scraper ────────────────────────────────────────────────────────────────────
 
+_RESCRAPE_INTERVAL = 3600
+
+
 class PlexScraper(BaseScraper):
 
     source_name           = "plex"
@@ -1155,9 +1158,24 @@ class PlexScraper(BaseScraper):
                 logger.debug("[plex] resolved %s → %s… (after 429 retry)", channel_id, final[:60])
                 return final
 
-        if r.status_code in (400, 404, 410, 422, 504):
+        # A 404 here can mean our stored ID is stale rather than the channel
+        # gone: Plex has changed the server prefix in it before. Disabling on
+        # that would hide each channel someone tunes, so ask for a rescrape and
+        # leave the channel alone; the stream audit still catches dead ones.
+        if r.status_code == 404:
+            self._request_rescrape()
+            raise RuntimeError(f"[plex] manifest HTTP 404 for {channel_id}")
+        if r.status_code in (400, 410, 422, 504):
             raise StreamDeadError(format_http_reason("[plex] channel not playable", r.status_code, channel_id))
         raise RuntimeError(f"[plex] manifest HTTP {r.status_code} for {channel_id}")
+
+    def _request_rescrape(self) -> None:
+        """Have the play route queue a scrape, at most once an hour."""
+        now = time.time()
+        if now - float(self.config.get("rescrape_requested_at") or 0) < _RESCRAPE_INTERVAL:
+            return
+        self._update_config("rescrape_requested_at", now)
+        self._requested_rescrape = True
 
     def _audit_manifest_status(self, manifest_url: str) -> int:
         try:
