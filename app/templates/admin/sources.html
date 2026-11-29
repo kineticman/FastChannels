@@ -5156,7 +5156,10 @@
           Go to <a href="${escapeHtml(d.url)}" target="_blank" rel="noopener">${escapeHtml(d.url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''))}</a>
           and enter <b style="font-size:1.4em;letter-spacing:.15em;font-family:monospace">${escapeHtml(d.code)}</b>
           <span style="color:var(--text-muted)">— waiting…</span>
-          <button class="btn btn-cancel btn-sm" type="button" onclick="codeLinkCancel(${sourceId}, '${slug}', '${kind}')">Cancel</button>`;
+          <button class="btn btn-cancel btn-sm" type="button" onclick="codeLinkCancel(${sourceId}, '${slug}', '${kind}')">Cancel</button>
+          <div class="code-link-qr" style="width:160px;height:160px;background:#fff;border-radius:6px;padding:6px;box-sizing:border-box;margin:0.5rem 0 0.3rem"></div>
+          <div style="color:var(--text-muted)">On a phone? Scan to open the page, then enter the code above.</div>`;
+        renderQrCode(statusEl.querySelector('.code-link-qr'), d.url);
         _codeLinkPoll(sourceId, slug, sourceName, kind);
       } catch (e) {
         statusEl.innerHTML = '<span style="color:var(--danger-soft)">Network error getting a code.</span>';
