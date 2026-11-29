@@ -3423,9 +3423,10 @@ def play(source_name: str, channel_id: str):
 
     # Paramount+ matches: the AES-128 key needs the account's token, so the
     # playlists go through the proxy that routes key requests through us.
+    # Local CBS (local:*) needs it to hold the stream's session cookie.
     # Paramount+ Channels (channel:<slug>) are Widevine DASH and take the
     # normal resolve + 302 path below.
-    if source_name == 'paramount' and channel.source_channel_id.startswith('event:'):
+    if source_name == 'paramount' and channel.source_channel_id.startswith(('event:', 'local:')):
         from urllib.parse import quote as _quote
         encoded_id = _quote(channel.source_channel_id, safe='')
         return redirect(

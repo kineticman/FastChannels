@@ -562,6 +562,7 @@ def get_source_config(source_id):
         extra['paramount'] = {'signed_in': bool((saved.get('cookies') or {}).get('CBS_COM')),
                               'account_status': saved.get('account_status'),
                               'showtime_available': saved.get('showtime_available'),
+                              'plan': saved.get('plan'),
                               'signin_error': saved.get('signin_error')}
     from ..scrapers.viewlift_tve import VIEWLIFT_SOURCES
     if source.name in VIEWLIFT_SOURCES and scraper_cls:

@@ -5274,6 +5274,11 @@
         : (info.showtime_available === false
             ? 'Your plan doesn\'t include Showtime. Showtime East and West are added if you upgrade.'
             : 'Showtime East and West are added too if your plan includes Showtime.');
+      const localCbs = info.plan === 'premium'
+        ? 'Your Premium plan adds your local CBS station as a 24/7 channel.'
+        : (info.plan === 'essential'
+            ? 'Your Essential plan adds each NFL game on your local CBS station as a temporary channel (Paramount+ Premium also gets the station 24/7).'
+            : 'Premium adds your local CBS station as a 24/7 channel; Essential adds its NFL games as temporary channels.');
       return `
         <div class="config-title">Paramount+ Settings</div>
         <div class="config-subtitle" style="font-weight:600">Sign in</div>
@@ -5290,6 +5295,9 @@
           one per match in the next two days. They play in any player. Match channels retire an hour after the
           stream window ends and are deleted a day later.</div>
         ${_eventToggle('include_events', 'Include match channels', values)}
+        <div class="config-subtitle" style="margin-top:0.8rem">Local CBS</div>
+        <div class="config-note">${localCbs} Plays in any player. The station is picked from your server's location.</div>
+        ${_eventToggle('include_local', 'Include local CBS', values)}
         <div class="config-subtitle" style="margin-top:0.8rem">Paramount+ Channels</div>
         <div class="config-note">Paramount+'s regular 24/7 channels with a full guide: South Park, SpongeBob, Paw Patrol,
           CSI, Star Trek, RuPaul's Drag Race, sitcom, reality and movie channels. ${showtime}
