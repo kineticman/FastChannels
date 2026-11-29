@@ -1570,7 +1570,7 @@ def fox_one_link_login_start(source_id):
               'state': 'starting', 'message': 'Getting a sign-in link…', 'steps': []}
     _redis.from_url(current_app.config['REDIS_URL']).setex(STATUS_KEY, 900, json.dumps(status))
     get_signin_queue().enqueue('app.tve.link_login.run_link_login', 'foxone', None, login.mso_id, run_id,
-                             job_timeout=job_timeout('foxone'))
+                             job_timeout=job_timeout('foxone', login.mso_id))
     return jsonify(status)
 
 

@@ -1518,6 +1518,9 @@
       <h2>Sign in to FOX One</h2>
       <p id="foxone-login-status" style="margin-bottom:0.75rem;">Launching browser…</p>
       <div id="foxone-link-panel" style="display:none;margin-bottom:0.75rem;padding:0.8rem 0.9rem;border:1px solid var(--border);border-radius:6px">
+        <div id="foxone-link-code-row" style="display:none;margin:0 0 0.55rem">
+          Enter this code on the page below: <b id="foxone-link-code" style="font-size:1.6em;letter-spacing:0.15em;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace"></b>
+        </div>
         <div style="display:flex;flex-wrap:wrap;gap:0.9rem;align-items:center;margin-bottom:0.45rem">
           <div id="foxone-link-qr" style="width:200px;height:200px;flex:none;background:#fff;border-radius:6px;padding:6px;box-sizing:border-box"></div>
           <div style="flex:1;min-width:220px;font-size:0.85rem">Scan the QR code with your phone's camera, or open the link below on any phone or computer, and sign in to your TV provider there. This window updates by itself once you're done.</div>
@@ -6074,7 +6077,10 @@
           if (_foxOneLoginSourceId !== sourceId) return;
           if (d.run_id === runId) {
             if (d.state === 'waiting' && d.url) {
-              status.textContent = 'Waiting for you to sign in…';
+              status.textContent = d.message === 'Link your Hulu account' ? 'Link your Hulu account…' : 'Waiting for you to sign in…';
+              // Some sign-ins (Hulu) also need a code typed on that page.
+              document.getElementById('foxone-link-code-row').style.display = d.code ? '' : 'none';
+              document.getElementById('foxone-link-code').textContent = d.code || '';
               const a = document.getElementById('foxone-link-url');
               if (a.getAttribute('href') !== d.url) {
                 a.setAttribute('href', d.url);
@@ -6082,6 +6088,10 @@
                 renderQrCode(document.getElementById('foxone-link-qr'), d.url);
               }
               panel.style.display = 'block';
+            } else if (d.state === 'waiting') {
+              // Nothing to open (signing in through the linked Hulu device).
+              panel.style.display = 'none';
+              status.textContent = 'Signing in…';
             } else if (d.state === 'starting' && (d.queue_notice || Date.now() - startedAt > 10000)) {
               status.textContent = d.queue_notice || 'Waiting for the background worker to pick this up…';
             } else if (d.state === 'success' || d.state === 'error') {
