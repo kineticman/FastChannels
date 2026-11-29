@@ -2259,6 +2259,190 @@ def whats_new_seen():
     return jsonify({'seen_at': mark_seen().isoformat() + 'Z'})
 
 
+_STATION_REPORT_PER_PAGE = 100
+
+
+def _station_cell_status(row, show_drm: bool) -> tuple[str, str]:
+    """(label, tone) from what is stored. Nothing records a last successful
+    check, so a healthy row is "Active", never "Live"."""
+    reason = row.disable_reason or ''
+    if reason.startswith('DRM'):
+        return ('DRM' if show_drm else 'Unavailable'), 'bad'
+    if reason:
+        return reason, 'bad'
+    if not row.is_active:
+        return ('Scraper lost' if row.missed_scrapes else 'Inactive'), 'bad'
+    if row.review_state == 'pending':
+        return 'Pending review', 'warn'
+    if row.requires_drm_bridge:
+        return ('Bridge only' if show_drm else 'Unavailable'), 'info'
+    if row.missed_scrapes:
+        return 'At risk', 'warn'
+    return 'Active', 'ok'
+
+
+def _station_cell_resolution(stream_info) -> str:
+    si = stream_info or {}
+    text = si.get('max_resolution') or ''
+    if not text:
+        return ''
+    if si.get('resolution_estimated'):
+        text = '~' + text
+    if si.get('video_codec') == 'hevc':
+        text += ' HEVC'
+    return text
+
+
+def _station_filter_ids(args) -> set[int] | None:
+    """Ids of the channels matching the report's channel filters, or None when
+    no filter is set. A station shows when any one of its copies matches."""
+    q = channels_for_ui(db.session.query(Channel.id).join(Source))
+    clauses = []
+    if search := args.get('search', '').strip():
+        clauses.append(Channel.name.ilike(f'%{search}%'))
+    if (clause := _category_clause([c for c in args.getlist('category') if c.strip()])) is not None:
+        clauses.append(clause)
+    if (clause := _language_clause(args.get('language', ''))) is not None:
+        clauses.append(clause)
+    if country := args.get('country', ''):
+        clauses.append(Channel.country == country)
+    if sport := args.get('sport', ''):
+        clauses.append(Channel.sport == sport)
+    enabled = args.get('enabled', '')
+    if enabled in ('0', '1'):
+        clauses.append(Channel.is_enabled == (enabled == '1'))
+    gracenote = args.get('gracenote', '')
+    if gracenote == '1':
+        clauses.append(db.and_(Channel.gracenote_id != None, Channel.gracenote_id != ''))
+    elif gracenote == '0':
+        clauses.append(db.or_(Channel.gracenote_id == None, Channel.gracenote_id == ''))
+    height = db.func.json_extract(Channel.stream_info, '$.max_height')
+    resolution = args.get('resolution', '')
+    if resolution == '4k':
+        clauses.append(height >= 2160)
+    elif resolution == 'fhd':
+        clauses.append(db.and_(height >= 1080, height < 2160))
+    elif resolution == 'hd':
+        clauses.append(db.and_(height >= 720, height < 1080))
+    elif resolution == 'sd':
+        clauses.append(height < 720)
+
+    feed = None
+    if slug := args.get('feed', ''):
+        feed = Feed.query.filter_by(slug=slug).first()
+    if not clauses and feed is None:
+        return None
+    if feed is not None:
+        q = _apply_admin_feed_membership_filters(q, feed)
+    return {r[0] for r in q.filter(*clauses).all()}
+
+
+@admin_bp.route('/reports/station-availability')
+def station_availability_report():
+    from ..channel_tags import event_channel_clause
+    from ..station_groups import group_stations, station_name
+
+    args = request.args
+    scope = args.get('scope', 'shared')
+    if scope not in ('shared', 'unique', 'all'):
+        scope = 'shared'
+    kind = args.get('kind', 'linear')
+    if kind not in ('linear', 'events', 'all'):
+        kind = 'linear'
+    show_drm = ui_context()['show_drm']
+
+    # Column query, not ORM rows: Source.config can be megabytes per source.
+    q = channels_for_ui(db.session.query(
+        Channel.id, Channel.name, Channel.country, Channel.category,
+        Channel.gracenote_id, Channel.gracenote_mode, Channel.stream_info,
+        Channel.is_active, Channel.is_enabled, Channel.disable_reason,
+        Channel.requires_drm_bridge, Channel.review_state, Channel.missed_scrapes,
+        Source.name.label('source_name'), Source.display_name.label('source_label'),
+    ).join(Source)).filter(
+        Source.is_enabled == True, Source.epg_only == False,
+        Channel.name != None, Channel.name != '',
+    )
+    if kind == 'linear':
+        q = q.filter(~event_channel_clause())
+    elif kind == 'events':
+        q = q.filter(event_channel_clause())
+    rows = q.all()
+
+    source_labels = {r.source_name: r.source_label for r in rows}
+    matching = _station_filter_ids(args)
+    stations = []
+    for members in group_stations(rows, _canonical_duplicate_name):
+        if matching is not None and not any(m.id in matching for m in members):
+            continue
+        stations.append((station_name(members), members, {m.source_name for m in members}))
+    stations.sort(key=lambda s: s[0].casefold())
+
+    # Counted before the scope and column choices, so it answers "what would I
+    # lose without this source" whatever the grid is showing.
+    summary = {name: {'name': name, 'label': label, 'stations': 0, 'unique': 0, 'unique_on': 0}
+               for name, label in source_labels.items()}
+    for _name, members, sources in stations:
+        for source in sources:
+            summary[source]['stations'] += 1
+        if len(sources) == 1:
+            entry = summary[next(iter(sources))]
+            entry['unique'] += 1
+            if any(m.is_enabled for m in members):
+                entry['unique_on'] += 1
+    summary_rows = sorted((e for e in summary.values() if e['stations']),
+                          key=lambda e: e['label'].casefold())
+
+    if scope == 'shared':
+        stations = [s for s in stations if len(s[2]) > 1]
+    elif scope == 'unique':
+        stations = [s for s in stations if len(s[2]) == 1]
+    picked = {c for c in args.getlist('cols') if c in source_labels}
+    if picked:
+        stations = [s for s in stations if s[2] & picked]
+    shown = set().union(*(s[2] for s in stations)) if stations else set()
+    if picked:
+        shown &= picked
+    # Busiest first, so the first screen of a wide grid isn't mostly blank.
+    carried = {n: sum(n in s[2] for s in stations) for n in shown}
+    columns = sorted(shown, key=lambda n: (-carried[n], source_labels[n].casefold()))
+
+    total = len(stations)
+    pages = max(1, math.ceil(total / _STATION_REPORT_PER_PAGE))
+    page = min(max(args.get('page', 1, type=int), 1), pages)
+    start = (page - 1) * _STATION_REPORT_PER_PAGE
+    grid = []
+    for name, members, sources in stations[start:start + _STATION_REPORT_PER_PAGE]:
+        cells = defaultdict(list)
+        for m in sorted(members, key=lambda m: (not m.is_enabled, m.name.casefold(), m.id)):
+            label, tone = _station_cell_status(m, show_drm)
+            cells[m.source_name].append({
+                'name': m.name, 'country': m.country, 'renamed': m.name.strip() != name, 'enabled': m.is_enabled,
+                'status': label, 'tone': tone,
+                'resolution': _station_cell_resolution(m.stream_info),
+            })
+        grid.append({'name': name, 'cells': cells,
+                     'hidden': len(sources - set(columns))})
+
+    def _facet(column):
+        facet = channels_for_ui(db.session.query(column).join(Source)).filter(
+            Source.is_enabled == True, column != None, column != '')
+        return sorted(r[0] for r in facet.distinct().all())
+
+    from urllib.parse import urlencode
+    base_qs = urlencode([(k, v) for k, v in args.items(multi=True) if k != 'page' and v])
+
+    return render_template(
+        'admin/station_availability_report.html',
+        grid=grid, columns=columns, source_labels=source_labels,
+        summary_rows=summary_rows, total=total, page=page, pages=pages,
+        scope=scope, kind=kind, picked=picked, base_qs=base_qs,
+        f=args, selected_categories=args.getlist('category'),
+        categories=_facet(Channel.category), languages=_facet(Channel.language),
+        countries=_facet(Channel.country), sports=_facet(Channel.sport),
+        feeds=Feed.query.filter(Feed.is_enabled == True, Feed.slug != 'default').order_by(Feed.name).all(),
+    )
+
+
 @admin_bp.route('/reports/channel-changes')
 def channel_changes_report():
     from ..timezone_utils import current_zoneinfo

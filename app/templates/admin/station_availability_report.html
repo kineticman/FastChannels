@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Station Availability — FastChannels</title>
+  <style>
+    html { font-size: 17px; }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    nav {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 2rem;
+      display: flex;
+      align-items: center;
+      gap: 2rem;
+      min-height: 56px;
+      flex-wrap: wrap;
+    }
+    nav .version { margin-left: auto; color: var(--text-muted); font-size: 0.75rem; }
+    nav h1 { color: var(--accent); font-size: 1.2rem; font-weight: 700; }
+    nav a { color: var(--text-soft); text-decoration: none; font-size: 0.9rem; }
+    nav a:hover { color: var(--text); }
+    nav a.active { color: var(--accent); font-weight: 600; }
+    .page { padding: 2rem 1.25rem 3rem; }
+    h1.title { font-size: 1.75rem; margin-bottom: 0.4rem; }
+    .beta { font-size: 0.7rem; font-weight: 600; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 0.1rem 0.5rem; vertical-align: middle; }
+    .subtitle { color: var(--text-soft); line-height: 1.55; max-width: 780px; margin-bottom: 1.25rem; }
+    form.filters { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; margin-bottom: 1rem; }
+    form.filters label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.75rem; color: var(--text-muted); }
+    input[type=search], select, button { font: inherit; font-size: 0.85rem; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 0.35rem 0.5rem; }
+    button { cursor: pointer; }
+    details { margin-bottom: 1rem; }
+    summary { cursor: pointer; color: var(--text-soft); font-size: 0.9rem; margin-bottom: 0.5rem; }
+    .picks { display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; font-size: 0.85rem; }
+    table { border-collapse: separate; border-spacing: 0; font-size: 0.8rem; }
+    th, td { border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 0.35rem 0.6rem; text-align: left; vertical-align: top; }
+    th { background: var(--surface); }
+    td.num, th.num { text-align: right; }
+    .wrap { overflow: auto; max-height: 75vh; border: 1px solid var(--border); border-radius: 8px; }
+    .grid { min-width: 100%; }
+    .grid thead th { position: sticky; top: 0; z-index: 2; white-space: nowrap; }
+    .grid th:first-child { position: sticky; left: 0; z-index: 1; min-width: 180px; max-width: 260px; }
+    .grid thead th:first-child { z-index: 3; }
+    .grid td { min-width: 130px; }
+    .copy + .copy { margin-top: 0.4rem; padding-top: 0.4rem; border-top: 1px dashed var(--border); }
+    .copy a { color: inherit; text-decoration: none; display: block; }
+    .copy.off { opacity: 0.5; }
+    .tone-ok { color: #2e9e5b; } .tone-info { color: var(--accent); }
+    .tone-warn { color: #c98a06; } .tone-bad { color: #d1495b; }
+    .muted { color: var(--text-muted); font-weight: 400; }
+    .pager { display: flex; gap: 1rem; align-items: center; margin: 0.75rem 0; font-size: 0.85rem; color: var(--text-soft); }
+    .pager a { color: var(--accent); }
+    @media (max-width: 700px) { nav { padding: 0.5rem 1rem; gap: 0.75rem; } nav .version { margin-left: 0; width: 100%; order: 99; } .page { padding: 1.25rem 1rem 2rem; } }
+  </style>
+  {% include 'admin/_theme_head.html' %}
+</head>
+<body>
+  {% include 'admin/_nav.html' %}
+  {% macro select(name, label, options) -%}
+  <label>{{ label }}
+    <select name="{{ name }}">
+      {% for value, text in options %}<option value="{{ value }}" {% if f.get(name, '') == value %}selected{% endif %}>{{ text }}</option>{% endfor %}
+    </select>
+  </label>
+  {%- endmacro %}
+
+  <div class="page">
+    <h1 class="title">Station Availability <span class="beta">Beta</span></h1>
+    <p class="subtitle">
+      Which sources carry each station, from data already stored. Stations are matched by name and Gracenote ID, so check
+      matches before acting (a cell shows the channel name when it differs). "Active" means no problem is recorded, not that the stream was just
+      tested. Resolution is what the source advertises; "~" is an estimate and many channels have none. Greyed channels are disabled.
+    </p>
+
+    <form class="filters" method="get">
+      <label>Search <input type="search" name="search" value="{{ f.get('search', '') }}"></label>
+      <label>Show
+        <select name="scope">
+          <option value="shared" {% if scope == 'shared' %}selected{% endif %}>On 2+ sources</option>
+          <option value="unique" {% if scope == 'unique' %}selected{% endif %}>On 1 source only</option>
+          <option value="all" {% if scope == 'all' %}selected{% endif %}>All stations</option>
+        </select>
+      </label>
+      <label>Channels
+        <select name="kind">
+          <option value="linear" {% if kind == 'linear' %}selected{% endif %}>Linear</option>
+          <option value="events" {% if kind == 'events' %}selected{% endif %}>Events</option>
+          <option value="all" {% if kind == 'all' %}selected{% endif %}>All</option>
+        </select>
+      </label>
+      <label>Category
+        <select name="category">
+          <option value="">Any</option>
+          {% for v in categories %}<option value="{{ v }}" {% if v in selected_categories %}selected{% endif %}>{{ v }}</option>{% endfor %}
+        </select>
+      </label>
+      {% for name, label, values in [('language', 'Language', languages), ('country', 'Country', countries), ('sport', 'Sport', sports)] %}
+      <label>{{ label }}
+        <select name="{{ name }}">
+          <option value="">Any</option>
+          {% for v in values %}<option value="{{ v }}" {% if f.get(name) == v %}selected{% endif %}>{{ v }}</option>{% endfor %}
+        </select>
+      </label>
+      {% endfor %}
+      <label>Feed
+        <select name="feed">
+          <option value="">Any</option>
+          {% for feed in feeds %}<option value="{{ feed.slug }}" {% if f.get('feed') == feed.slug %}selected{% endif %}>{{ feed.name }}</option>{% endfor %}
+        </select>
+      </label>
+      {{ select('enabled', 'Enabled', [('', 'Any'), ('1', 'Enabled'), ('0', 'Disabled')]) }}
+      {{ select('gracenote', 'Gracenote ID', [('', 'Any'), ('1', 'Has one'), ('0', 'Missing')]) }}
+      {{ select('resolution', 'Resolution', [('', 'Any'), ('4k', '4K'), ('fhd', 'Full HD'), ('hd', 'HD'), ('sd', 'SD')]) }}
+      <button type="submit">Apply</button>
+      <a class="muted" href="/admin/reports/station-availability">Reset</a>
+      <details style="width:100%">
+        <summary>Source columns{% if picked %} ({{ picked|length }} chosen){% endif %}</summary>
+        <div class="picks">
+          {% for name, label in source_labels.items()|sort(attribute='1') %}
+          <label style="flex-direction:row"><input type="checkbox" name="cols" value="{{ name }}" {% if name in picked %}checked{% endif %}> {{ label }}</label>
+          {% endfor %}
+        </div>
+      </details>
+    </form>
+
+    <details>
+      <summary>Per-source summary</summary>
+      <table>
+        <thead><tr><th>Source</th><th class="num">Stations</th><th class="num">Only on this source</th><th class="num" title="Of those, stations you have enabled: what you would lose by dropping the source">Only here and enabled</th></tr></thead>
+        <tbody>
+          {% for s in summary_rows %}
+          <tr><td>{{ s.label }}</td><td class="num">{{ s.stations }}</td><td class="num">{{ s.unique }}</td><td class="num">{{ s.unique_on }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </details>
+
+    {% macro pager() %}
+    <div class="pager">
+      <span>{{ total }} station{{ '' if total == 1 else 's' }}</span>
+      {% if page > 1 %}<a href="?{{ base_qs }}&page={{ page - 1 }}">Previous</a>{% endif %}
+      <span>Page {{ page }} of {{ pages }}</span>
+      {% if page < pages %}<a href="?{{ base_qs }}&page={{ page + 1 }}">Next</a>{% endif %}
+    </div>
+    {% endmacro %}
+    {{ pager() }}
+
+    {% if grid %}
+    <div class="wrap">
+      <table class="grid">
+        <thead>
+          <tr><th>Station</th>{% for c in columns %}<th>{{ source_labels[c] }}</th>{% endfor %}</tr>
+        </thead>
+        <tbody>
+          {% for row in grid %}
+          <tr>
+            <th scope="row">{{ row.name }}{% if row.hidden %} <span class="muted" title="Also on sources whose columns are hidden">+{{ row.hidden }}</span>{% endif %}</th>
+            {% for c in columns %}
+            <td>
+              {% for ch in row.cells.get(c, []) %}
+              <div class="copy{% if not ch.enabled %} off{% endif %}">
+                <a href="/admin/channels?source={{ c|urlencode }}&search={{ ch.name|urlencode }}" title="{{ ch.name }}{% if ch.country %} ({{ ch.country }}){% endif %}{% if not ch.enabled %} - disabled{% endif %}">
+                  {% if ch.renamed %}<span style="display:block">{{ ch.name }}</span>{% endif %}
+                  <span class="tone-{{ ch.tone }}">{{ ch.status }}</span>
+                  <span class="muted">{{ ch.resolution or 'res. unknown' }}</span>
+                </a>
+              </div>
+              {% endfor %}
+            </td>
+            {% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {{ pager() }}
+    {% else %}
+    <p class="muted">No stations match.</p>
+    {% endif %}
+  </div>
+  {% include 'admin/_update_modal.html' %}
+</body>
+</html>
