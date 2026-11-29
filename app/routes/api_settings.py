@@ -1306,7 +1306,9 @@ def get_ah4c_activity():
     try:
         return jsonify({'ok': True, **fc_player_bridge.ah4c_activity()})
     except fc_player_bridge.FcPlayerNotConfigured:
-        return jsonify({'ok': False, 'message': 'Save an ah4c server URL to see activity.'}), 400
+        # Not an error: the Bridge page polls this even with ah4c never set up,
+        # and only successful responses are kept out of the access log.
+        return jsonify({'ok': False, 'message': 'Save an ah4c server URL to see activity.'})
     except (ValueError, TypeError):
         return jsonify({'ok': False, 'message': 'ah4c returned invalid status data.'}), 502
     except _req.RequestException:
