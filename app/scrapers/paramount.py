@@ -448,6 +448,8 @@ class ParamountScraper(BaseScraper):
                     help_text='Live sports matches as temporary channels, one per match.'),
         ConfigField('include_channels', 'Include Paramount+ Channels', field_type='toggle', default='true',
                     help_text='24/7 channels such as South Park and SpongeBob (DRM bridge only).'),
+        ConfigField('prefix_channel_names', 'Prefix channel names with "Paramount+"', field_type='toggle',
+                    default='false', help_text='"Paramount+ Movies" instead of "Movies". Showtime keeps its name.'),
         ConfigField('include_local', 'Include local CBS', field_type='toggle', default='true',
                     help_text='Premium: your CBS station 24/7. Essential: its NFL games.'),
     ]
@@ -752,9 +754,8 @@ class ParamountScraper(BaseScraper):
                 category = 'Movies'
             logo = c.get('filePathLogoSelected') or c.get('filePathLogo')
             name = (c.get('channelName') or slug).strip()
-            # Names like "Movies" or "Crime & Justice" need the brand to be told
-            # apart; Showtime is its own brand.
-            if slug not in SHOWTIME_SLUGS and not name.lower().startswith('paramount'):
+            if (str(self.config.get('prefix_channel_names', '')).lower() == 'true'
+                    and slug not in SHOWTIME_SLUGS and not name.lower().startswith('paramount')):
                 name = f'Paramount+ {name}'
             out.append(ChannelData(
                 source_channel_id=f'{CHANNEL_PREFIX}{slug}',

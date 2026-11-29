@@ -5307,6 +5307,9 @@
           These channels use DRM, so they play only through a DRM bridge (FastChannels Player or PrismCast)
           and appear in the bridge playlists, not the standard one.</div>
         ${_eventToggle('include_channels', 'Include Paramount+ Channels', values)}
+        ${_eventToggle('prefix_channel_names', 'Add "Paramount+" to the start of these channel names', values)}
+        <div class="config-note">For telling "Movies" or "Star Trek" apart from other sources' channels. Showtime keeps
+          its name. Applies on the next scrape.</div>
         ${_saveRow(sourceId)}`;
     }
     function renderHBOMaxConfig(sourceId, schema, values, cfg) {
