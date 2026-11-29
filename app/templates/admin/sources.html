@@ -5110,7 +5110,7 @@
     });
 
     // One sign-in option: a collapsible row with its state, a Get-code button and Sign out.
-    function codeLinkOption(sourceId, slug, sourceName, kind, title, sub, signedIn, detail, note) {
+    function codeLinkOption(sourceId, slug, sourceName, kind, title, sub, signedIn, detail, note, button = 'Get code', signOut = true) {
       return `
           <details class="espn-auth-option">
             <summary>
@@ -5122,8 +5122,8 @@
               <div class="amazon-autologin-panel">
                 <div class="amazon-autologin-header">
                   <button class="btn btn-run" type="button" id="${slug}-${kind}-btn-${sourceId}"
-                          onclick="codeLinkStart(${sourceId}, '${slug}', '${sourceName}', '${kind}')">${signedIn ? 'Sign in again' : 'Get code'}</button>
-                  ${signedIn ? `<button class="btn btn-cancel btn-sm" type="button"
+                          onclick="codeLinkStart(${sourceId}, '${slug}', '${sourceName}', '${kind}')">${signedIn ? 'Sign in again' : button}</button>
+                  ${signedIn && signOut ? `<button class="btn btn-cancel btn-sm" type="button"
                           onclick="codeLinkClear(${sourceId}, '${slug}', '${sourceName}', '${kind}', '${escapeHtml(title)}')">Sign out</button>` : ''}
                 </div>
                 <span class="amazon-status-text" id="${slug}-${kind}-status-${sourceId}">${escapeHtml(detail || '')}</span>
@@ -5147,6 +5147,11 @@
         const d = await r.json().catch(() => ({}));
         if (!r.ok) {
           statusEl.innerHTML = `<span style="color:var(--danger-soft)">${escapeHtml(d.error || 'Could not get a code.')}</span>`;
+          return;
+        }
+        if (d.state === 'success') {  // signed in without needing a code
+          statusEl.innerHTML = '<span style="color:var(--success-soft)">&#10003; Signed in — updating channels…</span>';
+          setTimeout(() => loadSourceConfig(sourceId, sourceName), 1500);
           return;
         }
         _codeLinkActive[sourceId] = slug;
@@ -5252,15 +5257,53 @@
       const detail = info.signed_in
         ? `Signed in with ${info.provider || 'your TV provider'}` + (nets.length ? ` — includes ${nets.join(' and ')}` : ' — your package includes neither CBS nor CBS Sports Network')
         : (info.signin_error || '');
+      // One TV provider box. The choice only decides how to sign in: Hulu goes
+      // through the shared Hulu link, everyone else through CBS's code.
+      const providers = info.providers || [];
+      const preset = info.signed_in ? info.provider : info.tve_provider;
+      const picked = !preset ? '' : (providers.some(p => p.id === preset) ? preset : '_other');
+      const name = (providers.find(p => p.id === info.provider) || {}).name || info.provider;
+      const options = [['', 'Choose your TV provider'], ...providers.map(p => [p.id, p.name]), ['_other', 'Another provider']]
+        .map(([id, label]) => `<option value="${escapeHtml(id)}" ${id === picked ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('');
+      const signin = (kind, label) => `
+        <div class="amazon-autologin-panel">
+          <div class="amazon-autologin-header">
+            <button class="btn btn-run" type="button" id="cbs-sports-${kind}-btn-${sourceId}"
+                    onclick="codeLinkStart(${sourceId}, 'cbs-sports', 'cbs_sports', '${kind}')">${info.signed_in ? 'Sign in again' : label}</button>
+          </div>
+          <span class="amazon-status-text" id="cbs-sports-${kind}-status-${sourceId}"></span>
+        </div>`;
       return `
         <div class="config-title">CBS Sports Settings</div>
         <div class="config-subtitle" style="font-weight:600">Sign in</div>
         <div class="config-note">CBS Sports HQ, Golazo and the Champions League channel play without signing in.
           A TV-provider sign-in adds CBS Sports Network and CBS games from your local CBS station, if your package includes them.</div>
         <div class="espn-auth-options">
-          ${codeLinkOption(sourceId, 'cbs-sports', 'cbs_sports', 'tve', 'TV provider', 'CBS Sports Network and CBS games',
-                   info.signed_in, detail,
-                   'Get a code, enter it at cbssports.com/androidtv/activate on your phone or computer, then pick your TV provider and sign in. The sign-in lasts about 90 days.')}
+          <details class="espn-auth-option">
+            <summary>
+              <span class="espn-auth-label"><strong>TV provider</strong><small>CBS Sports Network and CBS games</small></span>
+              <span class="espn-auth-state ${info.signed_in ? 'signed-in' : ''}">${info.signed_in ? '&#10003; Signed in' : 'Not signed in'}</span>
+            </summary>
+            <div class="espn-auth-body">
+              ${detail ? `<div class="config-note">${escapeHtml(info.signed_in ? detail.replace(info.provider, name) : detail)}
+                ${info.signed_in ? `<button class="btn btn-cancel btn-sm" type="button"
+                  onclick="codeLinkClear(${sourceId}, 'cbs-sports', 'cbs_sports', 'tve', 'your TV provider')">Sign out</button>` : ''}</div>` : ''}
+              <div class="field" style="margin-bottom:0.6rem">
+                <select aria-label="TV provider" onchange="cbsPickProvider(${sourceId}, this.value)">${options}</select>
+              </div>
+              <div id="cbs-other-${sourceId}" ${picked && picked !== 'Hulu' ? '' : 'hidden'}>
+                <div class="config-note">Get a code and enter it at cbssports.com/androidtv/activate on your phone or computer,
+                  then pick your TV provider there too and sign in. The sign-in lasts about 90 days.</div>
+                ${signin('tve', 'Get code')}
+              </div>
+              <div id="cbs-hulu-${sourceId}" ${picked === 'Hulu' ? '' : 'hidden'}>
+                <div class="config-note">Uses the Hulu link FastChannels already has, if there is one.
+                  Otherwise you get a code to enter at hulu.com/activate.</div>
+                ${signin('hulu', 'Sign in')}
+                ${huluLinkLine(sourceId, 'cbs_sports', info.hulu)}
+              </div>
+            </div>
+          </details>
         </div>
         <div class="config-subtitle" style="margin-top:0.8rem">Game channels</div>
         <div class="config-note">Adds each CBS game in the next two days as a temporary channel (the CBS Sports app only carries
@@ -5514,16 +5557,13 @@
     function renderHuluLiveConfig(sourceId, schema, values, cfg) {
       const info = (cfg && cfg.hulu_live) || {};
       let detail = info.signin_error || '';
-      if (info.signed_in) {
+      if (info.hulu && info.hulu.refused) {
+        detail = 'Hulu no longer accepts the saved link. Get a new code.';
+      } else if (info.signed_in) {
         detail = info.live_tv === false
           ? 'Signed in, but this Hulu account doesn\'t include Live TV.'
-          : 'Signed in' + (info.max_streams ? ` — up to ${info.max_streams} streams at once on this plan` : '');
+          : 'Linked' + (info.max_streams ? ` — up to ${info.max_streams} streams at once on this plan` : '');
       }
-      const copy = (!info.signed_in && info.tve_link_available) ? `
-        <div class="config-note" style="margin-top:0.6rem">Your TV Everywhere sign-in already has Hulu linked.
-          <button class="btn btn-run btn-sm" type="button" id="hulu-live-copy-btn-${sourceId}"
-                  onclick="huluLiveCopyTve(${sourceId})">Use that Hulu sign-in</button>
-          <span class="amazon-status-text" id="hulu-live-copy-status-${sourceId}"></span></div>` : '';
       const loc = info.home_latlon ? ` (${escapeHtml(String(info.home_latlon.lat))}, ${escapeHtml(String(info.home_latlon.long))})` : '';
       return `
         <div class="config-title">Hulu + Live TV Settings</div>
@@ -5534,9 +5574,10 @@
         <div class="espn-auth-options">
           ${codeLinkOption(sourceId, 'hulu-live', 'hulu_live', 'account', 'Hulu', 'Hulu account',
                    info.signed_in, detail,
-                   'Get a code, then go to hulu.com/activate on your phone or computer, sign in to Hulu and enter it.')}
+                   'Get a code, then go to hulu.com/activate on your phone or computer, sign in to Hulu and enter it.',
+                   'Get code', false)}
         </div>
-        ${copy}
+        ${huluLinkLine(sourceId, 'hulu_live', info.hulu)}
         <div class="config-subtitle" style="margin-top:0.8rem">Home location</div>
         <div class="fields-grid">
           <div class="field">
@@ -5550,25 +5591,26 @@
         ${_saveRow(sourceId)}`;
     }
 
-    async function huluLiveCopyTve(sourceId) {
-      const btn = document.getElementById(`hulu-live-copy-btn-${sourceId}`);
-      const statusEl = document.getElementById(`hulu-live-copy-status-${sourceId}`);
-      btn.disabled = true;
-      statusEl.innerHTML = '<span style="color:var(--text-muted)">Signing in…</span>';
-      try {
-        const r = await fetch(`/api/sources/${sourceId}/hulu-live-link/copy-tve`, { method: 'POST' });
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) {
-          statusEl.innerHTML = `<span style="color:var(--danger-soft)">${escapeHtml(d.error || 'Sign-in failed.')}</span>`;
-          return;
-        }
-        statusEl.innerHTML = '<span style="color:var(--success-soft)">&#10003; Signed in — updating channels…</span>';
-        setTimeout(() => loadSourceConfig(sourceId, 'hulu_live'), 1500);
-      } catch (e) {
-        statusEl.innerHTML = '<span style="color:var(--danger-soft)">Network error.</span>';
-      } finally {
-        btn.disabled = false;
-      }
+    function cbsPickProvider(sourceId, provider) {
+      _codeLinkStop(sourceId);  // a code for the other way of signing in is no use now
+      for (const kind of ['tve', 'hulu']) document.getElementById(`cbs-sports-${kind}-status-${sourceId}`).innerHTML = '';
+      document.getElementById(`cbs-hulu-${sourceId}`).hidden = provider !== 'Hulu';
+      document.getElementById(`cbs-other-${sourceId}`).hidden = !provider || provider === 'Hulu';
+    }
+
+    // The one Hulu link, shared by Hulu + Live TV, TV Everywhere and CBS.
+    function huluLinkLine(sourceId, sourceName, hulu) {
+      if (!hulu || !hulu.linked) return '';
+      return `<div class="config-note" style="margin-top:0.6rem">
+          Hulu is linked. Hulu + Live TV, TV Everywhere and CBS use the same link.
+          <button class="btn btn-cancel btn-sm" type="button" onclick="huluUnlink(${sourceId}, '${sourceName}')">Unlink Hulu</button></div>`;
+    }
+
+    async function huluUnlink(sourceId, sourceName) {
+      if (!confirm('Unlink Hulu? TV Everywhere, Hulu + Live TV and CBS all stop using this Hulu sign-in.')) return;
+      const r = await fetch('/api/hulu-link', { method: 'DELETE' }).catch(() => null);
+      if (!r || !r.ok) alert('Could not unlink Hulu.');
+      loadSourceConfig(sourceId, sourceName);
     }
 
     function renderNsnConfig(sourceId, schema, values, cfg) {

@@ -107,7 +107,8 @@ def is_source_config_complete(source_name: str, scraper_cls, values: dict | None
 
     # Hulu + Live TV — "configured" means a Hulu device code link is saved.
     if source_name == 'hulu_live':
-        return bool((saved.get('hulu_device') or {}).get('device_token'))
+        from .tve.mvpd.hulu import hulu_link
+        return bool(hulu_link())
 
     # Paramount+ — "configured" means the activation-code sign-in saved a session.
     if source_name == 'paramount':

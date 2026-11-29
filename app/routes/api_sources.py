@@ -2120,20 +2120,29 @@ def cbs_sports_link_start(source_id):
     import redis as _redis
     import requests as _requests
     import uuid as _uuid
-    from ..scrapers.cbs_sports import LINK_STATUS_KEY, CBSAuthError, link_status, start_link
+    from ..scrapers.cbs_sports import (LINK_STATUS_KEY, link_status, signin_with_saved_hulu_link,
+                                       start_hulu_link, start_link)
+    from ..tve.adobe_pass import TVEAuthError
     from .tasks import get_signin_queue
 
     source, err = _cbs_sports_source_or_400(source_id)
     if err:
         return err
-    # A fresh device id per sign-in: Adobe keys the sign-in to it, so a new
-    # one can't pick up a previous account's.
+    r = _redis.from_url(current_app.config['REDIS_URL'])
     try:
-        ctx = start_link(str(_uuid.uuid4()))
-    except (CBSAuthError, _requests.RequestException) as e:
+        if (request.get_json(silent=True) or {}).get('kind') == 'hulu':
+            r.delete(LINK_STATUS_KEY)  # stops any code still being waited on
+            if signin_with_saved_hulu_link():
+                return jsonify({'state': 'success'})
+            ctx = start_hulu_link()
+        else:
+            # A fresh device id per sign-in: Adobe keys the sign-in to it, so a
+            # new one can't pick up a previous account's.
+            ctx = start_link(str(_uuid.uuid4()))
+    except (TVEAuthError, _requests.RequestException) as e:
         return jsonify({'error': str(e)}), 502
     status = link_status(ctx, 'waiting')
-    _redis.from_url(current_app.config['REDIS_URL']).setex(LINK_STATUS_KEY, 720, json.dumps(status))
+    r.setex(LINK_STATUS_KEY, 720, json.dumps(status))
     get_signin_queue().enqueue('app.scrapers.cbs_sports.run_link', ctx, job_timeout=660)
     return jsonify(status)
 
@@ -2186,8 +2195,21 @@ def clear_cbs_sports_auth(source_id, kind):
 
 
 def _cbs_sports_signin_info(saved: dict) -> dict:
+    from ..tve.accounts import shared_tve_account
+    from ..tve.mvpd.hulu import shared_status
+    from ..tve.providers import saved_providers, tve_provider_choices
+    tve = shared_tve_account()
+    tve_provider = ((tve.config or {}).get('selected_mso_id') or '') if tve else ''
+    providers = tve_provider_choices(keep=saved_providers(tve))
+    # Hulu signs in differently here, so keep it among the common ones at the top.
+    hulu = next((p for p in providers if p['id'] == 'Hulu'), {'id': 'Hulu', 'name': 'Hulu'})
+    providers = [p for p in providers if p['id'] != 'Hulu']
+    providers.insert(min(4, len(providers)), hulu)
     authz = saved.get('authz') or {}
     return {'signed_in': bool(saved.get('adobe_user_id')),
+            'hulu': shared_status(),
+            'providers': [{'id': p['id'], 'name': p['name']} for p in providers],
+            'tve_provider': tve_provider,
             'provider': saved.get('adobe_mvpd'),
             'signin_error': saved.get('signin_error'),
             'cbs': bool((authz.get('CBS_ENTERTAINMENT') or {}).get('ok')),
@@ -2534,23 +2556,17 @@ def mlb_link_stop(source_id):
 
 # ── Hulu + Live TV sign-in (Hulu device code) ────────────────────────────────
 # The user enters the code at hulu.com/activate; a sign-in queue job polls for
-# the device token — see app.scrapers.hulu_live. A TV Everywhere account's Hulu
-# link can be copied instead (no code).
+# the device token and saves the shared Hulu link — see app.scrapers.hulu_live
+# and app.tve.mvpd.hulu.
 
 def _hulu_live_info(saved: dict) -> dict:
-    from ..scrapers.hulu_live import LINK_KEY, tve_link_account
-    link = saved.get(LINK_KEY) or {}
-    try:
-        tve = tve_link_account()
-    except Exception:  # noqa: BLE001
-        tve = None
+    from ..tve.mvpd.hulu import shared_status
+    status = shared_status()
     latlon = saved.get('home_latlon') or {}
-    return {'signed_in': bool(link.get('device_token')),
-            'linked_at': link.get('linked_at'),
-            'copied_from': link.get('copied_from'),
+    return {'signed_in': status['linked'],
+            'hulu': status,
             'live_tv': saved.get('live_tv'),
             'max_streams': saved.get('max_streams'),
-            'tve_link_available': bool(tve),
             'home_latlon': latlon if latlon.get('input') == str(saved.get('home_location') or '').strip()[:5] else None,
             'signin_error': saved.get('signin_error')}
 
@@ -2570,11 +2586,11 @@ def hulu_live_link_start(source_id):
     from ..tve.adobe_pass import TVEAuthError
     from .tasks import get_signin_queue
 
-    source, err = _hulu_live_source_or_400(source_id)
+    _, err = _hulu_live_source_or_400(source_id)
     if err:
         return err
     try:
-        ctx = start_link(source)
+        ctx = start_link()
     except (TVEAuthError, _requests.RequestException) as e:
         return jsonify({'error': str(e)}), 502
     status = link_status(ctx, 'waiting')
@@ -2608,38 +2624,12 @@ def hulu_live_link_stop(source_id):
     return jsonify({'status': 'stopped'})
 
 
-@sources_bp.route('/sources/<int:source_id>/hulu-live-link/copy-tve', methods=['POST'])
-def hulu_live_link_copy_tve(source_id):
-    from ..scrapers.hulu_live import copy_tve_link
-    from ..tve.adobe_pass import TVEAuthError
-
-    source, err = _hulu_live_source_or_400(source_id)
-    if err:
-        return err
-    try:
-        ok, message = copy_tve_link(source)
-    except TVEAuthError as e:
-        return jsonify({'error': str(e)}), 502
-    if not ok:
-        return jsonify({'error': message}), 409
-    return jsonify({'status': 'signed_in'})
-
-
-@sources_bp.route('/sources/<int:source_id>/hulu-live-auth/<kind>', methods=['DELETE'])
-def clear_hulu_live_auth(source_id, kind):
-    """Forgets the link here only. No Hulu logout call: a link copied from TV
-    Everywhere may share its device with that account."""
-    from ..scrapers.hulu_live import SIGNIN_CONFIG_KEYS
-
-    source, err = _hulu_live_source_or_400(source_id)
-    if err:
-        return err
-    cfg = dict(source.config or {})
-    for key in SIGNIN_CONFIG_KEYS:
-        cfg.pop(key, None)
-    source.config = cfg
-    db.session.commit()
-    return jsonify({'status': 'cleared'})
+@sources_bp.route('/hulu-link', methods=['DELETE'])
+def hulu_link_delete():
+    """Forgets the shared Hulu link, for every place that uses it."""
+    from ..tve.mvpd.hulu import unlink_shared
+    unlink_shared()
+    return jsonify({'status': 'unlinked'})
 
 
 @sources_bp.route('/sources/<int:source_id>/mlb-auth/<kind>', methods=['DELETE'])

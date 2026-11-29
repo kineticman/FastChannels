@@ -4,7 +4,14 @@ dispatched by app/tve/mvpd/__init__.py's login_to_mvpd().
 Hulu's own login page is reCAPTCHA-gated, so a scripted password sign-in is
 out. Instead the account is linked once with Hulu's device code (the user
 enters a code at hulu.com/activate), which gives a long-lived Hulu device
-token. From then on every Adobe Pass sign-in through Hulu is scripted:
+token. From then on every Adobe Pass sign-in through Hulu is scripted.
+
+There is one saved link for the whole install, used by Hulu + Live TV, the
+shared TV Everywhere sign-in and CBS. It lives in the tve_accounts row
+SHARED_LINK_ID. A source with its own separate TV provider sign-in keeps its own
+link on that account instead. Every renewal goes through signed_in_link().
+
+The scripted sign-in:
 
   device_token  --/v2/device/device_token/authenticate-->  user_token (12h)
   user_token as the `_hulu_session` cookie
@@ -29,11 +36,13 @@ verified live 2026-11-17 against Discovery TVE (dev/hulu/FINDINGS.md):
 """
 from __future__ import annotations
 
+import fcntl
 import html
 import logging
 import re
 import secrets
 import time
+from contextlib import contextmanager
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 import requests
@@ -45,6 +54,8 @@ logger = logging.getLogger(__name__)
 AUTH_BASE = 'https://auth.hulu.com'
 ACTIVATE_URL = 'https://hulu.com/activate'  # → auth.hulu.com/activate
 ACCOUNT_KEY = 'hulu_device'
+SHARED_LINK_ID = 'hulu_link'  # tve_accounts.provider_id of the shared link's row
+_RELINK_HINT = 'Link Hulu again with a new code.'
 # Identity the Hulu Android app presents. device_id 166 is the app's fixed id
 # for Android; the serial is ours, made once per link and kept with it.
 _APP_VERSION = '6.34.0+18552420-google'
@@ -126,29 +137,104 @@ def poll_device_code(code: str, serial: str) -> dict | None:
 
 
 # ── the saved link ──────────────────────────────────────────────────────────
+# `account` below is the TVEAccount signing in, or None for sources that have no
+# TVE account (Hulu + Live TV, CBS). Only a separate per-source sign-in holds its
+# own link; everything else means the shared one.
 
-def hulu_link(account) -> dict | None:
-    link = ((account.config or {}).get(ACCOUNT_KEY) if account else None) or None
-    if isinstance(link, dict) and link.get('device_token') and link.get('serial'):
-        return link
-    return None
+def _own_link(account) -> bool:
+    return account is not None and account.is_separate()
+
+
+def _holder(account, *, create: bool = False):
+    """The row that holds `account`'s link, read fresh (another process may have
+    rotated the token), or None when the shared row doesn't exist yet."""
+    from ...extensions import db
+    from ...models import TVEAccount
+
+    if _own_link(account):
+        try:
+            db.session.refresh(account)
+        except Exception:  # noqa: BLE001 - a detached/new row: use what we have
+            pass
+        return account
+    row = TVEAccount.query.filter_by(provider_id=SHARED_LINK_ID).populate_existing().first()
+    if row is None and create:
+        row = TVEAccount(provider_id=SHARED_LINK_ID, display_name='Hulu', is_enabled=False, config={})
+        db.session.add(row)
+    return row
+
+
+def _saved(account) -> dict:
+    row = _holder(account)
+    link = ((row.config or {}) if row else {}).get(ACCOUNT_KEY)
+    return link if isinstance(link, dict) else {}
+
+
+def hulu_link(account=None) -> dict | None:
+    link = _saved(account)
+    return link if link.get('device_token') and link.get('serial') else None
 
 
 def save_hulu_link(account, link: dict | None) -> None:
-    """Writes the link onto the account row (None removes it). Re-reads the
-    row first so a concurrent write to another config key isn't lost."""
+    """Writes the link (None removes it, keeping the device serial so linking
+    again doesn't add another device to the Hulu account)."""
     from ...extensions import db
-    try:
-        db.session.refresh(account)
-    except Exception:  # noqa: BLE001 - a detached/new row: write what we have
-        pass
-    cfg = dict(account.config or {})
+
+    row = _holder(account, create=True)
+    cfg = dict(row.config or {})
     if link:
         cfg[ACCOUNT_KEY] = link
-    else:
-        cfg.pop(ACCOUNT_KEY, None)
-    account.config = cfg
+    elif (cfg.get(ACCOUNT_KEY) or {}).get('serial'):
+        cfg[ACCOUNT_KEY] = {'serial': cfg[ACCOUNT_KEY]['serial']}
+    row.config = cfg
     db.session.commit()
+
+
+def new_link_serial(account=None) -> str:
+    """Reuse the saved serial when relinking, so Hulu keeps showing one
+    FastChannels device instead of a new one per link."""
+    return _saved(account).get('serial') or new_serial()
+
+
+def shared_status() -> dict:
+    """What the admin pages show about the shared link."""
+    link = hulu_link()
+    return {'linked': bool(link), 'refused': bool(link and link.get('refused_at'))}
+
+
+def unlink_shared() -> None:
+    """Forgets the shared link, including the copies older versions kept (and
+    the upgrade adopted from). No Hulu logout call."""
+    from ...models import Source, TVEAccount
+    from ..accounts import SHARED_PROVIDER_ID
+
+    old = [Source.query.filter_by(name=name).first() for name in ('hulu_live', 'cbs_sports')]
+    old.append(TVEAccount.query.filter_by(provider_id=SHARED_PROVIDER_ID).first())
+    for row in old:
+        if row and ACCOUNT_KEY in (row.config or {}):
+            row.config = {k: v for k, v in row.config.items() if k != ACCOUNT_KEY}
+    if old[0]:
+        old[0].config = {k: v for k, v in (old[0].config or {}).items()
+                         if k not in ('live_tv', 'max_streams', 'plan_checked_at', 'signin_error')}
+    save_hulu_link(None, None)  # commits all of the above
+
+
+@contextmanager
+def _refresh_lock(account, timeout_s: float = 10.0):
+    """One renewal at a time per link, across processes. Gives up after
+    timeout_s and goes ahead: a rotated device token still refreshes."""
+    name = account.id if _own_link(account) else 'shared'
+    with open(f'/tmp/fastchannels-hulu-link-{name}.lock', 'a') as lock_file:
+        deadline = time.monotonic() + timeout_s
+        while True:
+            try:
+                fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.25)  # gevent-patched: other greenlets keep running
+        yield  # closing the file releases the lock
 
 
 def refresh_link(link: dict, *, relink_hint: str = 'Use "Sign in on my phone" to link Hulu again.',
@@ -201,21 +287,37 @@ def user_info(link: dict, timeout=20) -> dict:
     return (r.json() or {}).get('data') or {}
 
 
-def _refresh(account, link: dict) -> dict:
-    new_link = refresh_link(link)
-    save_hulu_link(account, new_link)
-    return new_link
-
-
-def user_token(account, *, force_refresh: bool = False) -> str:
-    """A Hulu user token with some life left, renewing (and saving the
-    rotated device token) when needed."""
+def signed_in_link(account=None, *, force: bool = False, timeout=20,
+                   relink_hint: str = _RELINK_HINT) -> dict:
+    """The saved link with a user token that has some life left, renewing (and
+    saving the rotated device token) when needed. A link Hulu refuses is kept
+    and marked, so the pages can say it needs linking again."""
     link = hulu_link(account)
     if not link:
-        raise HuluNotLinked('Hulu isn\'t linked to FastChannels yet. Use "Sign in on my phone" to link it.')
-    if user_token_fresh(link) and not force_refresh:
-        return link['user_token']
-    return _refresh(account, link)['user_token']
+        raise HuluNotLinked(f'Hulu isn\'t linked to FastChannels yet. {relink_hint}')
+    if user_token_fresh(link) and not force:
+        return link
+    with _refresh_lock(account):
+        stored = hulu_link(account)  # someone may have renewed it while we waited
+        if not stored:
+            raise HuluNotLinked(f'Hulu isn\'t linked to FastChannels any more. {relink_hint}')
+        if user_token_fresh(stored) and (not force or stored.get('user_token') != link.get('user_token')):
+            return stored
+        try:
+            new_link, refused = refresh_link(stored, relink_hint=relink_hint, timeout=timeout), None
+            new_link.pop('refused_at', None)
+        except HuluNotLinked as exc:
+            new_link, refused = {**stored, 'refused_at': int(time.time())}, exc
+        # Don't bring back a link unlinked, or overwrite one replaced, meanwhile.
+        if (hulu_link(account) or {}).get('device_token') == stored['device_token']:
+            save_hulu_link(account, new_link)
+        if refused:
+            raise refused
+        return new_link
+
+
+def user_token(account=None, *, force_refresh: bool = False) -> str:
+    return signed_in_link(account, force=force_refresh)['user_token']
 
 
 # ── the MVPD login itself ───────────────────────────────────────────────────
@@ -238,15 +340,16 @@ def _get(path: str, params: dict, token: str) -> requests.Response:
     })
 
 
-def hulu_oauth_login(page_url: str, account) -> str:
+def hulu_oauth_login(page_url: str, account, *, link: dict | None = None) -> str:
     """Completes the Hulu step of an Adobe Pass sign-in from Adobe's redirect
     to auth.hulu.com/oauth2/login, and returns the URL the network's callback
-    finally lands on (login_to_mvpd()'s contract)."""
+    finally lands on (login_to_mvpd()'s contract). `link` signs in with a link
+    that isn't saved yet; its user token must be current."""
     params = _oauth_params(page_url)
-    token = user_token(account)
+    token = link['user_token'] if link else user_token(account)
     for attempt in (1, 2):
         r = _get('/v1/user/authn_entitlements', params, token)
-        if r.status_code in (401, 403) and attempt == 1:
+        if r.status_code in (401, 403) and attempt == 1 and not link:
             token = user_token(account, force_refresh=True)  # Hulu dropped the user token early
             continue
         break
@@ -317,7 +420,7 @@ def _find_hulu_login(url: str) -> str | None:
     return None
 
 
-def complete_signin_url(url: str, account) -> bool:
+def complete_signin_url(url: str, account, *, link: dict | None = None) -> bool:
     """Finishes a network's sign-in link through the linked Hulu device
     instead of the user opening it. False when the link doesn't lead to
     Hulu's login page (the caller shows it to the user as before). Raises
@@ -325,12 +428,5 @@ def complete_signin_url(url: str, account) -> bool:
     login_url = _find_hulu_login(url)
     if not login_url:
         return False
-    hulu_oauth_login(login_url, account)
+    hulu_oauth_login(login_url, account, link=link)
     return True
-
-
-def new_link_serial(account) -> str:
-    """Reuse the account's serial when relinking, so Hulu keeps showing one
-    FastChannels device instead of a new one per link."""
-    link = ((account.config or {}).get(ACCOUNT_KEY) if account else None) or {}
-    return link.get('serial') or new_serial()

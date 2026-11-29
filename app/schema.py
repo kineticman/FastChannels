@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 
@@ -278,6 +279,40 @@ def _mark_migration_done(conn, flag: str) -> None:
         )
 
 
+def _adopt_hulu_link(conn, tables: set) -> None:
+    """One Hulu link for the install (app/tve/mvpd/hulu.py): adopt the one the
+    Hulu + Live TV source or the shared TV Everywhere account saved. Runs until
+    the shared row exists; unlinking keeps the row, so nothing comes back."""
+    if not {"sources", "tve_accounts"}.issubset(tables):
+        return
+    if conn.execute(text("SELECT 1 FROM tve_accounts WHERE provider_id = 'hulu_link'")).fetchone():
+        return
+
+    def saved(sql):
+        row = conn.execute(text(sql)).fetchone()
+        try:
+            config = json.loads(row[0] or "{}") if row else {}
+        except ValueError:
+            return None, {}
+        link = config.get("hulu_device")
+        ok = isinstance(link, dict) and link.get("device_token") and link.get("serial")
+        return (link if ok else None), config
+
+    source_link, source_config = saved("SELECT config FROM sources WHERE name = 'hulu_live'")
+    tve_link, _ = saved("SELECT config FROM tve_accounts WHERE provider_id = 'mvpd'")
+    # The source's own link, unless its plan has no Live TV and there's another.
+    if source_link and tve_link and source_config.get("live_tv") is False:
+        source_link = None
+    link = source_link or tve_link
+    if not link:
+        return
+    conn.execute(text(
+        "INSERT INTO tve_accounts (provider_id, display_name, is_enabled, config, created_at, updated_at)"
+        " VALUES ('hulu_link', 'Hulu', 0, :config, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+    ), {"config": json.dumps({"hulu_device": link})})
+    logger.info("Adopted the saved Hulu link as the shared one")
+
+
 def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
     # NOTE: the "Migration NNN" labels used in comments/flags below (migration_011_done,
     # migration_012_done, migration_025_done, ...) are this function's own numbering and
@@ -314,6 +349,8 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
         # feeds.source_order: sources numbered first, in order (app/chnum.py).
         if "source_order" not in feed_cols:
             conn.execute(text("ALTER TABLE feeds ADD COLUMN source_order JSON"))
+
+        _adopt_hulu_link(conn, tables)
 
         # channel_numbers: the one store of channel numbers (app/chnum.py). No
         # foreign key on scope_id: 0, -1 and -2 are the master scopes, the rest

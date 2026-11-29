@@ -13,7 +13,7 @@
       <div class="tve-account">
         <div class="toggle-row-text">
           <div class="toggle-row-label">TV Provider Sign-In</div>
-          <div class="toggle-row-help">Choose your TV provider, then enter the same username and password you use on that provider's site. These credentials are stored only in the local FastChannels database and are never returned to the browser after saving.</div>
+          <div class="toggle-row-help">Choose your TV provider, then enter the same username and password you use on that provider's site (Hulu uses a code instead). These credentials are stored only in the local FastChannels database and are never returned to the browser after saving.</div>
           <div style="margin-top:0.7rem;display:grid;grid-template-columns:minmax(0,1fr);gap:0.45rem;max-width:520px">
             <label style="display:flex;flex-direction:column;gap:0.25rem;color:var(--text-muted);font-size:0.78rem">
               TV provider
@@ -24,6 +24,14 @@
                 {% endfor %}
               </select>
             </label>
+          </div>
+          <div id="tve-hulu-link" style="display:{% if tve_account.selected_mso_id == 'Hulu' %}block{% else %}none{% endif %};margin-top:0.55rem;color:var(--text-muted);font-size:0.82rem">
+            {% if hulu_status.linked %}
+              {{ 'Hulu no longer accepts the saved link. Unlink it, then sign in to a network to link again.' if hulu_status.refused else 'Hulu is linked. Hulu + Live TV and CBS use the same link.' }}
+              <button class="btn btn-sm" type="button" onclick="unlinkHulu()">Unlink Hulu</button>
+            {% else %}
+              Hulu signs in with a code, not a password. Your first network sign-in shows the code.
+            {% endif %}
           </div>
           <div class="tve-credentials">
             <label for="tve-username">Username
@@ -86,7 +94,7 @@
           </div>
           <details class="settings-disclosure settings-danger-zone">
             <summary>Reset TV Everywhere</summary>
-            <p>Deletes saved provider credentials, cached sign-in tokens, and the browser's saved login session.</p>
+            <p>Deletes saved provider credentials, cached sign-in tokens, and the browser's saved login session. The Hulu link is deleted too, unless the Hulu + Live TV source is on.</p>
             <button class="btn btn-danger" onclick="resetTveState()">Reset TV Everywhere</button>
           </details>
         </div>

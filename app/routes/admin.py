@@ -38,6 +38,7 @@ from ..source_config import (
 from ..timezone_utils import format_datetime, timezone_choices, timezone_health
 from ..url import public_base_url, detected_base_url
 from ..tve.accounts import shared_tve_account
+from ..tve.mvpd.hulu import shared_status as hulu_shared_status
 from ..tve.providers import saved_providers, tve_provider_choices as provider_choices
 
 admin_bp = Blueprint('admin', __name__, template_folder='../templates')
@@ -2184,6 +2185,7 @@ def settings():
                            ),
                            fc_player_ah4c_configured=_fc_player_bridge.ah4c_capture_configured(app_settings),
                            tve_provider_choices=tve_provider_choices,
+                           hulu_status=hulu_shared_status(),
                            tve_account=tve_account.to_safe_dict() if tve_account else {
                                'provider_id': 'mvpd',
                                'display_name': 'TV Provider',

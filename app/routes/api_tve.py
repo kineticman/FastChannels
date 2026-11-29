@@ -293,6 +293,11 @@ def tve_reset():
 
     db.session.commit()
 
+    # The shared Hulu link goes too, unless Hulu + Live TV is on and using it.
+    if not Source.query.filter_by(name='hulu_live', is_enabled=True).first():
+        from ..tve.mvpd.hulu import unlink_shared
+        unlink_shared()
+
     profile_dir = '/data/browser_profiles/mvpd_tve'
     removed_profile = False
     try:

@@ -177,9 +177,14 @@ class TVEAccount(db.Model):
 
     def has_hulu_link(self) -> bool:
         """A Hulu device linked by code (app/tve/mvpd/hulu.py), which signs in
-        in place of a username/password."""
-        link = (self.config or {}).get('hulu_device') or {}
-        return bool(isinstance(link, dict) and link.get('device_token'))
+        in place of a username/password. The shared account counts it only when
+        Hulu is its provider: the link may have been made for another source."""
+        from .tve.mvpd.hulu import hulu_link
+        cfg = self.config or {}
+        mso_id = (cfg.get('yt_dlp_mso_id') or cfg.get('selected_mso_id') or '').strip()
+        if not self.is_separate() and mso_id != 'Hulu':
+            return False
+        return bool(hulu_link(self))
 
     def is_usable(self) -> bool:
         """Turned on and set up enough for its sources to play: the shared

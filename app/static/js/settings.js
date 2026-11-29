@@ -1191,6 +1191,16 @@ function updateTveProviderFields() {
   const isCox = provider.id === 'Cox';
   if (testBtn) testBtn.style.display = isCox ? '' : 'none';
   if (lastStatus) lastStatus.style.display = isCox ? '' : 'none';
+  // Hulu signs in with a code, so there's no username or password to ask for.
+  const isHulu = provider.id === 'Hulu';
+  const huluRow = document.getElementById('tve-hulu-link');
+  if (huluRow) huluRow.style.display = isHulu ? 'block' : 'none';
+  const credentials = document.querySelector('.tve-credentials');
+  if (credentials) credentials.style.display = isHulu ? 'none' : '';
+  if (hint) hint.style.display = isHulu ? 'none' : '';
+  // Nor anything for "Sign in for me" to fill in: Hulu is always by code.
+  const methodRow = document.getElementById('tve-signin-method');
+  if (methodRow) methodRow.style.display = isHulu ? 'none' : 'flex';
   const googleRow = document.getElementById('tve-google-signin-row');
   if (googleRow) googleRow.dataset.youtubeTv = provider.id === 'YouTubeTV' ? '1' : '';
   _updateTveGoogleRowForMethod();
@@ -1225,7 +1235,10 @@ async function saveTveMvpdSettings() {
   // password was previously configured) — never overrides a deliberate
   // uncheck on an account that already has saved credentials.
   const hadNoPasswordBefore = passwordField.placeholder !== 'Password saved - leave blank to keep';
-  if (hadNoPasswordBefore && usernameField.value.trim() && passwordField.value && !enabledCheckbox.checked) {
+  // Hulu has no password, so for it "first time" is the save that picks Hulu.
+  const pickingHulu = document.getElementById('tve-provider').value === 'Hulu'
+    && window.FC_SETTINGS_BOOTSTRAP?.tveSelectedMsoId !== 'Hulu';
+  if (hadNoPasswordBefore && (pickingHulu || (usernameField.value.trim() && passwordField.value))) {
     enabledCheckbox.checked = true;
   }
   _updateTveDisabledWarning();
@@ -1273,6 +1286,13 @@ async function testTveMvpd() {
   // (confirmed live 2026-09-24), which only the browser-assisted flow can
   // complete — and that flow already tries the scripted Cox login first.
   openMvpdLoginModal('legacy', 'HISTORY');
+}
+
+async function unlinkHulu() {
+  if (!confirm('Unlink Hulu? TV Everywhere, Hulu + Live TV and CBS all stop using this Hulu sign-in.')) return;
+  const r = await fetch('/api/hulu-link', { method: 'DELETE' }).catch(() => null);
+  if (r && r.ok) location.reload();
+  else alert('Could not unlink Hulu.');
 }
 
 async function resetTveState() {
@@ -3155,6 +3175,9 @@ if (document.getElementById('local-backups-list')) loadLatestBackup();
 // browser flow would, so network status updates the same way.
 
 function _tveSigninMethod() {
+  // The saved provider is the one a sign-in uses. Hulu is always by code,
+  // whatever was chosen for an earlier provider.
+  if (window.FC_SETTINGS_BOOTSTRAP?.tveSelectedMsoId === 'Hulu') return 'phone';
   const el = document.getElementById('tve-signin-method');
   return (el && el.dataset.method) || 'phone';
 }
