@@ -81,7 +81,11 @@ NETWORKS = {
                'pplus': 'cbssportshq', 'logo': 'https://tmsimg.fancybits.co/assets/s108919_ll_h15_aa.png'},
     'CBSSGOLAZO': {'name': 'CBS Sports Golazo Network', 'gracenote': '133691', 'dai': '7f3Wv6f7QEKfQna22jHqLQ',
                    'pplus': 'golazo', 'logo': 'https://tmsimg.fancybits.co/assets/s133691_ll_h15_aa.png'},
-    'CBSCHAMPIONSLEAGUE': {'name': 'CBS Sports Champions League', 'dai': 'ydKcHHYQSt27vbSP38xMVw'},
+    # Gracenote's station for this feed is the one named "UEFA Champions League"
+    # (Pluto's copy). Paramount+'s uefa-champions-league listings are live match
+    # windows, not this channel.
+    'CBSCHAMPIONSLEAGUE': {'name': 'CBS Sports Champions League', 'gracenote': '156718',
+                           'dai': 'ydKcHHYQSt27vbSP38xMVw'},
     # Listed on cbssports.com/watch/live (network NFLCHANNEL, playback openHLS,
     # no authentication); Paramount+ has no listings for it.
     'NFLCHANNEL': {'name': 'NFL Channel', 'gracenote': '121705', 'dai': 'v4CTWEdUSzqQgJtYB9rmrw',
@@ -545,8 +549,8 @@ class CBSSportsScraper(BaseScraper):
                 if grid:
                     programs.extend(grid)
                     gridded.add(code)
-        # Free 24/7 channels without a Paramount+ grid (NFL Channel always; HQ and
-        # Golazo when their listings fail) take the Gracenote guide cache for their
+        # Free 24/7 channels without a Paramount+ grid (NFL Channel and Champions
+        # League always; HQ and Golazo when their listings fail) take the Gracenote guide cache for their
         # Gracenote ID, which the nightly refresh fetches for every applied ID.
         gracenote = {ch.source_channel_id: ch.gracenote_id for ch in channels}
         for code, meta in NETWORKS.items():
