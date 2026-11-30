@@ -452,7 +452,7 @@ def install(*, refresh_chrome: bool = False) -> None:
         write_status('installing', msg, step=step, pct=pct)
 
     if not supported_platform():
-        write_status('failed', 'Google Chrome for Linux is only available on amd64 (x86_64).')
+        write_status('failed', 'Google Chrome for Linux is only available on 64-bit Intel, AMD and ARM.')
         return
     try:
         os.makedirs(ADDON_DIR, exist_ok=True)

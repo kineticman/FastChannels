@@ -27,6 +27,7 @@ environment:
       <div class="capture-flow" id="capture-confirm" hidden>
         <h3 class="capture-flow-title">Install Built-in Capture?</h3>
         <p>FastChannels downloads Google Chrome and a few helpers (about 250 MB) and sets them up. It takes a minute or two.</p>
+        <p id="capture-experimental" style="border:1px solid var(--warning, #c90);border-radius:8px;padding:0.6rem 0.8rem" hidden></p>
         <p class="capture-gpu-line" id="capture-gpu-confirm"></p>
         <details class="help" id="capture-gpu-confirm-howto" hidden>
           <summary>How to give FastChannels your GPU (you can do this now or later)</summary>
@@ -235,7 +236,7 @@ environment:
                       failed: 'Install failed', uninstalling: 'Removing…'};
       $('capture-install-state').textContent = labels[state] || state;
       let detail = '';
-      if (!s.platform_supported) detail = 'Not available on this server (needs a 64-bit Intel/AMD server).';
+      if (!s.platform_supported) detail = 'Not available on this server (needs a 64-bit Intel, AMD or ARM server).';
       else if (s.service_error) detail = 'Not running right now. Restart FastChannels if this doesn\'t clear.';
       else if (state === 'installed') detail = inst.widevine === false ? 'Chrome is missing its DRM module. Try Update Chrome.' : '';
       else if (state === 'installing' || state === 'failed') detail = inst.message || '';
@@ -246,6 +247,9 @@ environment:
       if (state === 'installing' || action === 'install' || action === 'update-chrome' || action === 'reinstall') watchedBusy = 'install';
       if (state === 'uninstalling' || action === 'uninstall') watchedBusy = 'uninstall';
       const inProgress = watchedBusy === 'install' && state !== 'failed' && state !== 'not_installed';
+      $('capture-experimental').textContent = s.experimental || '';
+      show('capture-experimental', Boolean(s.experimental));
+      show('capture-gpu-confirm', !s.experimental);   // the warning already says CPU only
       $('capture-gpu-confirm').textContent = gpuConfirmText(s.gpu);
       show('capture-gpu-confirm-howto', !(s.gpu || {}).vendor && !(s.gpu || {}).unavailable);
       show('capture-confirm', confirming && !inProgress);

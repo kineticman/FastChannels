@@ -1838,7 +1838,7 @@ class CaptureService:
             if action == 'intel-standard' and not installer.intel_state().get('newer'):
                 return False, 'The standard driver is already in use.'
             if action in ('install', 'update-chrome') and not supported_platform():
-                return False, 'Google Chrome for Linux is only available on amd64 (x86_64).'
+                return False, 'Google Chrome for Linux is only available on 64-bit Intel, AMD and ARM.'
             self.busy_action = action
         threading.Thread(target=self._run_action, args=(action,), daemon=True).start()
         return True, 'started'

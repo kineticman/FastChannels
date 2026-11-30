@@ -13,7 +13,7 @@ would on a desktop, and FastChannels only records the picture and sound.
 
 1. Check you have a 64-bit Intel or AMD server
    ([Before you start](#before-you-start)). On an Apple Silicon Mac or another
-   ARM machine, see [ARM and Mac](#arm-and-mac) first (experimental).
+   ARM machine, read [ARM and Mac](#arm-and-mac) first (experimental).
 2. In the admin UI, switch to **Advanced** mode (top right) and open **Bridge**.
 3. Pick **Built-in Capture**, turn on its switch, and click **Install**.
 4. Turn on **Bridge mode** at the top of the Bridge page.
@@ -36,7 +36,7 @@ Optional: [pass in your GPU](#use-your-gpu) to cut CPU use roughly in half
 
 - **A 64-bit Intel or AMD server running Linux** (or Windows; see
   [Windows](#windows)). ARM machines, Apple Silicon Macs included, are
-  experimental and off unless you turn them on; see [ARM and Mac](#arm-and-mac).
+  experimental; see [ARM and Mac](#arm-and-mac).
 - **About 250 MB of disk** on your FastChannels data volume. Chrome comes
   straight from Google when you turn the feature on, plus a few helpers
   (PulseAudio and FFmpeg) from Debian. FastChannels doesn't ship Chrome itself.
@@ -522,18 +522,12 @@ What to expect:
   channels at once.
 - **Memory:** about 0.8 GB per tuner on top of FastChannels.
 
-To turn it on, add this to the FastChannels service in your compose file and
-recreate the container (with `docker run`, add `-e FC_CAPTURE_ARM64=1`):
-
-```yaml
-    environment:
-      - FC_CAPTURE_ARM64=1
-```
-
-Then follow [Turn it on](#turn-it-on). On Docker Desktop, first check the CPU
-and memory limits in **Settings → Resources**. If something doesn't work, open
-the GPU diagnostics on the Built-in Capture panel, click **Copy report** and
-include it when you ask for help.
+Turn it on as usual ([Turn it on](#turn-it-on)). Before downloading, the panel
+says that Built-in Capture is experimental on your machine; clicking **Install**
+goes ahead. On Docker Desktop, first check the CPU and memory limits in
+**Settings → Resources**. If something doesn't work, open the GPU diagnostics on
+the Built-in Capture panel, click **Copy report** and include it when you ask
+for help.
 
 **To use the Mac's hardware instead:** run
 [PrismCast](https://github.com/hjdhjd/prismcast) natively on the Mac, outside
@@ -544,7 +538,8 @@ Docker. It drives the Mac's own Chrome and uses its hardware encoder. See
 should work, but it hasn't been tested. macOS can't pass the GPU into
 containers, so it encodes on the CPU only (about 2–2.5 cores per channel at
 720p 60 fps). Give Docker Desktop enough memory in **Settings → Resources**:
-about 0.8 GB per tuner on top of FastChannels.
+about 0.8 GB per tuner on top of FastChannels. The install step says it's
+experimental there too.
 
 ## What works
 

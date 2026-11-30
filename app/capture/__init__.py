@@ -19,7 +19,8 @@ worker (workers recycle every 250 requests).
 
 Loading /watch from http://127.0.0.1 is what makes this work without HTTPS:
 loopback is a secure context, so Widevine/EME is allowed. Google ships Chrome for
-Linux on amd64 only, so the add-on is unavailable on other architectures.
+Linux on amd64 and arm64, so the add-on is unavailable on other architectures
+(arm64 is experimental).
 """
 from __future__ import annotations
 
@@ -224,10 +225,26 @@ def deb_arch() -> str:
 
 
 def supported_platform() -> bool:
-    # ARM64 is untested: opt in with FC_CAPTURE_ARM64=1.
-    if platform.machine().lower() in ('aarch64', 'arm64'):
-        return os.environ.get('FC_CAPTURE_ARM64') == '1'
-    return platform.machine().lower() in ('x86_64', 'amd64')
+    return platform.machine().lower() in ('x86_64', 'amd64', 'aarch64', 'arm64')
+
+
+def experimental_notice() -> str:
+    """What the install step warns about on setups capture hasn't been proven on,
+    or ''. A Mac can't be identified for certain from inside a container: ARM in
+    Docker Desktop's VM is the closest there is."""
+    arm = deb_arch() == 'arm64'
+    if arm and docker_desktop_vm():
+        what = 'This looks like an Apple Silicon Mac.'
+    elif arm:
+        what = 'This is an ARM machine (an Apple Silicon Mac, Raspberry Pi or ARM NAS, for example).'
+    elif docker_desktop_vm():
+        what = 'This is Docker Desktop without Windows WSL2 (an Intel Mac, for example).'
+    else:
+        return ''
+    cores = os.cpu_count() or 0
+    few = f' It has {cores} CPU core{"" if cores == 1 else "s"} available: expect stuttering.' if 0 < cores < 4 else ''
+    return (f'{what} Built-in Capture is experimental here and encodes on the CPU only. '
+            f'Plan on at least 4 CPU cores for one 720p 60 fps channel.{few}')
 
 
 def _read_json(path: str) -> dict:
