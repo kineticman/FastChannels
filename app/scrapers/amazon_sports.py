@@ -56,6 +56,29 @@ def _listing_line(asin: str, item: dict) -> str:
             f"{item.get('badge') or '-'} {item.get('entitlement') or '-'}")
 
 
+def _row_line(container: dict) -> str:
+    """One sports page row, for the debug log. The pagination token itself
+    is left out."""
+    entities = container.get('entities') or []
+    events = sum(1 for entity in entities if entity.get('entityType') == 'EVENT')
+    return (f"{container.get('title')!r} {container.get('containerType') or '-'} "
+            f"entities={len(entities)} events={events} "
+            f"token={'yes' if container.get('paginationServiceToken') else 'no'} "
+            f"target={'yes' if container.get('paginationTargetId') else 'no'} "
+            f"start={container.get('paginationStartIndex')} estimated={container.get('estimatedTotal')}")
+
+
+def _log_page(response, containers: list[dict]) -> None:
+    """What Amazon served, when it isn't the page this source expects."""
+    html = response.text or ''
+    page_title = re.search(r'<title[^>]*>([^<]*)', html)
+    logger.info('[amazon-sports debug] sports page: HTTP %s at %s, %d bytes, title %r, %d row(s)',
+                response.status_code, (response.url or '').split('?')[0], len(html),
+                page_title.group(1).strip()[:120] if page_title else None, len(containers))
+    for number, container in enumerate(containers, 1):
+        logger.info('[amazon-sports debug]   row %d: %s', number, _row_line(container))
+
+
 # What this source borrows from the Amazon Free source's config.
 _ACCOUNT_KEYS = ('cookie_header', 'amazon_email', 'prs_device_id')
 
@@ -369,7 +392,15 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
     phase_timeouts = {'init': 30, 'bootstrap': 60, 'channels': 300, 'epg': 60}
 
     SPORTS_URL = 'https://www.amazon.com/gp/video/sports'
-    CAROUSELS = ('Sports for you', 'Sports with a subscription')
+    # The page's main event lists, which have more pages. Amazon leaves the
+    # subscription one out for some accounts (forum 2026-11-30), so only the
+    # first is required. Its "Sports subscriptions" row is not a renamed copy:
+    # it holds subscription tiles, no events.
+    REQUIRED_CAROUSEL = 'Sports for you'
+    CAROUSELS = (REQUIRED_CAROUSEL, 'Sports with a subscription')
+    # The page sends a row's first 20 events; a shorter row is the whole list
+    # and carries no pagination token.
+    _ROW_SIZE = 20
 
     # The sign-in lives on the Amazon Free source; event_filter is saved by
     # the source card's picker.
@@ -386,18 +417,29 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
         response = self.get(self.SPORTS_URL)
         if not response or response.status_code != 200:
             raise RuntimeError('Amazon sports page unavailable')
-        body = _hydration(response.text)
+        debug = debug_logging_enabled('FC_AMAZON_SPORTS_DEBUG')
+        try:
+            body = _hydration(response.text)
+        except (ValueError, KeyError, TypeError):
+            if debug:
+                _log_page(response, [])
+            raise
         containers = body.get('containers') or []
         main = [c for c in containers if c.get('title') in self.CAROUSELS]
-        if len(main) != len(self.CAROUSELS):
-            raise RuntimeError('Amazon sports carousels missing; refusing a partial scrape')
+        found = {c.get('title') for c in main}
+        if debug and len(found) < len(self.CAROUSELS):
+            _log_page(response, containers)
+        if self.REQUIRED_CAROUSEL not in found:
+            titles = ', '.join(repr(c.get('title')) for c in containers if c.get('title'))
+            hint = '' if found else '; check the Amazon sign-in on the Amazon Prime Free source'
+            raise RuntimeError(f'Amazon sports page has no {self.REQUIRED_CAROUSEL!r} list; '
+                               f'refusing a partial scrape (rows found: {titles or "none"}){hint}')
         params = {**self.PAGINATE_DEFAULT_PARAMS, 'pageId': 'Sports',
                   'widgetScheme': 'web-explore-v46', 'variant': 'desktopLinux'}
         params['dynamicFeatures'] = [*params['dynamicFeatures'],
                                      'LinearFavoritesSupported', 'RecordingCardSupported']
         headers = {**self.PAGINATE_HEADERS, 'Referer': self.SPORTS_URL}
         events = {}
-        debug = debug_logging_enabled('FC_AMAZON_SPORTS_DEBUG')
         listing: dict[str, dict] = {}
         gap_titles: list[str] = []
 
@@ -431,8 +473,12 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
             target = container.get('paginationTargetId')
             index = container.get('paginationStartIndex')
             if not token or not target or not isinstance(index, int):
-                if container in main:
-                    raise RuntimeError('Amazon sports pagination seed missing')
+                if container in main and len(container.get('entities') or []) >= self._ROW_SIZE:
+                    if debug:
+                        _log_page(response, containers)
+                    raise RuntimeError(f'Amazon sports pagination seed missing for {title!r}')
+                if debug and container in main:
+                    logger.info('[amazon-sports debug] no more pages for %s', _row_line(container))
                 continue
             def tail_count(query, at):
                 """Ask for index `at` with the carousel's first token, which
@@ -528,7 +574,26 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
             if debug:
                 logger.info('[amazon-sports debug] %s pages %s, %d events', title, ' '.join(steps), len(listed))
         if not events:
+            if debug:
+                _log_page(response, containers)
             raise RuntimeError('Amazon sports event catalog empty; refusing a destructive scrape')
+        # A main list the last scrape had and this one doesn't may be back in
+        # a few minutes: treat it as a listing gap once. The next scrape
+        # compares against this one, so a list that stays gone is accepted.
+        before = (self.cache.get(LISTING_CACHE_KEY) or {}).get('carousels') or {}
+        for title in self.CAROUSELS:
+            if title in before and title not in listing:
+                logger.info('[amazon-sports] %r is gone from the sports page since the last scrape; '
+                            'keeping missing channels and scraping again soon', title)
+                self._listing_gap = True
+                if debug:
+                    # (A missing row has already logged the page above.)
+                    if title in found:
+                        _log_page(response, containers)
+                    lost = [(asin, item) for asin, item in before[title].items() if asin not in events]
+                    logger.info('[amazon-sports debug] %d event(s) were only in %s', len(lost), title)
+                    for asin, item in lost[:20]:
+                        logger.info('[amazon-sports debug]   only there: %s', _listing_line(asin, item))
         if debug:
             self._log_listing_changes(listing, gap_titles)
         self._update_cache(LISTING_CACHE_KEY, {'at': int(time.time()), 'gap': gap_titles, 'carousels': listing})
