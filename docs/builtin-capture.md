@@ -12,7 +12,8 @@ would on a desktop, and FastChannels only records the picture and sound.
 ## Quick start
 
 1. Check you have a 64-bit Intel or AMD server
-   ([Before you start](#before-you-start)).
+   ([Before you start](#before-you-start)). On an Apple Silicon Mac or another
+   ARM machine, see [ARM and Mac](#arm-and-mac) first (experimental).
 2. In the admin UI, switch to **Advanced** mode (top right) and open **Bridge**.
 3. Pick **Built-in Capture**, turn on its switch, and click **Install**.
 4. Turn on **Bridge mode** at the top of the Bridge page.
@@ -20,7 +21,8 @@ would on a desktop, and FastChannels only records the picture and sound.
 6. On **Feeds**, open the feed's **Built-in** tab and click
    **Add Built-in to Channels DVR**.
 
-Optional: [pass in your GPU](#use-your-gpu) to cut CPU use roughly in half.
+Optional: [pass in your GPU](#use-your-gpu) to cut CPU use roughly in half
+(not on a Mac or ARM machine, which encode on the CPU).
 
 **On this page:** [Before you start](#before-you-start) ·
 [Recommended hardware](#recommended-hardware) ·
@@ -33,9 +35,8 @@ Optional: [pass in your GPU](#use-your-gpu) to cut CPU use roughly in half.
 ## Before you start
 
 - **A 64-bit Intel or AMD server running Linux** (or Windows; see
-  [Windows](#windows)). ARM machines (Raspberry Pi, ARM NAS boxes, Apple
-  Silicon Macs, Windows on ARM) aren't supported yet, though support may come;
-  see [ARM and Mac](#arm-and-mac).
+  [Windows](#windows)). ARM machines, Apple Silicon Macs included, are
+  experimental and off unless you turn them on; see [ARM and Mac](#arm-and-mac).
 - **About 250 MB of disk** on your FastChannels data volume. Chrome comes
   straight from Google when you turn the feature on, plus a few helpers
   (PulseAudio and FFmpeg) from Debian. FastChannels doesn't ship Chrome itself.
@@ -168,6 +169,10 @@ cover every DRM channel; both take the same filters as the regular playlist, for
   seconds (Channels shows it as unavailable).
 
 ## Use your GPU
+
+**On a Mac or an ARM machine, skip this section** and don't add any of these
+lines: capture encodes on the CPU there, and the lines can stop the container
+from starting. See [ARM and Mac](#arm-and-mac).
 
 With an Intel (Quick Sync) or AMD GPU, the video encoding moves off the CPU. On
 the Intel N95 above, that took the encoder from about 180% CPU to about 35% and
@@ -493,21 +498,47 @@ Capture needs.
 
 ## ARM and Mac
 
-**ARM support may be coming.** Built-in Capture currently runs only on Intel
-and AMD processors. Google now makes Chrome for ARM Linux, including the
-Widevine module that DRM channels need, so Raspberry Pi 5, ARM NAS boxes and
-Apple Silicon Macs (through Docker Desktop) may be able to run it in a future
-version. It hasn't been tested yet: the open questions are whether providers'
-license servers accept it, and how much CPU it takes, since these machines
-would encode without a GPU. Until then, the Built-in Capture switch on an ARM
-server shows as unavailable.
+**ARM support is experimental.** Built-in Capture has been tried on a 64-bit ARM
+Linux server, where it installed and played a clear channel and a DRM channel
+(The Roku Channel). **It hasn't been tried on an Apple Silicon Mac**, a
+Raspberry Pi or an ARM NAS, or with sources that need a sign-in. If you try it,
+please report how it goes.
 
-**Apple Silicon Macs today:** use [PrismCast](https://github.com/hjdhjd/prismcast),
-installed natively on the same Mac as FastChannels (not in Docker). It drives
-the Mac's own Chrome and uses the Mac's hardware encoder. On the **Bridge**
-page's PrismCast panel, set **Address PrismCast uses to reach FastChannels** to
-`http://127.0.0.1:5523`: DRM only plays from `127.0.0.1` or HTTPS, so PrismCast
-must run on the same Mac.
+What to expect:
+
+- **CPU only.** GPU encoding isn't supported on ARM, so don't add any of the
+  [GPU lines](#use-your-gpu) to your compose file. On a Mac, adding `/dev/dri`
+  can stop the container from starting.
+- **A Mac's GPU can't be used, whatever you set.** Docker on a Mac runs
+  containers in a Linux virtual machine, and Apple's graphics chip and hardware
+  video encoder can't be passed into it
+  ([Docker says so](https://www.docker.com/blog/docker-model-runner-vllm-metal-macos/)
+  of the Metal GPU). This applies to Intel and Apple Silicon Macs. To have
+  hardware do the work instead, use
+  [PrismCast installed on the Mac itself](prismcast-mac.md) or
+  [FastChannels Player with HDMI capture](fc-player-setup.md).
+- **At least 4 CPU cores.** In our test, 2 cores couldn't keep up with one
+  720p 60 fps channel; 4 cores played it without stalls. We haven't measured two
+  channels at once.
+- **Memory:** about 0.8 GB per tuner on top of FastChannels.
+
+To turn it on, add this to the FastChannels service in your compose file and
+recreate the container (with `docker run`, add `-e FC_CAPTURE_ARM64=1`):
+
+```yaml
+    environment:
+      - FC_CAPTURE_ARM64=1
+```
+
+Then follow [Turn it on](#turn-it-on). On Docker Desktop, first check the CPU
+and memory limits in **Settings → Resources**. If something doesn't work, open
+the GPU diagnostics on the Built-in Capture panel, click **Copy report** and
+include it when you ask for help.
+
+**To use the Mac's hardware instead:** run
+[PrismCast](https://github.com/hjdhjd/prismcast) natively on the Mac, outside
+Docker. It drives the Mac's own Chrome and uses its hardware encoder. See
+**[PrismCast on a Mac](prismcast-mac.md)** for the setup.
 
 **Intel Macs:** Docker Desktop runs an Intel Linux system, so Built-in Capture
 should work, but it hasn't been tested. macOS can't pass the GPU into

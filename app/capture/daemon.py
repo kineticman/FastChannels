@@ -44,6 +44,7 @@ from . import (CHROME_BIN, DAEMON_HOST, DAEMON_PORT, PROFILES_DIR, HOME_DIR,
                INCOMPATIBLE_SOURCES, QUALITY_PRESETS, SESSION_ROOT, WATCH_BASE,
                GPU_BITRATE_FACTOR, is_restricted_error, mark_restricted, read_config, read_status,
                render_node, gpu_choices, supported_platform, COLD_IDLE_SECONDS,
+               deb_arch, docker_desktop_vm, no_gpu_reason,
                STARTUP_PRESETS,
                WSL_MESA_MIN_MAJOR, WSL_VAAPI_ENV, wsl_gpu, wsl_libs_present)
 from . import installer
@@ -321,6 +322,8 @@ def detect_encoder(uid: int, gid: int, setting: str) -> dict:
     """
     if setting == 'cpu':
         return {'kind': 'x264', 'reason': 'CPU only (set on the Bridge page)'}
+    if no_gpu_reason():
+        return {'kind': 'x264', 'reason': no_gpu_reason()}
     reasons = []
     device = render_node()
     if _nvenc_only(device):
@@ -753,25 +756,72 @@ def _vainfo_report(uid: int, gid: int, node: str | None, on_wsl: bool) -> tuple[
     return _fact('vainfo', 'fail', 'this GPU/driver lists NO H.264 encoder, so GPU encoding can\'t work on it'), entry
 
 
+def _host_fact(kernel: str) -> dict:
+    # ARM kernels give no "model name", so name the architecture instead.
+    cpu = next((l.split(':', 1)[1].strip() for l in _read('/proc/cpuinfo').splitlines()
+                if l.startswith('model name')), '')
+    if deb_arch() == 'arm64':
+        cpu = f'ARM64 {cpu}'.strip()
+    cpu_max = _read('/sys/fs/cgroup/cpu.max').split()
+    cpu_cap = ''
+    if len(cpu_max) == 2 and cpu_max[0].isdigit():
+        cpu_cap = f', limited to {int(cpu_max[0]) / int(cpu_max[1]):.1f} cores'
+    system = ('Windows (Docker Desktop / WSL2)' if 'microsoft' in kernel.lower()
+              else 'Docker Desktop VM' if docker_desktop_vm() else 'Linux')
+    return _fact('Host', 'info', f'{system} · {cpu or "unknown CPU"} · {os.cpu_count() or "?"} cores{cpu_cap}')
+
+
+def _diagnose_cpu_only(uid: int, gid: int, reason: str) -> dict:
+    """diagnose_gpu() where no GPU can be used (no_gpu_reason): the setup facts and
+    the CPU speed test, with no GPU checks to fail and no GPU lines to suggest."""
+    from . import read_config
+    cfg = read_config()
+    kernel = _read('/proc/version')
+    facts = [_host_fact(kernel), *_memory_facts(int(cfg.get('max_tuners') or 1)),
+             *_environment_facts(kernel), *_setup_facts(cfg, None)]
+    # A virtual machine's "pass the GPU through" advice doesn't apply here.
+    facts = [f for f in facts if f['label'] not in ('Container type', 'Driver packages')]
+    facts.append(_fact('GPU', 'info', f'not used: {reason}'))
+    facts.append(_fact('FFmpeg', 'info', _first_line(['ffmpeg', '-version']) or 'not found'))
+    with SERVICE.lock:
+        pool_error, tuner_states = SERVICE.pool_error, [t.state for t in SERVICE.tuners]
+        playing = sum(1 for x in SERVICE.sessions.values() if x.state in ('tuning', 'live'))
+    trace = []
+    if pool_error:
+        facts.append(_fact('Tuners', 'fail', f"couldn't start: {pool_error}"))
+        trace.append({'test': 'PulseAudio log', 'ok': False, 'show': True,
+                      'output': '\n'.join(_pulse_log(20)) or '(PulseAudio wrote nothing)'})
+    else:
+        facts.append(_fact('Tuners', 'ok' if tuner_states else 'info',
+                           ', '.join(tuner_states) or 'none running (Built-in Capture is off or still starting)'))
+    ok, err = _try_encoder(uid, gid, [], _session_test_args({'kind': 'x264'}),
+                           frames=180, rate=60, record=False)
+    if ok and _speed(err):
+        note = f' (measured with {playing} playing, so it reads low)' if playing else ''
+        facts.append(_fact('Speed: CPU', 'info', f'{_speed(err):.1f}x real time at 720p60 (x264){note}'))
+    result = {'kind': 'x264', 'reason': reason}
+    hint = (f"The tuners couldn't start: {pool_error}. Copy this report when asking for help." if pool_error
+            else f'{reason}, so video is encoded on the CPU. There is nothing to fix. '
+                 'If your compose file passes in a GPU, you can remove those lines.')
+    return {'facts': facts, 'tests': trace, 'tuners_running': bool(tuner_states) and not pool_error,
+            'result': result, 'in_use': result, 'hint': hint, 'log': _recent_gpu_log(),
+            'choose': [], 'choose_intro': '', 'help': [], 'gpu_unavailable': reason}
+
+
 def diagnose_gpu(uid: int, gid: int) -> dict:
     """Everything needed to answer "why isn't my GPU used": what reached the container,
     what's installed, every test encode with FFmpeg's own output, and a speed test.
     Reruns the same detection a pool start does, but never changes the encoder in use."""
     global _trace
     from . import gpu_info, read_config
+    if no_gpu_reason():
+        return _diagnose_cpu_only(uid, gid, no_gpu_reason())
     cfg = read_config()
     setting = cfg.get('encoder', 'auto')
     facts = []
     kernel = _read('/proc/version')
     on_wsl = wsl_gpu()
-    cpu = next((l.split(':', 1)[1].strip() for l in _read('/proc/cpuinfo').splitlines()
-                if l.startswith('model name')), '')
-    cpu_max = _read('/sys/fs/cgroup/cpu.max').split()
-    cpu_cap = ''
-    if len(cpu_max) == 2 and cpu_max[0].isdigit():
-        cpu_cap = f', limited to {int(cpu_max[0]) / int(cpu_max[1]):.1f} cores'
-    facts.append(_fact('Host', 'info', ('Windows (Docker Desktop / WSL2)' if 'microsoft' in kernel.lower() else 'Linux')
-                       + f' · {cpu or "unknown CPU"} · {os.cpu_count() or "?"} cores{cpu_cap}'))
+    facts.append(_host_fact(kernel))
     facts += _memory_facts(int(cfg.get('max_tuners') or 1))
     facts += _environment_facts(kernel)
     facts += _setup_facts(cfg, render_node())

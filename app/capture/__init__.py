@@ -112,9 +112,29 @@ ENCODERS = ('auto', 'cpu')
 GPU_BITRATE_FACTOR = 1.5
 
 
+def docker_desktop_vm() -> bool:
+    """Docker Desktop's own Linux VM (macOS, Linux, Windows with Hyper-V). Windows
+    on WSL2, the one Docker Desktop that can pass a GPU, runs Microsoft's kernel."""
+    return 'linuxkit' in os.uname().release
+
+
+def no_gpu_reason() -> str:
+    """Why GPU encoding can't be used here whatever the compose file passes in,
+    or '' when it can. Such servers get no GPU drivers and no GPU setup advice."""
+    if deb_arch() == 'arm64':
+        # Not just untested: Debian has no Intel driver for ARM, so asking apt for
+        # the usual driver set fails the whole install.
+        return "GPU encoding isn't supported on ARM"
+    if docker_desktop_vm():
+        return "Docker Desktop can't pass a GPU to containers here"
+    return ''
+
+
 def render_node() -> str | None:
     """The first DRM render node passed into the container, if any. Docker only
     exposes one when the compose file maps /dev/dri, so this is the user's opt-in."""
+    if no_gpu_reason():
+        return None
     try:
         nodes = sorted(n for n in os.listdir('/dev/dri') if n.startswith('renderD'))
     except OSError:
@@ -149,7 +169,11 @@ _PCI_VENDORS = {'0x8086': 'Intel', '0x1002': 'AMD', '0x10de': 'NVIDIA'}
 def gpu_info() -> dict:
     """Which GPU the container can see, before anything is installed or tested:
     {'vendor': 'Intel'|'AMD'|'NVIDIA'|'', 'via': 'dri'|'wsl'|'nvidia'|''}. Only a
-    hint for the Bridge panel; the daemon's test encode decides what's actually used."""
+    hint for the Bridge panel; the daemon's test encode decides what's actually used.
+    'unavailable' is no_gpu_reason()."""
+    reason = no_gpu_reason()
+    if reason:
+        return {'vendor': '', 'via': '', 'unavailable': reason}
     node = render_node()
     if node and wsl_gpu():
         # Windows hides the vendor behind D3D12 (the node's sysfs device is vgem).
@@ -172,7 +196,7 @@ def gpu_choices() -> list[dict]:
     /dev/dri render node, plus NVIDIA handed over by the toolkit without one
     (node None). NVIDIA appears at most once. Virtual display adapters (VMs) aren't GPUs and are left out.
     Empty on Windows, where the vendor is hidden behind D3D12."""
-    if wsl_gpu():
+    if no_gpu_reason() or wsl_gpu():
         return []
     try:
         nodes = sorted(n for n in os.listdir('/dev/dri') if n.startswith('renderD'))
@@ -194,7 +218,15 @@ def gpu_choices() -> list[dict]:
     return out
 
 
+def deb_arch() -> str:
+    machine = platform.machine().lower()
+    return 'arm64' if machine in ('aarch64', 'arm64') else 'amd64'
+
+
 def supported_platform() -> bool:
+    # ARM64 is untested: opt in with FC_CAPTURE_ARM64=1.
+    if platform.machine().lower() in ('aarch64', 'arm64'):
+        return os.environ.get('FC_CAPTURE_ARM64') == '1'
     return platform.machine().lower() in ('x86_64', 'amd64')
 
 

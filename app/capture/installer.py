@@ -21,12 +21,12 @@ import time
 import requests
 
 from . import (ADDON_DIR, CHROME_BIN, DEBS_DIR, HOME_DIR, PROFILES_DIR, WSL_MESA_MIN_MAJOR,
-               read_status, render_node, supported_platform, write_status, wsl_gpu)
+               deb_arch, read_status, render_node, supported_platform, write_status, wsl_gpu)
 
 logger = logging.getLogger(__name__)
 
-CHROME_DEB_URL = 'https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb'
-CHROME_DEB = os.path.join(DEBS_DIR, 'google-chrome-stable_current_amd64.deb')
+CHROME_DEB_URL = f'https://dl.google.com/linux/direct/google-chrome-stable_current_{deb_arch()}.deb'
+CHROME_DEB = os.path.join(DEBS_DIR, f'google-chrome-stable_current_{deb_arch()}.deb')
 APT_PACKAGES = ('pulseaudio', 'ffmpeg')
 # VA-API drivers for hardware encoding, installed only when a GPU is passed in:
 # Intel (iHD, Broadwell and newer) and AMD (Mesa radeonsi; tiny, since Chrome's

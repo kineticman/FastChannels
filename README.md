@@ -290,6 +290,10 @@ cores per channel playing (less with an Intel or AMD GPU passed in). Amazon, CNN
 play in SD. Full guide:
 **[docs/builtin-capture.md](docs/builtin-capture.md)**.
 
+On a Mac or an ARM machine, Built-in Capture is
+[experimental and CPU-only](docs/builtin-capture.md#arm-and-mac). To use a Mac's
+hardware encoder, see **[PrismCast on a Mac](docs/prismcast-mac.md)**.
+
 ## Configuration
 
 Source credentials and options are configured on the **Sources** page — click into any source card to expand its settings. Changes take effect on the next scrape.
