@@ -663,6 +663,13 @@
     .espn-auth-body { border-top: 1px solid var(--border); padding: 0.8rem 0.9rem 0.9rem; }
     .espn-auth-body .config-note { margin-bottom: 0.6rem; }
     .espn-auth-body .amazon-autologin-panel { border: 0; padding: 0; background: none; }
+    .config-options { border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); margin-bottom: 1rem; }
+    .config-option { display: flex; align-items: flex-start; gap: 0.7rem; padding: 0.7rem 0.9rem; margin: 0; cursor: pointer; }
+    .config-option + .config-option { border-top: 1px solid var(--border); }
+    .config-option.nested { padding-left: 2.6rem; }
+    .config-option input { margin-top: 0.15rem; accent-color: var(--focus-accent); cursor: pointer; }
+    .config-option strong { display: block; font-size: 0.84rem; color: var(--text); }
+    .config-option small { display: block; margin-top: 0.15rem; font-size: 0.76rem; color: var(--text-muted); }
     .espn-events input[type=checkbox], .espn-events input[type=radio] { accent-color: var(--focus-accent); cursor: pointer; }
     .espn-events-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-top: 1rem; }
     .espn-events-head .config-subtitle { font-weight: 600; margin: 0; }
@@ -5319,43 +5326,39 @@
       const info = (cfg && cfg.paramount) || {};
       const detail = info.signed_in ? 'Signed in' : (info.signin_error || '');
       const showtime = info.showtime_available === true
-        ? 'Your plan includes Showtime, so Showtime East and West are added too.'
+        ? 'Includes Showtime East and West.'
         : (info.showtime_available === false
-            ? 'Your plan doesn\'t include Showtime. Showtime East and West are added if you upgrade.'
-            : 'Showtime East and West are added too if your plan includes Showtime.');
+            ? 'Showtime East and West aren\'t in your plan.'
+            : 'Showtime East and West too, if your plan has them.');
       const localCbs = info.plan === 'premium'
-        ? 'Your Premium plan adds your local CBS station as a 24/7 channel.'
+        ? 'Your local station as a 24/7 channel.'
         : (info.plan === 'essential'
-            ? 'Your Essential plan adds each NFL game on your local CBS station as a temporary channel (Paramount+ Premium also gets the station 24/7).'
-            : 'Premium adds your local CBS station as a 24/7 channel; Essential adds its NFL games as temporary channels.');
+            ? 'Each NFL game on your local station (Essential plan; Premium gets the station 24/7).'
+            : 'Premium: your local station 24/7. Essential: its NFL games.');
+      const option = (key, title, help, nested = false) => `
+          <label class="config-option${nested ? ' nested' : ''}">
+            <input type="checkbox" data-key="${key}"
+                   ${String(values[key] || 'false').toLowerCase() === 'true' ? 'checked' : ''}>
+            <span><strong>${title}</strong><small>${help}</small></span>
+          </label>`;
       return `
         <div class="config-title">Paramount+ Settings</div>
-        <div class="config-subtitle" style="font-weight:600">Sign in</div>
-        <div class="config-note">Needs a Paramount+ subscription, or a TV provider that includes Paramount+.
-          If you get Paramount+ through your TV provider, first connect the provider to your Paramount+ account
-          at paramountplus.com → Account → TV Provider.</div>
+        <div class="config-note">Needs a Paramount+ subscription. If yours comes with your TV provider, connect the
+          provider first at paramountplus.com → Account → TV Provider.</div>
         <div class="espn-auth-options">
           ${codeLinkOption(sourceId, 'paramount', 'paramount', 'account', 'Paramount+', 'Paramount+ account',
                    info.signed_in, detail,
                    'Get a code, enter it at paramountplus.com/activate/androidtv on your phone or computer, then sign in with your Paramount+ email and password.')}
         </div>
-        <div class="config-subtitle" style="margin-top:0.8rem">Match channels</div>
-        <div class="config-note">Live sports — UEFA, Serie A, EFL, UFC, rugby and more — as temporary event channels,
-          one per match in the next two days. They play in any player. Match channels retire an hour after the
-          stream window ends and are deleted a day later.</div>
-        ${_eventToggle('include_events', 'Include match channels', values)}
-        <div class="config-subtitle" style="margin-top:0.8rem">Local CBS</div>
-        <div class="config-note">${localCbs} Plays in any player. The station is picked from your server's location.</div>
-        ${_eventToggle('include_local', 'Include local CBS', values)}
-        <div class="config-subtitle" style="margin-top:0.8rem">Paramount+ Channels</div>
-        <div class="config-note">Paramount+'s regular 24/7 channels with a full guide: South Park, SpongeBob, Paw Patrol,
-          CSI, Star Trek, RuPaul's Drag Race, sitcom, reality and movie channels. ${showtime}
-          These channels use DRM, so they play only through a DRM bridge (FastChannels Player or PrismCast)
-          and appear in the bridge playlists, not the standard one.</div>
-        ${_eventToggle('include_channels', 'Include Paramount+ Channels', values)}
-        ${_eventToggle('prefix_channel_names', 'Add "Paramount+" to the start of these channel names', values)}
-        <div class="config-note">For telling "Movies" or "Star Trek" apart from other sources' channels. Showtime keeps
-          its name. Applies on the next scrape.</div>
+        <div class="config-options">
+          ${option('include_events', 'Match channels',
+                   'Live sports in the next two days, one temporary channel per match. Plays in any player.')}
+          ${option('include_local', 'Local CBS', `${localCbs} Plays in any player.`)}
+          ${option('include_channels', 'Paramount+ Channels',
+                   `24/7 channels such as South Park, CSI and movies. ${showtime} Needs a DRM bridge.`)}
+          ${option('prefix_channel_names', 'Add "Paramount+" to their names',
+                   'So "Movies" reads "Paramount+ Movies". Showtime keeps its name.', true)}
+        </div>
         ${_saveRow(sourceId)}`;
     }
     function renderHBOMaxConfig(sourceId, schema, values, cfg) {
