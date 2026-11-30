@@ -2067,6 +2067,7 @@ function mvpdLoginFrameKeydown(event) {
 
 let _lastPrismcastDiagnostics = '';
 let _prismcastTestRun = 0;
+let _prismcastTestSources = false;
 
 function formatPrismcastDiagnostics(data) {
   const d = data.diagnostics || {};
@@ -2087,6 +2088,9 @@ function formatPrismcastDiagnostics(data) {
   };
   const lines = [
     'PrismCast setup diagnostics',
+    `FastChannels: ${d.fastchannels_version || '(unknown)'}`,
+    `Tested: ${d.tested_at || '(unknown)'}`,
+    `Test run: ${d.test || '(unknown)'}`,
     `Overall: ${data.overall_label || (data.overall || 'unknown').toUpperCase()}`,
     '',
     'Settings:',
@@ -2197,6 +2201,7 @@ function formatPrismcastDiagnostics(data) {
     attempts.forEach((a, i) => {
       lines.push(`  Attempt ${i + 1}: ${a.channel_name || '(unknown)'} (${a.source || '?'}/${a.source_channel_id || a.channel_id || '?'})`);
       lines.push(`    Diagnostic ID: ${a.request_id || '(none)'}`);
+      if (a.detail) lines.push(`    Result: ${a.detail}`);
       lines.push(`    Watch URL: ${a.watch_url || '(blank)'}`);
       lines.push(`    PrismCast /play URL: ${a.prismcast_play_url || '(blank)'}`);
       lines.push(`    /play status: ${a.play_status == null ? '(none)' : a.play_status}`);
@@ -2210,7 +2215,13 @@ function formatPrismcastDiagnostics(data) {
       if (a.health_after_hls) lines.push(`    Health after HLS: ${snapshotLine(a.health_after_hls).trim()}`);
       lines.push(`    HLS statuses: ${(a.hls_statuses || []).join(', ') || '(none)'}`);
       lines.push(`    Segments: ${a.segments || 0}`);
-      if (a.watch_debug) {
+      if (a.test_page) lines.push(`    Test page: ${Object.keys(a.test_page).length ? JSON.stringify(a.test_page) : '(never reported)'}`);
+      if (a.watch_debug?.player_error_extra) lines.push(`    Player error: ${JSON.stringify(a.watch_debug.player_error_extra)}`);
+      if (a.failure_class !== 'capture_success' && a.watch_debug?.event_log?.length) {
+        lines.push('    Last player events:');
+        a.watch_debug.event_log.slice(-8).forEach(e => lines.push(`      ${e.age_ms ?? '?'}ms ${e.event} ${JSON.stringify(e.extra || {})}`));
+      }
+      if (a.watch_debug?.last_event) {
         const wd = a.watch_debug || {};
         const state = wd.last_state || {};
         lines.push(`    Watch debug: event ${wd.last_event || '(none)'}, max ready ${wd.max_ready_state == null ? '(unknown)' : wd.max_ready_state}, max decoded ${wd.max_decoded == null ? '(unknown)' : wd.max_decoded}, playback ${wd.browser_playback ? 'true' : 'false'}`);
@@ -2252,7 +2263,10 @@ async function copyPrismcastDiagnostics() {
   }
 }
 
-async function testPrismcast() {
+// Two built-in test videos by default; sources=true plays one channel from each
+// DRM source instead.
+async function testPrismcast(sources = false) {
+  _prismcastTestSources = sources;
   const modal = document.getElementById('prismcast-test-modal');
   const body  = document.getElementById('prismcast-test-body');
   const rerun = document.getElementById('prismcast-test-rerun');
@@ -2283,21 +2297,25 @@ async function testPrismcast() {
     return json;
   };
   try {
-    const data = await post('', { browser_origin: window.location.origin, browser_secure_context: window.isSecureContext });
+    const data = await post('', { sources, browser_origin: window.location.origin, browser_secure_context: window.isSecureContext });
     if (stopped()) return;
     const d0 = data.diagnostics;
-    const channels = data.test_channels || [];
+    const channels = sources
+      ? (data.test_channels || []).map(c => ({ payload: { channel_id: c.id }, source: c.source, id: c.id, name: c.name }))
+      : (data.builtin_checks || []).map(c => ({ payload: { check: c.check }, source: c.check, name: c.name }));
     const results = [];
     for (let i = 0; i < channels.length; i++) {
       const ch = channels[i];
       document.getElementById('prismcast-loading-step').textContent =
-        `Capturing ${ch.source}: ${ch.name} (${i + 1} of ${channels.length})`;
+        `Capturing ${sources ? ch.source + ': ' : ''}${ch.name} (${i + 1} of ${channels.length})`;
       let result;
       try {
-        result = await post('/capture', { channel_id: ch.id });
+        result = await post('/capture', ch.payload);
       } catch (e) {
         result = {
           ok: false,
+          status: 'fail',
+          name: ch.name,
           detail: `"${ch.name}": the test request failed (${e.message}).`,
           attempt: { source: ch.source, channel_id: ch.id, channel_name: ch.name, failure_class: 'test_request_failed' },
         };
@@ -2310,12 +2328,12 @@ async function testPrismcast() {
       d0.proxy_failures.push(...(result.proxy_failures || []));
       document.getElementById('prismcast-progress').insertAdjacentHTML('beforeend',
         `<div style="padding:0.3rem 0;color:${result.ok ? 'var(--success-soft)' : 'var(--danger)'}">`
-        + `${result.ok ? '✓' : '✗'} ${esc(ch.source)} <span style="color:var(--text-muted)">${esc(result.ok ? ch.name : result.detail)}</span></div>`);
+        + `${result.ok ? '✓' : '✗'} ${esc(sources ? ch.source : ch.name)} <span style="color:var(--text-muted)">${esc(result.ok ? (sources ? ch.name : '') : result.detail)}</span></div>`);
     }
     const lastStreams = d0.health_snapshots[d0.health_snapshots.length - 1]?.body?.streams;
     if (lastStreams) d0.resources.prismcast_streams = { active: lastStreams.active, limit: lastStreams.limit };
     Object.assign(data, await post('/summary', {
-      checks: data.checks, health_ok: data.health_ok, results, proxy_failures: d0.proxy_failures,
+      checks: data.checks, health_ok: data.health_ok, builtin: !sources, results, proxy_failures: d0.proxy_failures,
     }));
     if (stopped()) return;
     _lastPrismcastDiagnostics = formatPrismcastDiagnostics(data);
@@ -2336,14 +2354,17 @@ async function testPrismcast() {
     attempts.forEach(a => { if (a.source) attemptBySource[a.source] = a; });
     const sourceCandidates = candidates.filter(c => c.source_enabled);
     const disabledSources = candidates.filter(c => !c.source_enabled).map(c => c.source);
-    const actionChecks = (data.checks || []).filter(c => (c.status === 'warn' || c.status === 'fail') && !String(c.name || '').includes('candidate readiness'));
+    // The built-in videos get their own rows, passes included.
+    const builtinResults = sources ? [] : results;
+    const builtinNames = builtinResults.map(r => r.name);
+    const actionChecks = (data.checks || []).filter(c => (c.status === 'warn' || c.status === 'fail') && !String(c.name || '').includes('candidate readiness') && !builtinNames.includes(c.name));
     const secureContext = browserContext.is_secure_context === true;
     const summaryItem = (label, value, tone='var(--text-subtle)') =>
       `<div style="min-width:0"><div style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase">${esc(label)}</div><div style="margin-top:0.18rem;color:${tone};font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(value)}</div></div>`;
 
     let html = `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;margin-bottom:0.8rem">`
       + `<div><div style="font-size:1.05rem;font-weight:700;color:${color[overall]||'var(--text)'}">${esc(data.overall_label || overall.toUpperCase())}</div>`
-      + `<div style="color:var(--text-muted);font-size:0.82rem;margin-top:0.18rem">Live bridge, browser context, and source checks</div></div>`
+      + `<div style="color:var(--text-muted);font-size:0.82rem;margin-top:0.18rem">${sources ? 'Your DRM sources' : 'PrismCast setup'}</div></div>`
       + `<div style="font-size:1.7rem;color:${color[overall]||'var(--text)'}" aria-hidden="true">${icon[overall]||'?'}</div></div>`;
 
     html += `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:0.65rem;padding:0.7rem 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);margin-bottom:0.8rem">`
@@ -2363,6 +2384,19 @@ async function testPrismcast() {
           + `</div>`;
       });
       html += `</div>`;
+    }
+
+    if (builtinResults.length) {
+      html += `<div style="font-size:0.8rem;color:var(--text-muted);text-transform:uppercase;margin-bottom:0.35rem">Test videos</div>`;
+      builtinResults.forEach(r => {
+        const status = r.status || (r.ok ? 'ok' : 'fail');
+        html += `<div style="display:flex;align-items:flex-start;gap:0.55rem;padding:0.62rem 0;border-bottom:1px solid var(--border)">`
+          + `<div style="color:${color[status]};font-size:1rem;line-height:1.2">${icon[status]}</div>`
+          + `<div style="min-width:0;flex:1"><strong>${esc(r.name)}</strong>`
+          + `<div style="color:var(--text-subtle);font-size:0.84rem;margin-top:0.2rem">${esc(r.detail)}</div>`
+          + (r.fix ? `<div style="color:var(--warning-soft);font-size:0.82rem;margin-top:0.25rem">Fix: ${esc(r.fix)}</div>` : '')
+          + `</div></div>`;
+      });
     }
 
     if (sourceCandidates.length) {

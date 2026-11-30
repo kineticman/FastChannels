@@ -60,12 +60,14 @@ address for the second one: DRM won't play over plain HTTP from it.
 Click **Save**, turn on PrismCast's switch, and turn on **Bridge mode** at the
 top of the page.
 
-## 3. Find your DRM channels and test
+## 3. Test, then find your DRM channels
 
-1. On **Sources**, run a **Stream Audit** on your DRM sources. This is what finds
+1. Back on the PrismCast panel, click **Test setup**. It captures two public test
+   videos, **Clear video** and **DRM video (Widevine)**; both should pass.
+2. On **Sources**, run a **Stream Audit** on your DRM sources. This is what finds
    their DRM channels.
-2. Back on the PrismCast panel, click **Test setup**. The last check, **End-to-end
-   capture**, should say the full chain works.
+3. To check the sources themselves, open **Test setup** again and click
+   **Test my sources**.
 
 ## 4. Add the channels to your DVR
 

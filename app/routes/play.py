@@ -4125,6 +4125,54 @@ def watch(channel_id):
     return resp
 
 
+# Public test videos for the PrismCast setup test (Shaka Player's own demo
+# assets): the same clip in the clear and with Widevine, so a setup can be
+# checked without any source, sign-in or live event.
+SETUP_TEST_STREAMS = {
+    'clear': {
+        'label': 'Clear video',
+        'manifest': 'https://storage.googleapis.com/shaka-demo-assets/angel-one/dash.mpd',
+        'license': '',
+    },
+    'drm': {
+        'label': 'DRM video (Widevine)',
+        'manifest': 'https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/dash.mpd',
+        'license': 'https://cwip-shaka-proxy.appspot.com/no_auth',
+    },
+}
+
+
+@play_bp.route('/watch/setup-test/<any(clear, drm):kind>')
+def setup_test_page(kind):
+    from flask import make_response
+    resp = make_response(render_template(
+        'prismcast_test.html',
+        stream=SETUP_TEST_STREAMS[kind],
+        request_id=(request.args.get('fc_request_id') or '')[:80],
+    ))
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+@play_bp.route('/watch/setup-test/<any(clear, drm):kind>/report', methods=['POST'])
+def setup_test_report(kind):
+    payload = request.get_json(silent=True) or {}
+    request_id = str(payload.get('request_id') or '').strip()[:80]
+    rdb = _watch_debug_redis()
+    if request_id and rdb:
+        report = {k: str(payload[k])[:300] for k in ('error', 'error_data', 'size', 'ua') if payload.get(k)}
+        report.update({k: bool(payload.get(k)) for k in ('secure', 'eme')})
+        if 'widevine' in payload:
+            report['widevine'] = bool(payload['widevine'])
+        frames = payload.get('frames')
+        report['frames'] = frames if isinstance(frames, int) else 0
+        try:
+            rdb.setex(_watch_debug_key(request_id), _WATCH_DEBUG_TTL, json.dumps(report))
+        except Exception:
+            pass
+    return Response(status=204)
+
+
 @play_bp.route('/watch/<int:channel_id>/debug', methods=['POST'])
 def watch_debug(channel_id):
     channel = Channel.query.get_or_404(channel_id)

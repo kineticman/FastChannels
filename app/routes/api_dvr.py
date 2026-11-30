@@ -1310,11 +1310,16 @@ def dvr_test_connection():
 @dvr_bp.route('/settings/prismcast/test', methods=['POST'])
 def test_prismcast():
     """First step of the PrismCast setup diagnostic: server reachable, watch-page
-    URL is a secure context, and which channels to capture. The page then calls
-    test/capture once per channel and test/summary for the verdict.
+    URL is a secure context, and what to capture: two built-in test videos, or
+    with {"sources": true} one channel from each DRM source. The page then calls
+    test/capture once for each and test/summary for the verdict.
     Designed to catch the common setup mistakes (host networking, loopback secure
     context, blocked ports, wrong URLs)."""
     from urllib.parse import urlparse
+    from .play import SETUP_TEST_STREAMS
+    from ..config import VERSION
+    from ..timezone_utils import current_zoneinfo
+    from datetime import datetime
     import socket as _socket
     import os as _os
     import time as _time
@@ -1333,6 +1338,9 @@ def test_prismcast():
     browser_origin = str(client_probe.get('browser_origin') or '').strip()
     browser_secure_context = client_probe.get('browser_secure_context')
     diagnostics = {
+        'fastchannels_version': VERSION,
+        'tested_at': datetime.now(current_zoneinfo()).strftime('%Y-%m-%d %H:%M:%S %Z (UTC%z)'),
+        'test': 'Test my sources' if client_probe.get('sources') else 'Test setup',
         'browser_context': {
             'origin': browser_origin,
             'is_secure_context': browser_secure_context,
@@ -1571,26 +1579,29 @@ def test_prismcast():
             f'{browser_origin or "Current browser origin"} reports window.isSecureContext=false. This does not affect PrismCast.',
             'Only needed to play DRM channels in this browser: use HTTPS, or enable chrome://flags/#unsafely-treat-insecure-origin-as-secure for this exact origin and relaunch Chrome.')
 
-    # 3) Inventory every DRM source before capturing. A successful Amazon test
-    # must not hide an untested Roku source.
-    candidate_report = _prismcast_candidate_report()
-    diagnostics['candidates'] = candidate_report
-    test_channels = _prismcast_test_channels(limit=None)
-    selected_by_source = {tc.source.name: tc for tc in test_channels if tc.source}
-    selected_names = ', '.join(
-        f"{source} ({selected_by_source[source].name})"
-        for source in selected_by_source
-    )
-    if selected_names:
-        add('DRM bridge candidates', 'ok', f'Selected one candidate per source: {selected_names}.')
-    else:
-        add('DRM bridge candidates', 'warn', 'No eligible DRM-bridge candidates were selected.')
-    for item in candidate_report:
-        if item.get('source_enabled') and not item.get('candidate_count'):
-            add(f"{item['source']} candidate readiness", 'warn', item['reason'], item.get('fix'))
-        if item.get('source_enabled') and item.get('missing_config'):
-            add(f"{item['source']} authentication configuration", 'fail',
-                item['auth_detail'], item.get('auth_fix'))
+    test_sources = bool(client_probe.get('sources'))
+    test_channels = []
+    if test_sources:
+        # 3) Inventory every DRM source before capturing. A successful Amazon test
+        # must not hide an untested Roku source.
+        candidate_report = _prismcast_candidate_report()
+        diagnostics['candidates'] = candidate_report
+        test_channels = _prismcast_test_channels(limit=None)
+        selected_by_source = {tc.source.name: tc for tc in test_channels if tc.source}
+        selected_names = ', '.join(
+            f"{source} ({selected_by_source[source].name})"
+            for source in selected_by_source
+        )
+        if selected_names:
+            add('DRM bridge candidates', 'ok', f'Selected one candidate per source: {selected_names}.')
+        else:
+            add('DRM bridge candidates', 'warn', 'No eligible DRM-bridge candidates were selected.')
+        for item in candidate_report:
+            if item.get('source_enabled') and not item.get('candidate_count'):
+                add(f"{item['source']} candidate readiness", 'warn', item['reason'], item.get('fix'))
+            if item.get('source_enabled') and item.get('missing_config'):
+                add(f"{item['source']} authentication configuration", 'fail',
+                    item['auth_detail'], item.get('auth_fix'))
 
     return jsonify({
         'checks': checks,
@@ -1600,20 +1611,26 @@ def test_prismcast():
             {'id': tc.id, 'source': tc.source.name if tc.source else '', 'name': tc.name}
             for tc in test_channels
         ] if health_ok else [],
+        'builtin_checks': [
+            {'check': kind, 'name': stream['label']} for kind, stream in SETUP_TEST_STREAMS.items()
+        ] if health_ok and not test_sources else [],
     })
 
 
 @dvr_bp.route('/settings/prismcast/test/capture', methods=['POST'])
 def test_prismcast_capture():
-    """Capture one of the setup test's channels. One request per source, so no
-    single request runs for minutes; gunicorn.conf.py keeps the worker from
+    """Capture one built-in test video ({"check": ...}) or one source's channel
+    ({"channel_id": ...}). One request each, so no single request runs for minutes; gunicorn.conf.py keeps the worker from
     recycling under it."""
     settings = AppSettings.get()
     prismcast_url = (settings.effective_prismcast_url() or '').strip().rstrip('/')
     if not prismcast_url:
         return jsonify({'error': 'PrismCast Server URL is not set.'}), 400
     inner = (settings.effective_prismcast_inner_url() or public_base_url() or '').strip().rstrip('/')
-    channel_id = (request.get_json(silent=True) or {}).get('channel_id')
+    body = request.get_json(silent=True) or {}
+    if body.get('check'):
+        return _prismcast_builtin_check(body['check'], prismcast_url, inner)
+    channel_id = body.get('channel_id')
     tc = next((c for c in _prismcast_test_channels(limit=None) if c.id == channel_id), None)
     if tc is None:
         return jsonify({'error': 'That channel is no longer a test candidate. Re-run the test.'}), 404
@@ -1623,7 +1640,7 @@ def test_prismcast_capture():
     # A test must not switch the user's channels off, whatever the play fails with.
     hold_auto_disable(tc.id, 180)
     try:
-        ok, detail = _prismcast_capture(tc, prismcast_url, inner, attempt_log, snapshots)
+        ok, detail = _prismcast_capture(tc, f'/watch/{tc.id}', prismcast_url, inner, attempt_log, snapshots)
         refused = held_auto_disable_reason(tc.id)
     finally:
         # PrismCast keeps the watch page open for a while after we stop polling.
@@ -1634,8 +1651,15 @@ def test_prismcast_capture():
         ok = False
         detail = f'"{tc.name}": {why}. The test left the channel on.'
         attempt_log[0]['failure_class'] = 'source_refused'
+    detail = _prismcast_redact(detail)
+    # A failed /play returns before the capture reads the watch page's record,
+    # which is when it is wanted most.
+    from .play import get_recent_proxy_failures, get_watch_debug_snapshot
+    watch_debug = get_watch_debug_snapshot(attempt_log[0]['request_id'])
+    if watch_debug:
+        attempt_log[0]['watch_debug'] = watch_debug
+    _prismcast_redact_attempt(attempt_log[0])
 
-    from .play import get_recent_proxy_failures
     return jsonify({
         'ok': ok,
         'detail': detail,
@@ -1666,8 +1690,13 @@ def test_prismcast_summary():
     def add(name, status, detail, fix=None):
         checks.append({'name': name, 'status': status, 'detail': detail, 'fix': fix})
 
+    builtin = bool(body.get('builtin'))
     if not health_ok:
         add('End-to-end capture', 'skip', 'Skipped — PrismCast is not reachable.')
+    elif builtin:
+        for r in results:
+            status = r.get('status') if r.get('status') in ('ok', 'warn', 'fail') else 'fail'
+            add(str(r.get('name') or 'Test video'), status, str(r.get('detail') or ''), r.get('fix'))
     elif not results:
         add('End-to-end capture', 'skip',
             'Skipped — no active, enabled DRM-bridge channel is available to test.',
@@ -1703,7 +1732,7 @@ def test_prismcast_summary():
                 'No test channel captured. Tried: ' + ' | '.join(attempts), fix=fix)
 
     failed_attempts = [a for a in attempt_log if a.get('failure_class') and a.get('failure_class') != 'capture_success']
-    if failed_attempts:
+    if failed_attempts and not builtin:
         classes = ', '.join(f"{a.get('source') or 'unknown'}={a.get('failure_class')}" for a in failed_attempts)
         add('Capture failure classification', 'info',
             'Best-effort classification from HTTP status, timing, health, and HLS results: ' + classes,
@@ -1749,6 +1778,127 @@ def test_prismcast_summary():
     })
 
 
+def _prismcast_builtin_check(kind, prismcast_url, inner):
+    """Capture one built-in test video and judge it by what the page reports."""
+    from .play import SETUP_TEST_STREAMS, get_watch_debug_snapshot
+    stream = SETUP_TEST_STREAMS.get(kind)
+    if not stream:
+        return jsonify({'error': 'Unknown test video.'}), 404
+
+    label = stream['label']
+    tc = SimpleNamespace(id=kind, source=None, source_channel_id='', name=label)
+    attempt_log, snapshots = [], []
+    captured, capture_detail = _prismcast_capture(
+        tc, f'/watch/setup-test/{kind}', prismcast_url, inner, attempt_log, snapshots)
+    attempt = attempt_log[0]
+    capture_detail = capture_detail.removeprefix(f'"{label}": ').rstrip('.') + '.'
+
+    # The capture can have segments before the page has decoded anything.
+    deadline = _time.time() + (10 if captured else 3)
+    while True:
+        page = get_watch_debug_snapshot(attempt['request_id'])
+        if page.get('error') or page.get('frames', 0) >= 24 or _time.time() >= deadline:
+            break
+        _time.sleep(1)
+    attempt.pop('watch_debug', None)    # the same report, read mid-capture
+    attempt['test_page'] = page
+    attempt['source'] = kind
+    played = page.get('frames', 0) >= 24 and not page.get('error')
+
+    ok, status, fix = False, 'fail', None
+    if captured and played:
+        ok, status = True, 'ok'
+        failure_class = 'capture_success'
+        detail = f'{label} played and was captured.'
+    elif not played and not _prismcast_test_stream_reachable(stream):
+        status, failure_class = 'warn', 'test_stream_unreachable'
+        detail = (f'{label}: the public test video could not be reached from FastChannels, '
+                  'so this check says nothing about your setup.')
+        fix = 'Check the internet connection and run the test again later.'
+    elif not page:
+        failure_class = 'test_page_not_loaded'
+        detail = f'{label}: PrismCast never loaded the test page. {capture_detail}'
+        fix = (f"PrismCast's Chrome has to reach {inner}. A 127.0.0.1 address only works when PrismCast "
+               'shares the host network (Docker: network_mode: host).')
+    elif kind == 'drm' and not (page.get('secure') and page.get('eme')):
+        failure_class = 'not_secure_context'
+        detail = f"{label}: {inner} is not a secure page in PrismCast's Chrome, so it can't play DRM."
+        fix = 'Use a loopback Watch-page URL with PrismCast on host networking, or trusted HTTPS.'
+    elif kind == 'drm' and page.get('widevine') is False:
+        failure_class = 'no_widevine'
+        detail = f"{label}: PrismCast's browser has no Widevine, so it can't play DRM."
+        fix = "Point PrismCast at Google Chrome (not Chromium), up to date, then restart PrismCast."
+    elif not played:
+        failure_class = 'test_video_did_not_play'
+        why = f" (player error {page['error']})" if page.get('error') else ''
+        detail = f"{label}: the test page loaded but the video didn't play{why}."
+        fix = ("Check that PrismCast's machine has internet access."
+               if kind == 'clear' else
+               "If Clear video passed, PrismCast's Chrome can't use Widevine. Check that it is Google Chrome "
+               'and up to date, then restart PrismCast.')
+    else:
+        failure_class = 'capture_failed_after_playback'
+        detail = f'{label} played in PrismCast, but no video came out of the capture. {capture_detail}'
+        fix = 'Check the PrismCast log from this time.'
+    attempt['failure_class'] = failure_class
+    if page.get('error_data'):
+        page['error_data'] = _prismcast_redact(page['error_data'])
+    _prismcast_redact_attempt(attempt)
+    return jsonify({
+        'ok': ok, 'status': status, 'name': label, 'detail': detail, 'fix': fix,
+        'attempt': attempt, 'health_snapshots': snapshots, 'proxy_failures': [],
+    })
+
+
+def _prismcast_test_stream_reachable(stream) -> bool:
+    try:
+        _req.get(stream['manifest'], timeout=5).raise_for_status()
+        if stream['license']:
+            # The two-byte service-certificate request needs no device key.
+            _req.post(stream['license'], data=b'\x08\x04', timeout=5).raise_for_status()
+        return True
+    except _req.exceptions.RequestException:
+        return False
+
+
+# Diagnostics get pasted into public issues. Player errors can quote stream and
+# license URLs, whose paths and queries carry tokens: keep the host and file name.
+_PRISMCAST_URL_RE = re.compile(r'(https?://[^/\s\'"<>?#]+)([^\s\'"<>]*)')
+_PRISMCAST_TOKEN_RE = re.compile(r'[A-Za-z0-9_+/=.~%-]{40,}')
+
+
+def _prismcast_redact(value):
+    if isinstance(value, dict):
+        return {k: _prismcast_redact(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_prismcast_redact(v) for v in value]
+    if not isinstance(value, str):
+        return value
+
+    def short_url(match):
+        path = re.split(r'[?#]', match.group(2))[0]
+        name = path.rsplit('/', 1)[-1]
+        if not path.strip('/'):
+            return match.group(1) + path
+        return f"{match.group(1)}/…/{name if len(name) < 40 else '…'}"
+
+    parts, end = [], 0
+    for match in _PRISMCAST_URL_RE.finditer(value):
+        parts += [_PRISMCAST_TOKEN_RE.sub('…', value[end:match.start()]), short_url(match)]
+        end = match.end()
+    return ''.join(parts) + _PRISMCAST_TOKEN_RE.sub('…', value[end:])
+
+
+def _prismcast_redact_attempt(attempt):
+    """Scrub the parts of a capture attempt that quote what a player or PrismCast said."""
+    if attempt.get('play_body'):
+        attempt['play_body'] = _prismcast_redact(attempt['play_body'])
+    watch_debug = attempt.get('watch_debug') or {}
+    for key in ('last_extra', 'player_error_extra', 'event_log'):
+        if key in watch_debug:
+            watch_debug[key] = _prismcast_redact(watch_debug[key])
+
+
 def _prismcast_clip(value, limit=600):
     text = str(value or '').strip().replace('\n', ' ')
     return text if len(text) <= limit else text[:limit - 3] + '...'
@@ -1775,7 +1925,7 @@ def _prismcast_health_snapshot(prismcast_url, phase, timeout=4):
     return snap
 
 
-def _prismcast_capture(tc, prismcast_url, inner, attempt_log, snapshots):
+def _prismcast_capture(tc, watch_path, prismcast_url, inner, attempt_log, snapshots):
     """Returns (ok, detail). Drives PrismCast and waits for segments to flow."""
     from urllib.parse import quote as _quote
 
@@ -1785,7 +1935,7 @@ def _prismcast_capture(tc, prismcast_url, inner, attempt_log, snapshots):
         return snap
 
     capture_request_id = secrets.token_hex(8)
-    watch = f'{inner}/watch/{tc.id}?debug=1&capture_probe=1&fc_request_id={capture_request_id}'
+    watch = f'{inner}{watch_path}?debug=1&capture_probe=1&fc_request_id={capture_request_id}'
     play = f'{prismcast_url}/play?url={_quote(watch, safe="")}&profile=keyboardFullscreen'
     attempt = {
         'request_id': capture_request_id,
@@ -1839,7 +1989,7 @@ def _prismcast_capture(tc, prismcast_url, inner, attempt_log, snapshots):
         detail = f'"{tc.name}": PrismCast /play returned HTTP {r.status_code}'
         if body:
             detail += f': {body}'
-        return False, detail + '.'
+        return False, detail.rstrip('.') + '.'
     hls = r.headers['Location']
     if not hls.startswith('http'):
         hls = prismcast_url + hls
