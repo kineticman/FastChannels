@@ -52,6 +52,9 @@ _WCBB = ('basketball/womens-college-basketball?groups=50',)
 _BOARDS: tuple[tuple[str, str | None, tuple[str, ...]], ...] = (
     (r"women'?s champions league|uwcl", None, ('soccer/uefa.wchampions',)),
     (r'youth league|\bu-?\d\d\b', None, ()),
+    (r"concacaf w(omen'?s)? championship", None, ('soccer/concacaf.womens.championship',)),
+    # Paramount+ files the Central American Cup under "Champions Cup" too.
+    (r'concacaf champions', None, ('soccer/concacaf.champions', 'soccer/concacaf.central.american.cup')),
     (r"women'?s super league|\bwsl\b", None, ('soccer/eng.w.1',)),
     (r'champions league|\bucl\b|\bchlg\b', None, ('soccer/uefa.champions',)),
     (r'conference league|conf\. league|\buecl\b', None, ('soccer/uefa.europa.conf',)),
@@ -74,7 +77,9 @@ _BOARDS: tuple[tuple[str, str | None, tuple[str, ...]], ...] = (
     (r'efl championship', None, ('soccer/eng.2',)),
     (r'english football league|\befl\b', None, ('soccer/eng.2', 'soccer/eng.3', 'soccer/eng.4')),
     (r'premier league|\bepl\b', None, ('soccer/eng.1',)),
-    (r'serie a|\bseri\b', None, ('soccer/ita.1',)),
+    # Coppa Italia games come filed under Serie A.
+    (r'serie a|\bseri\b', None, ('soccer/ita.1', 'soccer/ita.coppa_italia')),
+    (r'coppa italia', None, ('soccer/ita.coppa_italia',)),
     (r'la ?liga|laliga', None, ('soccer/esp.1',)),
     (r'dfb[- ]pokal', None, ('soccer/ger.dfb_pokal',)),
     (r'bundesliga', None, ('soccer/ger.1',)),
