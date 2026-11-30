@@ -95,8 +95,9 @@ Then choose:
 
 - **Tuners:** how many channels can play at once, 2 by default and up to 8.
   Each one costs the CPU and memory above, so only go higher on a server with
-  room: roughly 2 CPU cores per playing tuner, under 1 with a GPU. Your
-  streaming accounts' own limits on simultaneous streams still apply.
+  room: about 1.2 to 2.5 CPU cores per playing tuner at 720p 60 fps, or 0.7 to
+  1.2 with a GPU. Your streaming accounts' own limits on simultaneous streams
+  still apply.
 - **Quality:** *720p 60 fps* is the default and the best fit for sports and
   news. *720p 30 fps* is lighter on a small server. The 1080p options need a
   fast CPU: Chrome decoding a 1080p channel takes about two cores on its own,
@@ -264,8 +265,11 @@ reboot. NAS systems such as Synology usually don't let you change this.
 ### NVIDIA (experimental)
 
 NVIDIA cards encode through NVENC. This has been confirmed on Windows with
-Docker Desktop and an RTX 2070 Super (see [Windows](#windows)). It's newer on
-Linux, so please report how it goes there.
+Docker Desktop and an RTX 2070 Super (see [Windows](#windows)), and on Linux,
+including Unraid with a Quadro P400. It has had less testing than Intel and AMD,
+so please report how it goes.
+
+These steps are for Linux. On Windows, see [Windows](#windows).
 
 1. Install the NVIDIA driver and the
    [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
@@ -334,9 +338,10 @@ Every setup comes down to the same thing: pass `/dev/dri` into the container
   (look for `[capture]` lines).
 - **Synology:** in **Container Manager**, create a **Project** and paste the
   compose file from the README, with the `devices:` lines added. Only Synology
-  models with an Intel CPU have `/dev/dri`. Models with an ARM CPU (most "j"
-  and many value models) can't run Built-in Capture yet (see
-  [ARM and Mac](#arm-and-mac)). Synology's website lists the CPU for each model.
+  models with an Intel CPU have `/dev/dri`. On models with an ARM CPU, leave the
+  `devices:` lines out; Built-in Capture is experimental there and encodes on the
+  CPU (see [ARM and Mac](#arm-and-mac)). Synology's website lists the CPU for
+  each model.
 - **TrueNAS SCALE, CasaOS / ZimaOS, Dockge, Komodo** and other tools that take
   a compose file: paste the compose file from the README into the tool's custom
   app or compose editor, with the `devices:` lines added.
@@ -358,11 +363,12 @@ Capture needs.
 
 - **Use Docker Desktop** rather than
   [WSL Containers](FastChannels-Windows-11.md). With Docker Desktop you can
-  set how much memory containers get and try an NVIDIA GPU (below). With WSL
+  set how much memory containers get and try GPU encoding (below). With WSL
   Containers you can't.
 - **NVIDIA GPU:** Docker Desktop can pass an NVIDIA card straight through
-  (this needs a current NVIDIA driver on Windows). Add this to the FastChannels
-  service and recreate the container:
+  (this needs a current NVIDIA driver on Windows; you don't need to install the
+  NVIDIA Container Toolkit). Add this to the FastChannels service and recreate
+  the container:
 
   ```yaml
       deploy:
@@ -375,6 +381,8 @@ Capture needs.
       environment:
         - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
   ```
+
+  With `docker run`: `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility`.
 
   Don't add `/dev/dxg` or `/dev/dri` for NVIDIA. Docker's own guide to
   [GPU support in Docker Desktop for Windows](https://docs.docker.com/desktop/features/gpu/)
@@ -474,27 +482,6 @@ Capture needs.
   [wsl2]
   memory=6GB
   ```
-
-- **NVIDIA (experimental, untested on Windows):** with a recent NVIDIA driver
-  on Windows, Docker Desktop can pass the GPU through. You don't need to
-  install the NVIDIA Container Toolkit. Add this to the FastChannels service
-  in place of the `runtime: nvidia` lines from [NVIDIA](#nvidia-experimental):
-
-  ```yaml
-      deploy:
-        resources:
-          reservations:
-            devices:
-              - driver: nvidia
-                count: all
-                capabilities: [gpu]
-      environment:
-        - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
-  ```
-
-  With `docker run`: `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility`.
-
-  If the encoder test fails, Built-in Capture carries on with the CPU.
 
 ## ARM and Mac
 
@@ -615,8 +602,9 @@ Hover over the line to see the reason.
 
 - *Using CPU*: FastChannels can't see a GPU (or **Encoder** is set to CPU).
   Check the container was recreated after adding the lines in
-  [Use your GPU](#use-your-gpu) (restarting it isn't enough), and that
-  `ls /dev/dri` works on the host.
+  [Use your GPU](#use-your-gpu) (restarting it isn't enough). For Intel or AMD
+  on Linux, also check that `ls /dev/dri` works on the host; on Windows, see
+  [Windows](#windows).
 - *Using CPU (GPU didn't work)*: the GPU was passed in but the encode test
   failed. The Logs page has the details (look for `[capture]` lines).
 
@@ -647,8 +635,10 @@ the diagnostics report.
 ### The tuners don't start
 
 The panel shows *Tuners couldn't start* with a reason, and the Logs page has
-the details. A failed tuner retries on its own every 30 seconds. Restarting the
-FastChannels container clears anything left over from an unclean shutdown.
+the details. FastChannels tries again on its own, after a minute at first and
+then less often (up to every 10 minutes). A single tuner that fails retries
+after about 30 seconds. Restarting the FastChannels container clears anything
+left over from an unclean shutdown.
 
 ### `wsl --update` fails on Windows
 
