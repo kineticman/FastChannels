@@ -135,7 +135,7 @@
   <div class="toolbar">
     <button class="btn" onclick="refresh()">↺ Refresh</button>
     <label><input type="checkbox" id="auto-refresh" onchange="toggleAuto()"> Auto (5s)</label>
-    <label><input type="checkbox" id="tail-mode" checked onchange="applyFilter()"> Tail</label>
+    <label><input type="checkbox" id="tail-mode" checked onchange="toggleTail()"> Tail</label>
     <div class="level-group" id="level-group">
       <button class="level-btn active" data-level="ALL" onclick="setLevel('ALL')">All</button>
       <button class="level-btn" data-level="DEBUG" onclick="setLevel('DEBUG')">Debug</button>
@@ -155,6 +155,16 @@
     let _timer = null;
     let _lines = [];
     let _level = 'ALL';
+    const AUTO_KEY = 'fc.logs.autoRefresh';
+    const TAIL_KEY = 'fc.logs.tail';
+    const LEVEL_KEY = 'fc.logs.level';
+
+    function savePref(key, value) {
+      try { localStorage.setItem(key, value); } catch (e) { /* storage blocked */ }
+    }
+    function loadPref(key) {
+      try { return localStorage.getItem(key); } catch (e) { return null; }
+    }
 
     // The level field right after the timestamp (app/logfile.py's format),
     // so a traceback line that mentions ERROR isn't read as one.
@@ -173,6 +183,7 @@
 
     function setLevel(level) {
       _level = level;
+      savePref(LEVEL_KEY, level);
       document.querySelectorAll('#level-group .level-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.level === level);
       });
@@ -220,14 +231,23 @@
     }
 
     function toggleAuto() {
-      if (document.getElementById('auto-refresh').checked) {
-        _timer = setInterval(refresh, 5000);
-      } else {
-        clearInterval(_timer);
-        _timer = null;
-      }
+      const on = document.getElementById('auto-refresh').checked;
+      clearInterval(_timer);
+      _timer = on ? setInterval(refresh, 5000) : null;
+      savePref(AUTO_KEY, on ? '1' : '0');
     }
 
+    function toggleTail() {
+      savePref(TAIL_KEY, document.getElementById('tail-mode').checked ? '1' : '0');
+      applyFilter();
+    }
+
+    // Restore the toolbar as it was left (per browser).
+    document.getElementById('auto-refresh').checked = loadPref(AUTO_KEY) === '1';
+    document.getElementById('tail-mode').checked = loadPref(TAIL_KEY) !== '0';
+    const savedLevel = loadPref(LEVEL_KEY);
+    if (savedLevel && document.querySelector(`#level-group [data-level="${CSS.escape(savedLevel)}"]`)) setLevel(savedLevel);
+    toggleAuto();
     refresh();
   </script>
   <script src="{{ url_for('static', filename='js/admin_theme.js') }}"></script>
