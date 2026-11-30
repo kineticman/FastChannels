@@ -2327,7 +2327,7 @@ async function testPrismcast() {
 
     html += `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:0.65rem;padding:0.7rem 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);margin-bottom:0.8rem">`
       + summaryItem('PrismCast', health.status === 'healthy' ? 'Healthy' : (health.status || 'Unknown'), health.status === 'healthy' ? 'var(--success-soft)' : 'var(--danger)')
-      + summaryItem('Browser context', secureContext ? 'Trusted' : 'Not trusted', secureContext ? 'var(--success-soft)' : 'var(--warning-soft)')
+      + summaryItem('This browser', secureContext ? 'Secure page' : 'Plain HTTP')
       + summaryItem('Chrome', health.chrome || 'Unknown')
       + summaryItem('Capture slots', health.streams ? `${health.streams.active}/${health.streams.limit}` : 'Unknown')
       + `</div>`;

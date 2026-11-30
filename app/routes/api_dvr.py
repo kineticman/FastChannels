@@ -1541,9 +1541,9 @@ def test_prismcast():
             f"FastChannels runtime: {diagnostics['topology']['fastchannels_runtime']}; PrismCast runtime: {diagnostics['topology']['prismcast_runtime']}; PrismCast network mode: {diagnostics['topology']['prismcast_network_mode']}; Watch-page host: {_inner_host or '(blank)'}.",
             fix='PrismCast network mode cannot be verified here because the Docker socket is not mounted; confirm the container can reach the Watch-page host.')
     if _public_loopback and _inner_loopback and not _pc_loopback:
-        add('URL consistency', 'warn',
-            f'Public/watch URL uses {_public_host}, but PrismCast is addressed at {_pc_host}. A separate PrismCast container may resolve loopback to itself.',
-            fix='Use the FastChannels host address reachable from PrismCast, or run PrismCast with network_mode: host and keep the loopback watch URL.')
+        add('URL consistency', 'info',
+            f'Public/watch URL uses {_public_host}, but PrismCast is addressed at {_pc_host}. This is fine if PrismCast runs on this machine, natively or with host networking.',
+            fix='A PrismCast container without network_mode: host resolves loopback to itself. End-to-end capture below is the real check.')
     elif _public_host and _inner_host and _public_host != _inner_host:
         add('URL consistency', 'info',
             f'Public Base URL host {_public_host} and Watch-page host {_inner_host} differ; this can be intentional, but PrismCast must resolve the Watch-page host.')
@@ -1581,13 +1581,14 @@ def test_prismcast():
     # The server cannot read chrome://flags, but the browser can report the
     # effective result for the exact admin origin. This catches the insecure-origin
     # exception without pretending to inspect Chrome's private settings page.
+    # Never a warning: it describes the admin's own browser, not PrismCast's.
     if browser_secure_context is True:
         add('This browser secure context', 'ok',
             f'{browser_origin or "Current browser origin"} reports window.isSecureContext=true.')
     elif browser_secure_context is False:
-        add('This browser secure context', 'warn',
-            f'{browser_origin or "Current browser origin"} reports window.isSecureContext=false.',
-            'For an HTTP LAN origin, enable chrome://flags/#unsafely-treat-insecure-origin-as-secure for this exact origin and relaunch Chrome, or use HTTPS.')
+        add('This browser secure context', 'info',
+            f'{browser_origin or "Current browser origin"} reports window.isSecureContext=false. This does not affect PrismCast.',
+            'Only needed to play DRM channels in this browser: use HTTPS, or enable chrome://flags/#unsafely-treat-insecure-origin-as-secure for this exact origin and relaunch Chrome.')
 
     # 3) Inventory every DRM source before capturing. A successful Amazon test
     # must not hide an untested Roku source.

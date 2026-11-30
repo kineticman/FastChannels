@@ -67,10 +67,6 @@ top of the page.
 2. Back on the PrismCast panel, click **Test setup**. The last check, **End-to-end
    capture**, should say the full chain works.
 
-   A **URL consistency** warning is expected with this setup: it is there for
-   PrismCast running in its own container, and doesn't apply to PrismCast
-   installed on the Mac. Ignore its `network_mode: host` advice too.
-
 ## 4. Add the channels to your DVR
 
 On **Feeds**, open the feed's **PrismCast** tab and click
