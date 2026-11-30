@@ -2152,17 +2152,19 @@ function formatPrismcastDiagnostics(data) {
   } else {
     healthSnapshots.forEach(snap => lines.push(snapshotLine(snap)));
   }
-  lines.push('', 'DRM candidates:');
-  if (!candidates.length) {
-    lines.push('  (none)');
-  } else {
-    candidates.forEach(c => {
-      lines.push(`  ${c.source}: ${c.selected_channel_name ? `selected ${c.selected_channel_name} (#${c.selected_channel_id})` : 'no selected channel'}; active/enabled ${c.total_active_enabled}; bridge candidates ${c.candidate_count}`);
-      lines.push(`    Auth: ${c.auth_detail || '(unknown)'}`);
-      if (c.test_skipped_reason) lines.push(`    Test: ${c.test_skipped_reason}`);
-      if (c.reason) lines.push(`    Readiness: ${c.reason}`);
-      if (c.fix) lines.push(`    Fix: ${c.fix}`);
-    });
+  if (d.test === 'Test my sources') {
+    lines.push('', 'DRM candidates:');
+    if (!candidates.length) {
+      lines.push('  (none)');
+    } else {
+      candidates.forEach(c => {
+        lines.push(`  ${c.source}: ${c.selected_channel_name ? `selected ${c.selected_channel_name} (#${c.selected_channel_id})` : 'no selected channel'}; active/enabled ${c.total_active_enabled}; bridge candidates ${c.candidate_count}`);
+        lines.push(`    Auth: ${c.auth_detail || '(unknown)'}`);
+        if (c.test_skipped_reason) lines.push(`    Test: ${c.test_skipped_reason}`);
+        if (c.reason) lines.push(`    Readiness: ${c.reason}`);
+        if (c.fix) lines.push(`    Fix: ${c.fix}`);
+      });
+    }
   }
   lines.push('', 'Checks:');
   (data.checks || []).forEach(c => {

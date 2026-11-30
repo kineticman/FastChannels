@@ -1486,6 +1486,12 @@ def test_prismcast():
                 f'PrismCast {version}'
                 + (f'; the latest release is {latest}.' if latest and latest != version else '.'))
 
+    if not settings.prismcast_bridge_active():
+        off = 'PrismCast' if settings.bridge_enabled else 'Bridge mode'
+        add('PrismCast is switched off', 'warn',
+            f'{off} is off, so FastChannels is not offering PrismCast playlists, whatever this test finds.',
+            fix=f'Turn on {off} on the Bridge page when you are ready to use it.')
+
     parsed_pc = urlparse(prismcast_url)
     parsed_inner = urlparse(inner)
     _cgroup_text = ''
@@ -1523,7 +1529,7 @@ def test_prismcast():
         'public_watch_host_match': bool(_public_host and _inner_host and _public_host == _inner_host),
         'docker_socket_available': _docker_socket,
         'network_mode_source': 'PRISMCAST_NETWORK_MODE environment variable' if _network_mode != 'unknown' else 'not available without Docker socket inspection',
-        'network_mode_note': 'PrismCast network mode is reported from PRISMCAST_NETWORK_MODE when set; otherwise it cannot be inspected here. End-to-end capture remains authoritative.',
+        'network_mode_note': 'PrismCast network mode is reported from PRISMCAST_NETWORK_MODE when set; otherwise it cannot be inspected here. The captures are what settle it.',
     }
     if _inner_loopback:
         add('Runtime / network topology', 'info',
@@ -1536,7 +1542,7 @@ def test_prismcast():
     if _public_loopback and _inner_loopback and not _pc_loopback:
         add('URL consistency', 'info',
             f'Public/watch URL uses {_public_host}, but PrismCast is addressed at {_pc_host}. This is fine if PrismCast runs on this machine, natively or with host networking.',
-            fix='A PrismCast container without network_mode: host resolves loopback to itself. End-to-end capture below is the real check.')
+            fix='A PrismCast container without network_mode: host resolves loopback to itself. The captures below are the real check.')
     elif _public_host and _inner_host and _public_host != _inner_host:
         add('URL consistency', 'info',
             f'Public Base URL host {_public_host} and Watch-page host {_inner_host} differ; this can be intentional, but PrismCast must resolve the Watch-page host.')
@@ -1552,8 +1558,8 @@ def test_prismcast():
     if scheme == 'https' or host == 'localhost' or host.startswith('127.'):
         add('Watch-page URL is a secure context', 'ok',
             f'{inner} — ' + ('trusted HTTPS' if scheme == 'https' else 'loopback')
-            + ' — a valid secure-context address. This only checks the URL\'s shape; see '
-              '"End-to-end capture" below to confirm PrismCast can actually reach it.')
+            + ' — a valid secure-context address. This only checks the URL\'s shape; the '
+              'captures below show whether PrismCast can actually reach it.')
         if host == 'localhost' or host.startswith('127.'):
             add('Loopback watch-page routing', 'info',
                 'The Watch-page URL uses loopback. That is correct only when PrismCast Chrome shares the host network namespace.',
@@ -1641,6 +1647,7 @@ def test_prismcast_capture():
         ok, detail = _prismcast_capture(tc, f'/watch/{tc.id}', prismcast_url, inner, attempt_log, snapshots)
         refused = held_auto_disable_reason(tc.id)
         _prismcast_stop_capture(prismcast_url, attempt_log[0]['request_id'])
+        snapshots.append(_prismcast_health_snapshot(prismcast_url, f'after_stop:{tc.id}'))
     finally:
         # PrismCast keeps the watch page open for a while after we stop polling.
         hold_auto_disable(tc.id, 120)
@@ -1802,6 +1809,7 @@ def _prismcast_builtin_check(kind, prismcast_url, inner):
             break
         _time.sleep(1)
     _prismcast_stop_capture(prismcast_url, attempt['request_id'])
+    snapshots.append(_prismcast_health_snapshot(prismcast_url, f'after_stop:{kind}'))
     attempt.pop('watch_debug', None)    # the same report, read mid-capture
     attempt['test_page'] = page
     attempt['source'] = kind
