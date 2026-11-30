@@ -2079,7 +2079,6 @@ function formatPrismcastDiagnostics(data) {
   const attempts = d.attempts || [];
   const candidates = d.candidates || [];
   const healthSnapshots = d.health_snapshots || [];
-  const apiProbes = d.api_probes || [];
   const portProbes = d.port_probes || [];
   const streamText = h => h && h.streams ? `${h.streams.active}/${h.streams.limit}` : '(unknown)';
   const snapshotLine = snap => {
@@ -2131,22 +2130,15 @@ function formatPrismcastDiagnostics(data) {
     'PrismCast health:',
     `  Status: ${health.status || '(unknown)'}`,
     `  Version: ${health.version || '(unknown)'}`,
+    `  Latest release: ${d.upgrade?.latestVersion || '(unknown)'}`,
+    `  Install method: ${d.upgrade?.method || '(unknown)'}`,
     `  Chrome: ${health.chrome || '(unknown)'}`,
     `  Capture mode: ${health.captureMode || '(unknown)'}`,
     `  FFmpeg available: ${health.ffmpegAvailable}`,
     `  Initial streams: ${streamText(health)}`,
     '',
-    'PrismCast API probes:',
   ];
-  if (!apiProbes.length) {
-    lines.push('  (none)');
-  } else {
-    apiProbes.forEach(p => {
-      lines.push(`  ${p.path}: HTTP ${p.status_code == null ? '(none)' : p.status_code}, ${p.latency_ms == null ? '?' : p.latency_ms}ms, available ${p.available}, content-type ${p.content_type || '(none)'}`);
-      if (p.body) lines.push(`    Body: ${p.body}`);
-    });
-  }
-  lines.push('', 'PrismCast port probes:');
+  lines.push('PrismCast port probes:');
   if (!portProbes.length) {
     lines.push('  (none)');
   } else {
@@ -2209,6 +2201,10 @@ function formatPrismcastDiagnostics(data) {
       if (a.prismcast_play_elapsed_seconds != null) lines.push(`    PrismCast /play elapsed: ${a.prismcast_play_elapsed_seconds}s`);
       if (a.hls_probe_elapsed_seconds != null) lines.push(`    HLS probe elapsed: ${a.hls_probe_elapsed_seconds}s`);
       if (a.play_body) lines.push(`    /play body: ${a.play_body}`);
+      if (a.prismcast_log?.length) {
+        lines.push('    PrismCast log:');
+        a.prismcast_log.forEach(l => lines.push(`      ${l}`));
+      }
       if (a.redirect_url) lines.push(`    HLS redirect: ${a.redirect_url}`);
       if (a.health_before_play) lines.push(`    Health before /play: ${snapshotLine(a.health_before_play).trim()}`);
       if (a.health_after_play) lines.push(`    Health after /play: ${snapshotLine(a.health_after_play).trim()}`);
@@ -2347,7 +2343,6 @@ async function testPrismcast(sources = false) {
     const attempts = d.attempts || [];
     const candidates = d.candidates || [];
     const browserContext = d.browser_context || {};
-    const apiProbes = d.api_probes || [];
     const portProbes = d.port_probes || [];
     const health = d.health || {};
     const attemptBySource = {};
@@ -2368,7 +2363,7 @@ async function testPrismcast(sources = false) {
       + `<div style="font-size:1.7rem;color:${color[overall]||'var(--text)'}" aria-hidden="true">${icon[overall]||'?'}</div></div>`;
 
     html += `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:0.65rem;padding:0.7rem 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);margin-bottom:0.8rem">`
-      + summaryItem('PrismCast', health.status === 'healthy' ? 'Healthy' : (health.status || 'Unknown'), health.status === 'healthy' ? 'var(--success-soft)' : 'var(--danger)')
+      + summaryItem('PrismCast', (health.status === 'healthy' ? 'Healthy' : (health.status || 'Unknown')) + (health.version ? ` · ${health.version}` : ''), health.status === 'healthy' ? 'var(--success-soft)' : health.status === 'degraded' ? 'var(--warning-soft)' : 'var(--danger)')
       + summaryItem('This browser', secureContext ? 'Secure page' : 'Plain HTTP')
       + summaryItem('Chrome', health.chrome || 'Unknown')
       + summaryItem('Capture slots', health.streams ? `${health.streams.active}/${health.streams.limit}` : 'Unknown')
@@ -2427,10 +2422,9 @@ async function testPrismcast(sources = false) {
     html += '<div style="margin-top:0.65rem;color:var(--text-muted);font-size:0.8rem">Runtime / network topology: ' + esc(topology.fastchannels_runtime || '(unknown)') + ' · PrismCast runtime ' + esc(topology.prismcast_runtime || '(unknown)') + ' · network mode ' + esc(topology.prismcast_network_mode || '(unknown)') + ' · Watch-page host ' + esc(topology.watch_page_host || '(unknown)') + '</div>';
     html += '<div style="margin-top:0.35rem;color:var(--text-muted);font-size:0.8rem">Timing: ' + esc(d.timing_note || '(unknown)') + '</div>';
     html += '<div style="margin-top:0.35rem;color:var(--text-muted);font-size:0.8rem">Resources: ' + esc(resources.load_average ? 'load ' + resources.load_average.join(', ') : 'load unknown') + ' · ' + esc(resources.memory_mb && resources.memory_mb.MemAvailable != null ? resources.memory_mb.MemAvailable + ' MB available' : 'memory unknown') + ' · max RSS ' + esc(resources.max_rss_mb == null ? 'unknown' : resources.max_rss_mb + ' MB') + '</div>';
-    if (apiProbes.length || portProbes.length) {
+    if (portProbes.length) {
       html += `<div style="margin-top:0.65rem;color:var(--text-muted);font-size:0.8rem">`
-        + apiProbes.map(p => `${esc(p.path)} · HTTP ${esc(p.status_code == null ? '(none)' : p.status_code)}`).join('<br>')
-        + (portProbes.length ? `<br>` + portProbes.map(p => `${esc(p.label)} · ${p.open ? 'open' : 'closed'}`).join('<br>') : '')
+        + portProbes.map(p => `${esc(p.label)} · ${p.open ? 'open' : 'closed'}`).join('<br>')
         + `</div>`;
     }
     html += `</details>`;

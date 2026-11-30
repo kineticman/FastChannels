@@ -1358,7 +1358,7 @@ def test_prismcast():
         'topology': {},
         'health': None,
         'health_snapshots': [],
-        'api_probes': [],
+        'upgrade': None,
         'port_probes': [],
         'attempts': [],
         'candidates': [],
@@ -1408,22 +1408,6 @@ def test_prismcast():
         diagnostics['health_snapshots'].append(snap)
         return snap
 
-    def _probe_prismcast_api(path, timeout=3):
-        t0 = _time.time()
-        probe = {'path': path, 'status_code': None, 'latency_ms': None, 'available': False, 'content_type': '', 'body': ''}
-        try:
-            r = _req.get(f'{prismcast_url}{path}', timeout=timeout)
-            probe['status_code'] = r.status_code
-            probe['latency_ms'] = int((_time.time() - t0) * 1000)
-            probe['available'] = r.status_code < 400
-            probe['content_type'] = r.headers.get('content-type', '')
-            probe['body'] = _prismcast_clip(r.text, 220) if r.status_code < 400 else ''
-        except Exception as e:
-            probe['latency_ms'] = int((_time.time() - t0) * 1000)
-            probe['body'] = type(e).__name__
-        diagnostics['api_probes'].append(probe)
-        return probe
-
     def _probe_port(label, port, timeout=1.5):
         parsed = urlparse(prismcast_url)
         hostname = parsed.hostname or ''
@@ -1446,41 +1430,61 @@ def test_prismcast():
     def add(name, status, detail, fix=None):
         checks.append({'name': name, 'status': status, 'detail': detail, 'fix': fix})
 
-    # 1) PrismCast server reachable + healthy (from FastChannels' vantage point)
+    # 1) PrismCast answers, is healthy, and is a version that works. health_ok
+    #    means "worth capturing": a degraded PrismCast (near its stream limit,
+    #    say) can still capture.
     health_ok = False
     health_snap = _snapshot_health('before_capture', timeout=8)
-    try:
-        if health_snap.get('status_code') == 200:
-            health_json = health_snap.get('body') or {}
-            diagnostics['health'] = health_json
-            healthy = (health_json.get('status') == 'healthy') if health_json else True
-            health_bits = []
-            if health_json.get('version'):
-                health_bits.append(f"version {health_json.get('version')}")
-            if health_json.get('captureMode'):
-                health_bits.append(f"capture {health_json.get('captureMode')}")
-            if health_json.get('chrome'):
-                health_bits.append(str(health_json.get('chrome')))
-            streams = health_json.get('streams') if isinstance(health_json.get('streams'), dict) else {}
-            if streams:
-                health_bits.append(f"streams {streams.get('active', '?')}/{streams.get('limit', '?')}")
-            health_ok = healthy
-            add('PrismCast server reachable', 'ok' if healthy else 'warn',
-                f'{prismcast_url} responded'
-                + (f" ({', '.join(health_bits)})" if health_bits else '')
-                + ('' if healthy else ' but status is not "healthy"'))
-        else:
-            add('PrismCast server reachable', 'fail',
-                f"{prismcast_url}/health returned HTTP {health_snap.get('status_code')}")
-    except Exception as e:
+    status_code = health_snap.get('status_code')
+    health_json = health_snap.get('body') or {}
+    if status_code is None:
         add('PrismCast server reachable', 'fail',
-            f'Could not reach {prismcast_url} ({type(e).__name__}).',
-            fix='Check the URL and that PrismCast is running. If PrismCast uses Docker host '
-                'networking, its ports are subject to the host firewall — open it (e.g. '
-                '`sudo ufw allow 5589/tcp`).')
+            f'Nothing answered at {prismcast_url} ({health_snap.get("error")}).',
+            fix='Check that PrismCast is installed and running, and that the PrismCast Server URL '
+                'has the right address and port. With Docker host networking the host firewall '
+                'also has to allow it (e.g. `sudo ufw allow 5589/tcp`).')
+    elif not (health_json.get('version') and health_json.get('status')):
+        add('PrismCast server reachable', 'fail',
+            f'Something answered at {prismcast_url}, but it is not PrismCast (HTTP {status_code}).',
+            fix='Check the port in the PrismCast Server URL. PrismCast uses 5589 unless you changed it.')
+    else:
+        diagnostics['health'] = health_json
+        status = health_json.get('status')
+        health_ok = status in ('healthy', 'degraded')
+        streams = health_json.get('streams') if isinstance(health_json.get('streams'), dict) else {}
+        health_bits = [f"version {health_json.get('version')}"]
+        if health_json.get('captureMode'):
+            health_bits.append(f"capture {health_json.get('captureMode')}")
+        if health_json.get('chrome'):
+            health_bits.append(str(health_json.get('chrome')))
+        if streams:
+            health_bits.append(f"streams {streams.get('active', '?')}/{streams.get('limit', '?')}")
+        why = str(health_json.get('message') or '').strip()
+        add('PrismCast server reachable',
+            'ok' if status == 'healthy' else ('warn' if health_ok else 'fail'),
+            f"{prismcast_url} responded ({', '.join(health_bits)})"
+            + ('' if status == 'healthy' else f'. PrismCast reports it is {status}. {why}'),
+            fix=None if health_ok else 'Restart PrismCast and check its log.')
+        if health_json.get('captureMode') == 'ffmpeg' and health_json.get('ffmpegAvailable') is False:
+            add('PrismCast FFmpeg', 'fail', 'PrismCast is set to capture with FFmpeg but cannot find it.',
+                fix='Install FFmpeg on the PrismCast machine, or switch its capture mode.')
 
-    for _path in ('/status', '/debug/streams', '/metrics'):
-        _probe_prismcast_api(_path)
+        version = str(health_json.get('version'))
+        # Asking PrismCast what the latest release is; absent on old versions.
+        try:
+            upgrade = _req.get(f'{prismcast_url}/upgrade/info', timeout=4).json()
+            diagnostics['upgrade'] = {k: upgrade.get(k) for k in ('latestVersion', 'method', 'updateAvailable')}
+        except Exception:
+            pass
+        latest = (diagnostics['upgrade'] or {}).get('latestVersion')
+        if _PRISMCAST_BOXED_PICTURE <= _prismcast_version(version) < _PRISMCAST_BOXED_PICTURE_FIXED:
+            add('PrismCast version', 'warn',
+                f'PrismCast {version} captures with the picture boxed in by black borders.',
+                fix='Update PrismCast to 1.14.0 or newer.')
+        else:
+            add('PrismCast version', 'info',
+                f'PrismCast {version}'
+                + (f'; the latest release is {latest}.' if latest and latest != version else '.'))
 
     parsed_pc = urlparse(prismcast_url)
     parsed_inner = urlparse(inner)
@@ -1541,12 +1545,6 @@ def test_prismcast():
     _probe_port('PrismCast API', parsed_pc.port or 5589)
     _probe_port('HDHomeRun emulation (optional)', 5004)
     _probe_port('noVNC (optional)', 6080)
-
-    available_api = [p['path'] for p in diagnostics['api_probes'] if p.get('available')]
-    unavailable_api = [f"{p['path']}={p.get('status_code') or p.get('body') or 'error'}" for p in diagnostics['api_probes'] if not p.get('available')]
-    add('PrismCast API capabilities (optional endpoints)', 'info',
-        'Available optional endpoints: ' + (', '.join(available_api) if available_api else 'none detected')
-        + (f"; unavailable: {', '.join(unavailable_api)}" if unavailable_api else ''))
 
     # 2) Watch-page URL is a browser secure context (required for Widevine/EME)
     host = (urlparse(inner).hostname or '').lower()
@@ -1642,6 +1640,7 @@ def test_prismcast_capture():
     try:
         ok, detail = _prismcast_capture(tc, f'/watch/{tc.id}', prismcast_url, inner, attempt_log, snapshots)
         refused = held_auto_disable_reason(tc.id)
+        _prismcast_stop_capture(prismcast_url, attempt_log[0]['request_id'])
     finally:
         # PrismCast keeps the watch page open for a while after we stop polling.
         hold_auto_disable(tc.id, 120)
@@ -1658,6 +1657,8 @@ def test_prismcast_capture():
     watch_debug = get_watch_debug_snapshot(attempt_log[0]['request_id'])
     if watch_debug:
         attempt_log[0]['watch_debug'] = watch_debug
+    if not ok:
+        attempt_log[0]['prismcast_log'] = _prismcast_log_lines(prismcast_url, attempt_log[0]['request_id'])
     _prismcast_redact_attempt(attempt_log[0])
 
     return jsonify({
@@ -1692,7 +1693,7 @@ def test_prismcast_summary():
 
     builtin = bool(body.get('builtin'))
     if not health_ok:
-        add('End-to-end capture', 'skip', 'Skipped — PrismCast is not reachable.')
+        add('End-to-end capture', 'skip', 'Skipped — see the PrismCast server check.')
     elif builtin:
         for r in results:
             status = r.get('status') if r.get('status') in ('ok', 'warn', 'fail') else 'fail'
@@ -1800,6 +1801,7 @@ def _prismcast_builtin_check(kind, prismcast_url, inner):
         if page.get('error') or page.get('frames', 0) >= 24 or _time.time() >= deadline:
             break
         _time.sleep(1)
+    _prismcast_stop_capture(prismcast_url, attempt['request_id'])
     attempt.pop('watch_debug', None)    # the same report, read mid-capture
     attempt['test_page'] = page
     attempt['source'] = kind
@@ -1841,6 +1843,8 @@ def _prismcast_builtin_check(kind, prismcast_url, inner):
         detail = f'{label} played in PrismCast, but no video came out of the capture. {capture_detail}'
         fix = 'Check the PrismCast log from this time.'
     attempt['failure_class'] = failure_class
+    if not ok:
+        attempt['prismcast_log'] = _prismcast_log_lines(prismcast_url, attempt['request_id'])
     if page.get('error_data'):
         page['error_data'] = _prismcast_redact(page['error_data'])
     _prismcast_redact_attempt(attempt)
@@ -1899,6 +1903,49 @@ def _prismcast_redact_attempt(attempt):
             watch_debug[key] = _prismcast_redact(watch_debug[key])
 
 
+# PrismCast releases that capture boxed in (issue #67), and the first fixed one.
+_PRISMCAST_BOXED_PICTURE = (1, 12, 1)
+_PRISMCAST_BOXED_PICTURE_FIXED = (1, 14, 0)
+
+
+def _prismcast_version(version: str) -> tuple[int, ...]:
+    match = re.match(r'v?(\d+)\.(\d+)\.(\d+)', version or '')
+    return tuple(int(part) for part in match.groups()) if match else ()
+
+
+def _prismcast_log_lines(prismcast_url, request_id) -> list[str]:
+    """PrismCast's own log lines for one capture. /play only says that a tune
+    failed; the log says why."""
+    # PrismCast writes its log file a moment late, so look again briefly.
+    for attempt in range(4):
+        if attempt:
+            _time.sleep(1)
+        try:
+            entries = _req.get(f'{prismcast_url}/logs', params={'lines': 300}, timeout=4).json()['entries']
+            # Each tune logs under its own [tag]; find ours by the watch URL.
+            tags = (re.match(r'\[[^\]]+\]', e.get('message', '')) for e in entries
+                    if request_id in e.get('message', ''))
+            tag = next((m.group(0) for m in tags if m), None)
+            if tag:
+                lines = [f"{e.get('timestamp')} {e.get('level')} {e['message']}"
+                         for e in entries if e.get('message', '').startswith(tag)]
+                return [_prismcast_clip(_prismcast_redact(line), 400) for line in lines[-8:]]
+        except Exception:
+            break
+    return []
+
+
+def _prismcast_stop_capture(prismcast_url, request_id):
+    """End the test's own stream now, rather than leaving its page playing and
+    holding a capture slot until PrismCast times it out."""
+    try:
+        for stream in _req.get(f'{prismcast_url}/streams', timeout=4).json()['streams']:
+            if request_id in str(stream.get('url') or ''):
+                _req.delete(f"{prismcast_url}/streams/{int(stream['id'])}", timeout=4)
+    except Exception:
+        pass
+
+
 def _prismcast_clip(value, limit=600):
     text = str(value or '').strip().replace('\n', ' ')
     return text if len(text) <= limit else text[:limit - 3] + '...'
@@ -1911,12 +1958,13 @@ def _prismcast_health_snapshot(prismcast_url, phase, timeout=4):
         r = _req.get(f'{prismcast_url}/health', timeout=timeout)
         snap['status_code'] = r.status_code
         snap['latency_ms'] = int((_time.time() - t0) * 1000)
-        if r.status_code == 200:
-            try:
-                snap['body'] = r.json()
-                snap['ok'] = True
-            except Exception:
-                snap['error'] = 'Invalid JSON health response'
+        try:
+            body = r.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict):
+            snap['body'] = body
+            snap['ok'] = r.status_code == 200
         else:
             snap['error'] = _prismcast_clip(r.text, 220)
     except Exception as e:
