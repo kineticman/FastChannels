@@ -617,9 +617,30 @@ def trigger_gracenote_clear_all():
         threading.Thread(target=run_gracenote_clear_all, daemon=True).start()
 
 
+_AUTO_DISABLE_HOLD_KEY = 'fc:auto-disable-hold:{}'
+
+
+def hold_auto_disable(channel_id: int, seconds: int):
+    """Keep playback from switching this channel off for a while (a setup test
+    plays it, and a diagnostic must not change the user's lineup). Also forgets
+    any reason noted under an earlier hold."""
+    r = redis.from_url(current_app.config['REDIS_URL'])
+    r.set(_AUTO_DISABLE_HOLD_KEY.format(channel_id), '', ex=seconds)
+
+
+def held_auto_disable_reason(channel_id: int) -> str:
+    """The reason a held channel would have been switched off for, or ''."""
+    r = redis.from_url(current_app.config['REDIS_URL'])
+    return (r.get(_AUTO_DISABLE_HOLD_KEY.format(channel_id)) or b'').decode()
+
+
 def trigger_channel_auto_disable(channel_id: int, reason: str):
     try:
         q = get_fast_queue()
+        # Only writes if a hold exists; the reason is kept for the test to report.
+        if q.connection.set(_AUTO_DISABLE_HOLD_KEY.format(channel_id), reason, xx=True, keepttl=True):
+            logger.info('Channel auto-disable skipped for channel_id=%s (%s): setup test running', channel_id, reason)
+            return
         job_id = f'channel-auto-disable-{channel_id}'
         if _job_already_active(q, job_id):
             logger.info('Channel auto-disable already queued/running for channel_id=%s', channel_id)

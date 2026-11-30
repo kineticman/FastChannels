@@ -220,10 +220,11 @@ def on_starting(server):
     logging.getLogger('gunicorn.error').addFilter(_TLSHandshakeFilter())
 
 
-# A capture MPEG-TS stream is one request that lasts as long as the viewing, and a
-# worker recycled by --max-requests kills open requests after 30 s. A worker
-# serving one therefore doesn't recycle until its last stream ends.
-_LONG_STREAM_RE = re.compile(r'^/play/capture/\d+\.ts$')
+# A worker recycled by --max-requests kills open requests after 30 s. Two kinds
+# outlast that: a capture MPEG-TS stream (as long as the viewing) and one capture
+# of the PrismCast setup test (up to about a minute). A worker serving one
+# therefore doesn't recycle until the last of them ends.
+_LONG_STREAM_RE = re.compile(r'^(?:/play/capture/\d+\.ts|/api/settings/prismcast/test/capture)$')
 
 
 def pre_request(worker, req):

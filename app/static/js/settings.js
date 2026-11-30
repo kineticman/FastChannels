@@ -2066,6 +2066,7 @@ function mvpdLoginFrameKeydown(event) {
 }
 
 let _lastPrismcastDiagnostics = '';
+let _prismcastTestRun = 0;
 
 function formatPrismcastDiagnostics(data) {
   const d = data.diagnostics || {};
@@ -2262,41 +2263,61 @@ async function testPrismcast() {
   rerun.disabled = true;
   if (copyBtn) copyBtn.disabled = true;
   _lastPrismcastDiagnostics = '';
-  const loadingSteps = [
-    'Checking PrismCast health',
-    'Opening the watch page',
-    'Starting browser capture',
-    'Waiting for HLS segments',
-    'Collecting diagnostics',
-  ];
+  const run = ++_prismcastTestRun;
+  // Closing the window or starting another run stops this one between requests.
+  const stopped = () => run !== _prismcastTestRun || !modal.classList.contains('open');
   body.innerHTML = '<div class="prismcast-loading" role="status" aria-live="polite">'
     + '<div class="prismcast-loading-copy"><span class="prismcast-loading-spinner" aria-hidden="true"></span>'
     + '<div><div class="prismcast-loading-title">Running checks</div>'
-    + '<div class="prismcast-loading-step" id="prismcast-loading-step">' + loadingSteps[0] + '</div></div></div>'
-    + '<div class="prismcast-loading-bar" aria-hidden="true"><span></span></div></div>';
-  let loadingStepIndex = 0;
-  const loadingStepTimer = window.setInterval(() => {
-    const el = document.getElementById('prismcast-loading-step');
-    if (!el) {
-      window.clearInterval(loadingStepTimer);
-      return;
-    }
-    loadingStepIndex = (loadingStepIndex + 1) % loadingSteps.length;
-    el.textContent = loadingSteps[loadingStepIndex];
-  }, 1800);
-  try {
-    const r = await fetch('/api/settings/prismcast/test', {
+    + '<div class="prismcast-loading-step" id="prismcast-loading-step">Checking PrismCast health</div></div></div>'
+    + '<div class="prismcast-loading-bar" aria-hidden="true"><span></span></div></div>'
+    + '<div id="prismcast-progress" style="font-size:0.86rem"></div>';
+  const post = async (path, payload) => {
+    const r = await fetch('/api/settings/prismcast/test' + path, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ browser_origin: window.location.origin, browser_secure_context: window.isSecureContext }),
+      body: JSON.stringify(payload),
     });
-    if (r.status === 400) {
-      const e = await r.json();
-      window.clearInterval(loadingStepTimer);
-      body.innerHTML = `<div style="color:var(--warning-soft)">${esc(e.error || 'PrismCast is not configured.')}</div>`;
-      return;
+    const json = await r.json().catch(() => null);
+    if (!r.ok || !json) throw new Error(json?.error || `HTTP ${r.status}`);
+    return json;
+  };
+  try {
+    const data = await post('', { browser_origin: window.location.origin, browser_secure_context: window.isSecureContext });
+    if (stopped()) return;
+    const d0 = data.diagnostics;
+    const channels = data.test_channels || [];
+    const results = [];
+    for (let i = 0; i < channels.length; i++) {
+      const ch = channels[i];
+      document.getElementById('prismcast-loading-step').textContent =
+        `Capturing ${ch.source}: ${ch.name} (${i + 1} of ${channels.length})`;
+      let result;
+      try {
+        result = await post('/capture', { channel_id: ch.id });
+      } catch (e) {
+        result = {
+          ok: false,
+          detail: `"${ch.name}": the test request failed (${e.message}).`,
+          attempt: { source: ch.source, channel_id: ch.id, channel_name: ch.name, failure_class: 'test_request_failed' },
+        };
+      }
+      if (stopped()) return;
+      result.attempt.detail = result.detail;
+      results.push(result);
+      d0.attempts.push(result.attempt);
+      d0.health_snapshots.push(...(result.health_snapshots || []));
+      d0.proxy_failures.push(...(result.proxy_failures || []));
+      document.getElementById('prismcast-progress').insertAdjacentHTML('beforeend',
+        `<div style="padding:0.3rem 0;color:${result.ok ? 'var(--success-soft)' : 'var(--danger)'}">`
+        + `${result.ok ? '✓' : '✗'} ${esc(ch.source)} <span style="color:var(--text-muted)">${esc(result.ok ? ch.name : result.detail)}</span></div>`);
     }
-    const data = await r.json();
+    const lastStreams = d0.health_snapshots[d0.health_snapshots.length - 1]?.body?.streams;
+    if (lastStreams) d0.resources.prismcast_streams = { active: lastStreams.active, limit: lastStreams.limit };
+    Object.assign(data, await post('/summary', {
+      checks: data.checks, health_ok: data.health_ok, results, proxy_failures: d0.proxy_failures,
+    }));
+    if (stopped()) return;
     _lastPrismcastDiagnostics = formatPrismcastDiagnostics(data);
     if (copyBtn) copyBtn.disabled = false;
     const icon  = { ok:'✓', warn:'⚠', fail:'✗', skip:'–', info:'ℹ' };
@@ -2353,7 +2374,7 @@ async function testPrismcast() {
         const notTested = !c.selected_channel_name;
         const state = passed ? 'Passed' : (skipped ? 'Skipped' : (notTested ? 'Not tested' : 'Failed'));
         const stateColor = passed ? 'var(--success-soft)' : (skipped || notTested ? 'var(--warning-soft)' : 'var(--danger)');
-        const detail = passed ? `${attempt.segments}+ segments · ${attempt.elapsed_seconds || '?'}s` : (c.test_skipped_reason || c.reason);
+        const detail = passed ? `${attempt.segments}+ segments · ${attempt.elapsed_seconds || '?'}s` : (c.test_skipped_reason || attempt?.detail || c.reason);
         html += `<div style="display:flex;align-items:flex-start;gap:0.55rem;padding:0.62rem 0;border-bottom:1px solid var(--border)">`
           + `<div style="color:${stateColor};font-size:1rem;line-height:1.2">${passed ? '✓' : (skipped || notTested ? '⚠' : '✗')}</div>`
           + `<div style="min-width:0;flex:1"><div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap"><strong>${esc(c.source)}</strong><span style="color:${stateColor};font-size:0.82rem;font-weight:600">${state}</span></div>`
@@ -2394,13 +2415,11 @@ async function testPrismcast() {
     }
     html += `<details style="margin-top:0.65rem"><summary style="cursor:pointer;color:var(--text-muted);font-size:0.82rem">Copyable diagnostics</summary>`
       + `<pre style="white-space:pre-wrap;word-break:break-word;font-size:0.75rem;color:var(--text-muted);background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:6px;padding:0.65rem;max-height:220px;overflow:auto;margin-top:0.5rem">${esc(_lastPrismcastDiagnostics)}</pre></details>`;
-    window.clearInterval(loadingStepTimer);
     body.innerHTML = html;
   } catch (e) {
-    window.clearInterval(loadingStepTimer);
-    body.innerHTML = `<div style="color:var(--danger)">Test failed to run: ${esc(e)}</div>`;
+    if (run === _prismcastTestRun) body.innerHTML = `<div style="color:var(--danger)">Test failed to run: ${esc(e.message)}</div>`;
   } finally {
-    rerun.disabled = false;
+    if (run === _prismcastTestRun) rerun.disabled = false;
   }
 }
 

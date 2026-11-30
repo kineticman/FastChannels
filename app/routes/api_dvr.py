@@ -15,6 +15,8 @@ from ..scrapers import registry
 from ..scrapers.base import missing_audit_config
 from ..url import public_base_url
 from .tasks import (
+    held_auto_disable_reason,
+    hold_auto_disable,
     trigger_xml_refresh,
 )
 from ..xml_cache import (
@@ -1307,12 +1309,12 @@ def dvr_test_connection():
 
 @dvr_bp.route('/settings/prismcast/test', methods=['POST'])
 def test_prismcast():
-    """End-to-end diagnostic for a PrismCast setup. Runs a series of checks — server
-    reachable, watch-page URL is a secure context, a real capture flows, and a
-    cross-host firewall note — and returns a per-check pass/warn/fail/info result.
+    """First step of the PrismCast setup diagnostic: server reachable, watch-page
+    URL is a secure context, and which channels to capture. The page then calls
+    test/capture once per channel and test/summary for the verdict.
     Designed to catch the common setup mistakes (host networking, loopback secure
     context, blocked ports, wrong URLs)."""
-    from urllib.parse import urlparse, quote as _quote
+    from urllib.parse import urlparse
     import socket as _socket
     import os as _os
     import time as _time
@@ -1330,7 +1332,6 @@ def test_prismcast():
     client_probe = request.get_json(silent=True) or {}
     browser_origin = str(client_probe.get('browser_origin') or '').strip()
     browser_secure_context = client_probe.get('browser_secure_context')
-    diagnostic_started = _time.time()
     diagnostics = {
         'browser_context': {
             'origin': browser_origin,
@@ -1357,10 +1358,6 @@ def test_prismcast():
         'resources': {},
         'timing_note': 'Timing is measured from FastChannels around PrismCast /play and HLS polling; source resolution inside PrismCast is not exposed.',
     }
-
-    def _clip(value, limit=600):
-        text = str(value or '').strip().replace('\n', ' ')
-        return text if len(text) <= limit else text[:limit - 3] + '...'
 
     def _resource_snapshot():
         snapshot = {'hostname': _socket.gethostname(), 'pid': _os.getpid(),
@@ -1399,23 +1396,7 @@ def test_prismcast():
     diagnostics['resources'] = _resource_snapshot()
 
     def _snapshot_health(phase, timeout=4):
-        t0 = _time.time()
-        snap = {'phase': phase, 'ok': False, 'status_code': None, 'latency_ms': None, 'body': None, 'error': ''}
-        try:
-            r = _req.get(f'{prismcast_url}/health', timeout=timeout)
-            snap['status_code'] = r.status_code
-            snap['latency_ms'] = int((_time.time() - t0) * 1000)
-            if r.status_code == 200:
-                try:
-                    snap['body'] = r.json()
-                    snap['ok'] = True
-                except Exception:
-                    snap['error'] = 'Invalid JSON health response'
-            else:
-                snap['error'] = _clip(r.text, 220)
-        except Exception as e:
-            snap['latency_ms'] = int((_time.time() - t0) * 1000)
-            snap['error'] = type(e).__name__
+        snap = _prismcast_health_snapshot(prismcast_url, phase, timeout)
         diagnostics['health_snapshots'].append(snap)
         return snap
 
@@ -1428,7 +1409,7 @@ def test_prismcast():
             probe['latency_ms'] = int((_time.time() - t0) * 1000)
             probe['available'] = r.status_code < 400
             probe['content_type'] = r.headers.get('content-type', '')
-            probe['body'] = _clip(r.text, 220) if r.status_code < 400 else ''
+            probe['body'] = _prismcast_clip(r.text, 220) if r.status_code < 400 else ''
         except Exception as e:
             probe['latency_ms'] = int((_time.time() - t0) * 1000)
             probe['body'] = type(e).__name__
@@ -1611,128 +1592,90 @@ def test_prismcast():
             add(f"{item['source']} authentication configuration", 'fail',
                 item['auth_detail'], item.get('auth_fix'))
 
-    def _try_capture(tc):
-        """Returns (ok, detail). Drives PrismCast and waits for segments to flow."""
-        capture_request_id = secrets.token_hex(8)
-        watch = f'{inner}/watch/{tc.id}?debug=1&capture_probe=1&fc_request_id={capture_request_id}'
-        play = f'{prismcast_url}/play?url={_quote(watch, safe="")}&profile=keyboardFullscreen'
-        attempt = {
-            'request_id': capture_request_id,
-            'channel_id': tc.id,
-            'source': tc.source.name if tc.source else '',
-            'source_channel_id': tc.source_channel_id,
-            'channel_name': tc.name,
-            'watch_url': watch,
-            'prismcast_play_url': play,
-            'play_status': None,
-            'play_body': '',
-            'redirect_url': '',
-            'hls_statuses': [],
-            'segments': 0,
-            'elapsed_seconds': None,
-            'prismcast_play_elapsed_seconds': None,
-            'hls_probe_elapsed_seconds': None,
-            'failure_class': '',
-        }
-        diagnostics['attempts'].append(attempt)
-        t0 = _time.time()
-        play_t0 = _time.time()
-        try:
-            attempt['health_before_play'] = _snapshot_health(f'before_play:{tc.id}')
-            play_t0 = _time.time()
-            r = _req.get(play, timeout=25, allow_redirects=False)
-            attempt['prismcast_play_elapsed_seconds'] = round(_time.time() - play_t0, 3)
-        except _req.exceptions.Timeout:
-            attempt['prismcast_play_elapsed_seconds'] = round(_time.time() - play_t0, 3)
-            attempt['elapsed_seconds'] = round(_time.time() - t0, 1)
-            attempt['failure_class'] = 'watch_page_unreachable_or_capture_start_timeout'
-            return False, f'"{tc.name}": PrismCast /play timed out (couldn\'t reach the watch page or reach a playable state).'
-        except Exception as e:
-            attempt['prismcast_play_elapsed_seconds'] = round(_time.time() - play_t0, 3)
-            attempt['elapsed_seconds'] = round(_time.time() - t0, 1)
-            attempt['play_body'] = type(e).__name__
-            attempt['failure_class'] = 'prismcast_request_error'
-            return False, f'"{tc.name}": {type(e).__name__}.'
-        attempt['play_status'] = r.status_code
-        attempt['health_after_play'] = _snapshot_health(f'after_play:{tc.id}')
-        if r.status_code not in (301, 302) or not r.headers.get('Location'):
-            body = _clip(r.text, 220)
-            attempt['play_body'] = _clip(r.text)
-            attempt['elapsed_seconds'] = round(_time.time() - t0, 1)
-            if tc.source and tc.source.name == 'amazon_prime_free' and r.status_code in (401, 403, 500):
-                attempt['auth_failure'] = True
-                attempt['failure_class'] = 'license_or_auth_failure'
-                return False, (f'"{tc.name}": Amazon playback authentication failed '
-                               f'(HTTP {r.status_code}); the cookie/session may be missing or expired.')
-            attempt['failure_class'] = 'capture_start_failed'
-            detail = f'"{tc.name}": PrismCast /play returned HTTP {r.status_code}'
-            if body:
-                detail += f': {body}'
-            return False, detail + '.'
-        hls = r.headers['Location']
-        if not hls.startswith('http'):
-            hls = prismcast_url + hls
-        attempt['redirect_url'] = hls
-        segs = 0
-        hls_t0 = _time.time()
-        deadline = _time.time() + 12
-        while _time.time() < deadline:
-            _time.sleep(3)
-            try:
-                hls_r = _req.get(hls, timeout=8)
-                playlist = hls_r.text
-                attempt['hls_statuses'].append(hls_r.status_code)
-                segs = (playlist.count('.m4s') + playlist.count('.ts')
-                        + sum(1 for line in playlist.splitlines()
-                              if line and not line.startswith('#')))
-            except Exception:
-                attempt['hls_statuses'].append('error')
-            if segs >= 2:
-                break
-        attempt['segments'] = segs
-        attempt['hls_probe_elapsed_seconds'] = round(_time.time() - hls_t0, 3)
-        attempt['elapsed_seconds'] = round(_time.time() - t0, 1)
-        attempt['health_after_hls'] = _snapshot_health(f'after_hls:{tc.id}')
-        try:
-            from .play import get_watch_debug_snapshot
-            watch_debug = get_watch_debug_snapshot(capture_request_id)
-        except Exception:
-            watch_debug = {}
-        if watch_debug:
-            attempt['watch_debug'] = watch_debug
-        browser_played = bool(watch_debug.get('browser_playback')) or (
-            int(watch_debug.get('max_ready_state') or 0) >= 4
-            and int(watch_debug.get('max_decoded') or 0) > 0
-        )
-        if segs >= 2:
-            attempt['failure_class'] = 'capture_success'
-            return True, f'Captured "{tc.name}" in {_time.time()-t0:.0f}s — {segs}+ segments flowing. The full chain works.'
-        if browser_played:
-            attempt['failure_class'] = 'hls_probe_failed_after_browser_playback'
-            decoded = int(watch_debug.get('max_decoded') or 0)
-            return False, (f'"{tc.name}": browser playback succeeded in PrismCast '
-                           f'(decoded {decoded} frame(s)), but the diagnostic HLS probe did not see segments.')
-        if 404 in attempt['hls_statuses']:
-            attempt['failure_class'] = 'manifest_or_segment_failure'
-            return False, f'"{tc.name}": session started but the HLS playlist returned 404 while polling.'
-        attempt['failure_class'] = 'manifest_or_segment_failure'
-        return False, f'"{tc.name}": session started but produced no video.'
+    return jsonify({
+        'checks': checks,
+        'diagnostics': diagnostics,
+        'health_ok': bool(health_ok),
+        'test_channels': [
+            {'id': tc.id, 'source': tc.source.name if tc.source else '', 'name': tc.name}
+            for tc in test_channels
+        ] if health_ok else [],
+    })
+
+
+@dvr_bp.route('/settings/prismcast/test/capture', methods=['POST'])
+def test_prismcast_capture():
+    """Capture one of the setup test's channels. One request per source, so no
+    single request runs for minutes; gunicorn.conf.py keeps the worker from
+    recycling under it."""
+    settings = AppSettings.get()
+    prismcast_url = (settings.effective_prismcast_url() or '').strip().rstrip('/')
+    if not prismcast_url:
+        return jsonify({'error': 'PrismCast Server URL is not set.'}), 400
+    inner = (settings.effective_prismcast_inner_url() or public_base_url() or '').strip().rstrip('/')
+    channel_id = (request.get_json(silent=True) or {}).get('channel_id')
+    tc = next((c for c in _prismcast_test_channels(limit=None) if c.id == channel_id), None)
+    if tc is None:
+        return jsonify({'error': 'That channel is no longer a test candidate. Re-run the test.'}), 404
+
+    attempt_log, snapshots = [], []
+    started = _time.time()
+    # A test must not switch the user's channels off, whatever the play fails with.
+    hold_auto_disable(tc.id, 180)
+    try:
+        ok, detail = _prismcast_capture(tc, prismcast_url, inner, attempt_log, snapshots)
+        refused = held_auto_disable_reason(tc.id)
+    finally:
+        # PrismCast keeps the watch page open for a while after we stop polling.
+        hold_auto_disable(tc.id, 120)
+    why = {'NotAuthorized': "your sign-in isn't authorized for this channel",
+           'Dead': 'the source says this stream is gone'}.get(refused)
+    if why:
+        ok = False
+        detail = f'"{tc.name}": {why}. The test left the channel on.'
+        attempt_log[0]['failure_class'] = 'source_refused'
+
+    from .play import get_recent_proxy_failures
+    return jsonify({
+        'ok': ok,
+        'detail': detail,
+        'attempt': attempt_log[0],
+        'health_snapshots': snapshots,
+        'proxy_failures': get_recent_proxy_failures(since=started),
+    })
+
+
+@dvr_bp.route('/settings/prismcast/test/summary', methods=['POST'])
+def test_prismcast_summary():
+    """Turn the setup checks and the capture results into the overall verdict."""
+    from urllib.parse import urlparse
+
+    settings = AppSettings.get()
+    prismcast_url = (settings.effective_prismcast_url() or '').strip().rstrip('/')
+    inner = (settings.effective_prismcast_inner_url() or public_base_url() or '').strip().rstrip('/')
+    dvr_url = (settings.effective_channels_dvr_url() or '').strip()
+    host = (urlparse(inner).hostname or '').lower()
+
+    body = request.get_json(silent=True) or {}
+    checks = [c for c in body.get('checks') or [] if isinstance(c, dict) and c.get('status')]
+    results = [r for r in body.get('results') or [] if isinstance(r, dict)]
+    attempt_log = [r['attempt'] for r in results if isinstance(r.get('attempt'), dict)]
+    proxy_failures = [f for f in body.get('proxy_failures') or [] if isinstance(f, dict)]
+    health_ok = bool(body.get('health_ok'))
+
+    def add(name, status, detail, fix=None):
+        checks.append({'name': name, 'status': status, 'detail': detail, 'fix': fix})
 
     if not health_ok:
         add('End-to-end capture', 'skip', 'Skipped — PrismCast is not reachable.')
-    elif not test_channels:
+    elif not results:
         add('End-to-end capture', 'skip',
             'Skipped — no active, enabled DRM-bridge channel is available to test.',
             fix='Enable Bridge DRM channels, scrape or audit a DRM-capable source, then rerun this setup test.')
     else:
-        attempts = []
-        captured = []
-        for tc in test_channels:
-            ok_cap, detail = _try_capture(tc)
-            attempts.append(detail)
-            if ok_cap:
-                captured.append(detail)
-        if any(attempt.get('auth_failure') for attempt in diagnostics['attempts']):
+        attempts = [str(r.get('detail') or '') for r in results]
+        captured = [str(r.get('detail') or '') for r in results if r.get('ok')]
+        if any(a.get('auth_failure') for a in attempt_log):
             add('Amazon authentication', 'fail',
                 'Amazon playback authentication failed; the configured cookie/session is likely expired or invalid.',
                 'Complete Amazon login or replace the cookie header, then rerun the test.')
@@ -1759,21 +1702,14 @@ def test_prismcast():
             add('End-to-end capture', 'fail',
                 'No test channel captured. Tried: ' + ' | '.join(attempts), fix=fix)
 
-    failed_attempts = [a for a in diagnostics['attempts'] if a.get('failure_class') and a.get('failure_class') != 'capture_success']
+    failed_attempts = [a for a in attempt_log if a.get('failure_class') and a.get('failure_class') != 'capture_success']
     if failed_attempts:
         classes = ', '.join(f"{a.get('source') or 'unknown'}={a.get('failure_class')}" for a in failed_attempts)
         add('Capture failure classification', 'info',
             'Best-effort classification from HTTP status, timing, health, and HLS results: ' + classes,
             'This classification is inferential; PrismCast does not expose its internal browser error in the diagnostic API.')
-    if diagnostics.get('health_snapshots'):
-        last_health = diagnostics['health_snapshots'][-1].get('body') or {}
-        streams = last_health.get('streams') if isinstance(last_health.get('streams'), dict) else {}
-        diagnostics['resources']['prismcast_streams'] = {'active': streams.get('active'), 'limit': streams.get('limit')}
-
-    from .play import get_recent_proxy_failures
-    diagnostics['proxy_failures'] = get_recent_proxy_failures(since=diagnostic_started)
     license_failures = [
-        f for f in diagnostics['proxy_failures']
+        f for f in proxy_failures
         if str(f.get('label') or '').endswith('-license') and int(f.get('upstream_status') or 0) >= 400
     ]
     if license_failures:
@@ -1810,8 +1746,148 @@ def test_prismcast():
         'checks': checks,
         'overall': overall,
         'overall_label': overall_label,
-        'diagnostics': diagnostics,
     })
+
+
+def _prismcast_clip(value, limit=600):
+    text = str(value or '').strip().replace('\n', ' ')
+    return text if len(text) <= limit else text[:limit - 3] + '...'
+
+
+def _prismcast_health_snapshot(prismcast_url, phase, timeout=4):
+    t0 = _time.time()
+    snap = {'phase': phase, 'ok': False, 'status_code': None, 'latency_ms': None, 'body': None, 'error': ''}
+    try:
+        r = _req.get(f'{prismcast_url}/health', timeout=timeout)
+        snap['status_code'] = r.status_code
+        snap['latency_ms'] = int((_time.time() - t0) * 1000)
+        if r.status_code == 200:
+            try:
+                snap['body'] = r.json()
+                snap['ok'] = True
+            except Exception:
+                snap['error'] = 'Invalid JSON health response'
+        else:
+            snap['error'] = _prismcast_clip(r.text, 220)
+    except Exception as e:
+        snap['latency_ms'] = int((_time.time() - t0) * 1000)
+        snap['error'] = type(e).__name__
+    return snap
+
+
+def _prismcast_capture(tc, prismcast_url, inner, attempt_log, snapshots):
+    """Returns (ok, detail). Drives PrismCast and waits for segments to flow."""
+    from urllib.parse import quote as _quote
+
+    def _snapshot_health(phase):
+        snap = _prismcast_health_snapshot(prismcast_url, phase)
+        snapshots.append(snap)
+        return snap
+
+    capture_request_id = secrets.token_hex(8)
+    watch = f'{inner}/watch/{tc.id}?debug=1&capture_probe=1&fc_request_id={capture_request_id}'
+    play = f'{prismcast_url}/play?url={_quote(watch, safe="")}&profile=keyboardFullscreen'
+    attempt = {
+        'request_id': capture_request_id,
+        'channel_id': tc.id,
+        'source': tc.source.name if tc.source else '',
+        'source_channel_id': tc.source_channel_id,
+        'channel_name': tc.name,
+        'watch_url': watch,
+        'prismcast_play_url': play,
+        'play_status': None,
+        'play_body': '',
+        'redirect_url': '',
+        'hls_statuses': [],
+        'segments': 0,
+        'elapsed_seconds': None,
+        'prismcast_play_elapsed_seconds': None,
+        'hls_probe_elapsed_seconds': None,
+        'failure_class': '',
+    }
+    attempt_log.append(attempt)
+    t0 = _time.time()
+    play_t0 = _time.time()
+    try:
+        attempt['health_before_play'] = _snapshot_health(f'before_play:{tc.id}')
+        play_t0 = _time.time()
+        r = _req.get(play, timeout=25, allow_redirects=False)
+        attempt['prismcast_play_elapsed_seconds'] = round(_time.time() - play_t0, 3)
+    except _req.exceptions.Timeout:
+        attempt['prismcast_play_elapsed_seconds'] = round(_time.time() - play_t0, 3)
+        attempt['elapsed_seconds'] = round(_time.time() - t0, 1)
+        attempt['failure_class'] = 'watch_page_unreachable_or_capture_start_timeout'
+        return False, f'"{tc.name}": PrismCast /play timed out (couldn\'t reach the watch page or reach a playable state).'
+    except Exception as e:
+        attempt['prismcast_play_elapsed_seconds'] = round(_time.time() - play_t0, 3)
+        attempt['elapsed_seconds'] = round(_time.time() - t0, 1)
+        attempt['play_body'] = type(e).__name__
+        attempt['failure_class'] = 'prismcast_request_error'
+        return False, f'"{tc.name}": {type(e).__name__}.'
+    attempt['play_status'] = r.status_code
+    attempt['health_after_play'] = _snapshot_health(f'after_play:{tc.id}')
+    if r.status_code not in (301, 302) or not r.headers.get('Location'):
+        body = _prismcast_clip(r.text, 220)
+        attempt['play_body'] = _prismcast_clip(r.text)
+        attempt['elapsed_seconds'] = round(_time.time() - t0, 1)
+        if tc.source and tc.source.name == 'amazon_prime_free' and r.status_code in (401, 403, 500):
+            attempt['auth_failure'] = True
+            attempt['failure_class'] = 'license_or_auth_failure'
+            return False, (f'"{tc.name}": Amazon playback authentication failed '
+                           f'(HTTP {r.status_code}); the cookie/session may be missing or expired.')
+        attempt['failure_class'] = 'capture_start_failed'
+        detail = f'"{tc.name}": PrismCast /play returned HTTP {r.status_code}'
+        if body:
+            detail += f': {body}'
+        return False, detail + '.'
+    hls = r.headers['Location']
+    if not hls.startswith('http'):
+        hls = prismcast_url + hls
+    attempt['redirect_url'] = hls
+    segs = 0
+    hls_t0 = _time.time()
+    deadline = _time.time() + 12
+    while _time.time() < deadline:
+        _time.sleep(3)
+        try:
+            hls_r = _req.get(hls, timeout=8)
+            playlist = hls_r.text
+            attempt['hls_statuses'].append(hls_r.status_code)
+            segs = (playlist.count('.m4s') + playlist.count('.ts')
+                    + sum(1 for line in playlist.splitlines()
+                          if line and not line.startswith('#')))
+        except Exception:
+            attempt['hls_statuses'].append('error')
+        if segs >= 2:
+            break
+    attempt['segments'] = segs
+    attempt['hls_probe_elapsed_seconds'] = round(_time.time() - hls_t0, 3)
+    attempt['elapsed_seconds'] = round(_time.time() - t0, 1)
+    attempt['health_after_hls'] = _snapshot_health(f'after_hls:{tc.id}')
+    try:
+        from .play import get_watch_debug_snapshot
+        watch_debug = get_watch_debug_snapshot(capture_request_id)
+    except Exception:
+        watch_debug = {}
+    if watch_debug:
+        attempt['watch_debug'] = watch_debug
+    browser_played = bool(watch_debug.get('browser_playback')) or (
+        int(watch_debug.get('max_ready_state') or 0) >= 4
+        and int(watch_debug.get('max_decoded') or 0) > 0
+    )
+    if segs >= 2:
+        attempt['failure_class'] = 'capture_success'
+        return True, f'Captured "{tc.name}" in {_time.time()-t0:.0f}s — {segs}+ segments flowing. The full chain works.'
+    if browser_played:
+        attempt['failure_class'] = 'hls_probe_failed_after_browser_playback'
+        decoded = int(watch_debug.get('max_decoded') or 0)
+        return False, (f'"{tc.name}": browser playback succeeded in PrismCast '
+                       f'(decoded {decoded} frame(s)), but the diagnostic HLS probe did not see segments.')
+    if 404 in attempt['hls_statuses']:
+        attempt['failure_class'] = 'manifest_or_segment_failure'
+        return False, f'"{tc.name}": session started but the HLS playlist returned 404 while polling.'
+    attempt['failure_class'] = 'manifest_or_segment_failure'
+    return False, f'"{tc.name}": session started but produced no video.'
 
 
 def _prismcast_test_channels(limit: int | None = None) -> list[Channel]:
