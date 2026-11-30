@@ -108,11 +108,14 @@ _BROWSER_UA = (
 
 def _gone_response() -> Response:
     """410 for a confirmed-dead channel (which is also being auto-disabled).
-    Tells clients the resource is permanently gone so they stop retrying."""
+    Tells clients the resource is permanently gone so they stop retrying.
+    no-store, because a channel can come back (re-enabled after a new sign-in)
+    and browsers otherwise cache a 410 indefinitely, as PrismCast's Chrome did."""
     return Response(
         'Channel is no longer available.\n',
         status=410,
         mimetype='text/plain',
+        headers={'Cache-Control': 'no-store'},
     )
 
 
