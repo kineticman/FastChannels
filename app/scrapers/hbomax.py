@@ -20,7 +20,9 @@ Key facts:
   the guide (about 10 per channel).
 - Live events: GET /cms/routes/sport-schedule (JSON:API) lists LIVE `video`
   items, each with an `edit` relationship (the editId) and a `primaryChannel`
-  (TBS/TNT/truTV). These are modelled as temporary event channels.
+  (TBS/TNT/truTV). These are modelled as temporary event channels. The schedule
+  lists every event whatever the plan; one the account can't play has
+  PRODUCT_TRANSITION on its edit's PLAY action and is left out.
 - Playback: POST /any/playback/v1/playbackInfo with the editId → Widevine DASH
   (dash-cmaf-cenc) and a pre-signed license URL. Bridge-only (DRM), default-off.
   An account without HBO is switched off per channel by the stream audit.
@@ -101,13 +103,14 @@ class HBOMaxScraper(BaseScraper):
         ConfigField('include_channels', 'Include HBO channels', field_type='toggle', default='true',
                     help_text='24/7 HBO channels; needs a plan that includes them.'),
         ConfigField('include_events', 'Include live sports events', field_type='toggle', default='true',
-                    help_text='TNT, TBS and truTV events as temporary channels, one per event.'),
+                    help_text='Live sports events your plan includes, as temporary channels, one per event.'),
     ]
 
     def __init__(self, config: dict | None = None):
         super().__init__(config)
         self.session.headers.update({'User-Agent': UA})
         self.hide_missing_event_channels = True
+        self._locked_edit_ids: set[str] = set()    # events outside the account's plan
 
     # ── auth / session ───────────────────────────────────────────────────────
 
@@ -184,7 +187,8 @@ class HBOMaxScraper(BaseScraper):
                 logger.warning('[hbomax] channel page failed (%s); keeping %d stored channel(s)', e, len(kept))
         events = self._live_events() if self._flag('include_events') else []
         self._events_cache = events
-        self.excluded_channel_ids = self._switched_off_ids()
+        self.excluded_channel_ids = self._switched_off_ids() | {
+            f'{_EVENT_PREFIX}{edit_id}' for edit_id in self._locked_edit_ids}
         out = list(kept)
         for ch in linear:
             out.append(ChannelData(
@@ -315,6 +319,8 @@ class HBOMaxScraper(BaseScraper):
             programs.append(ProgramData(
                 source_channel_id=cid,
                 title=ev['title'],
+                episode_title=ev.get('subtitle'),
+                episode_id=ev['edit_id'],
                 start_time=start,
                 end_time=end,
                 description=ev.get('description'),
@@ -325,14 +331,17 @@ class HBOMaxScraper(BaseScraper):
         return programs
 
     def _live_events(self) -> list[dict]:
-        """LIVE video events, merged from the discovery routes and deduped by
-        editId (first route wins)."""
+        """LIVE video events the plan includes, merged from the discovery routes
+        and deduped by editId (first route wins; locked on either is locked)."""
         merged: dict[str, dict] = {}
+        locked: set[str] = set()
         errors = 0
         for route in _EVENT_ROUTES:
             try:
                 for ev in self._events_from_route(route):
                     merged.setdefault(ev['edit_id'], ev)
+                    if ev['locked']:
+                        locked.add(ev['edit_id'])
             except TVEAuthError:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -340,7 +349,10 @@ class HBOMaxScraper(BaseScraper):
                 logger.warning('[hbomax] event route %s failed: %s', route, exc)
         if errors == len(_EVENT_ROUTES):
             raise RuntimeError('HBO Max: could not load the live schedule from any route')
-        events = list(merged.values())
+        self._locked_edit_ids = locked
+        events = [ev for edit_id, ev in merged.items() if edit_id not in locked]
+        if locked:
+            logger.info('[hbomax] left out %d event(s) your plan does not include', len(locked))
         self._events_cache = events
         return events
 
@@ -392,9 +404,12 @@ class HBOMaxScraper(BaseScraper):
             # sport from txSports (Ice Hockey / Basketball / Wrestling / …).
             league = _tax_name(rel, 'txCompetition', tax) or _tax_name(rel, 'txEvent', tax)
             sport = _tax_name(rel, 'txSports', tax)
+            title = (a.get('name') or 'Live').strip()
+            subtitle = (a.get('secondaryTitle') or '').strip()    # "NHL on TNT", "Women"
             events.append({
                 'edit_id': edit_id,
-                'title': (a.get('name') or 'Live').strip(),
+                'title': title,
+                'subtitle': subtitle if subtitle.casefold() != title.casefold() else None,
                 'channel': chan,
                 'description': a.get('description'),
                 'start': start,
@@ -404,6 +419,7 @@ class HBOMaxScraper(BaseScraper):
                 'logo': _pick_image(img_refs, images),
                 'sport': sport,
                 'league': league,
+                'locked': _locked(ea),
             })
         return events
 
@@ -497,6 +513,13 @@ def _parse_stream_url(raw_url: str) -> tuple[str, str]:
     if not (key and edit_id):
         raise ValueError(f'Unsupported HBO Max stream URL: {raw_url}')
     return key, edit_id
+
+
+def _locked(edit: dict) -> bool:
+    """Whether the schedule marks this edit as outside the account's plan (the
+    web site's lock icon)."""
+    return any(a.get('code') == 'PLAY' and 'PRODUCT_TRANSITION' in (a.get('requirements') or [])
+               for a in edit.get('contentActions') or [])
 
 
 def _not_in_plan(code: str) -> bool:
