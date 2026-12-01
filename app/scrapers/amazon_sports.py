@@ -29,6 +29,7 @@ from datetime import datetime, timedelta, timezone
 
 from bs4 import BeautifulSoup
 
+from . import stream_pin
 from .amazon_prime_free import AmazonPrimeFreeScraper
 from ..matchups import (MATCHUP_CACHE_KEY, MatchupResolver, event_label, matchup_body,
                         matchup_description, matchup_title)
@@ -1115,10 +1116,15 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
         # Each GetLivePlaybackResources call opens a new session whose ad
         # periods are timed differently, so a player handed a second session
         # mid-stream sees contradicting manifests and stalls. Keep the first
-        # session's manifest; the dash proxy evicts it if it stops loading.
-        cached = self._stream_url_cache.get(self._stream_cache_key(group_id))
+        # session's manifest, across envelope changes and for as long as it is
+        # played; the dash proxy evicts it if it stops loading.
+        cache_key = self._stream_cache_key(group_id)
+        pinned = stream_pin.get(self.source_name, cache_key)
+        if pinned:
+            return pinned
+        cached = self._stream_url_cache.get(cache_key)
         if cached and cached.get('expires_at', 0) > time.time():
-            return cached['url']
+            return stream_pin.hold(self.source_name, cache_key, cached['url'])
         url = super().resolve(raw_url)
         if url is None and self._drop_envelope(group_id):
             # Amazon refused the envelope early (e.g. PlaybackEnvelope.Expired):

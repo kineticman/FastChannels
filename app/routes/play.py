@@ -1788,7 +1788,7 @@ def amazon_dash_proxy(channel_id: str):
         # the rest of the TTL.
         station_id = channel.stream_url[len('primefree://'):] \
             if channel.stream_url.startswith('primefree://') else None
-        if station_id and scraper._stream_url_cache.pop(scraper._stream_cache_key(station_id), None):
+        if station_id and scraper.forget_stream(station_id, dash_url):
             fresh_url = scraper.resolve(channel.stream_url)
             if getattr(scraper, '_pending_cache_updates', None):
                 try:
@@ -1808,6 +1808,8 @@ def amazon_dash_proxy(channel_id: str):
                 return _unavailable_response()
         else:
             return _unavailable_response()
+
+    scraper.note_manifest(channel.stream_url.removeprefix('primefree://'), dash_url, r.text)
 
     # Rewrite relative <BaseURL> elements to absolute CDN URLs.
     # Amazon's MPD uses relative paths (e.g. ../../../../iad-nitro/...) that

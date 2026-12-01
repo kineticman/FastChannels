@@ -12,7 +12,8 @@ from sqlalchemy.orm import defer
 from app.config_store import load_source_cache
 from ..extensions import db
 from ..models import Source, Channel, SourceCache
-from ..scrapers import registry
+from ..scrapers import registry, stream_pin
+from ..scrapers.amazon_prime_free import AMAZON_DRM_SOURCES
 from ..source_config import is_source_config_complete
 try:
     from croniter import croniter as _croniter
@@ -1668,6 +1669,9 @@ def clear_amazon_auth(source_id):
         SourceCache.cache_key.in_(('channel_pe', 'stream_url_cache')),
     ).delete(synchronize_session=False)
     db.session.commit()
+    # Amazon Sports plays on this account too.
+    for name in AMAZON_DRM_SOURCES:
+        stream_pin.clear(name)
 
     # Remove any completed or waiting browser-login state so it cannot be
     # picked up after the user has explicitly cleared the account session.
