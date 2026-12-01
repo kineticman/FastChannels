@@ -68,7 +68,8 @@ import json
 import logging
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as dt_time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -154,6 +155,33 @@ _KEY_TOKENS: dict[str, tuple[str, float]] = {}
 # contentId → {'manifest', 'license_url', 'auth', 'exp'} from session-token.json
 # for the DRM channels. Per process; the license proxy refetches on a miss.
 _DRM_SESSIONS: dict[str, dict] = {}
+
+
+_LISTING_DAY_TZ = ZoneInfo('America/Los_Angeles')
+
+
+def _merge_midnight_splits(listing: list[dict]) -> list[dict]:
+    """Paramount+'s listings cut an airing that crosses midnight Pacific into
+    two rows (a 2 h movie at 23:37 shows as 23 min + 1 h 33 min). Rejoin rows
+    that touch exactly at that midnight and share a TMS program id and title.
+    Anything else, including back-to-back repeats mid-day, is left alone."""
+    rows = sorted(listing, key=lambda x: x.get('startTimestamp') or 0)
+    out: list[dict] = []
+    for item in rows:
+        prev = out[-1] if out else None
+        if prev and prev.get('endTimestamp') and prev['endTimestamp'] == item.get('startTimestamp'):
+            pid = prev.get('tmsProgramId')
+            boundary = _epoch_ms(item['startTimestamp'])
+            if (pid and pid == item.get('tmsProgramId')
+                    and (prev.get('title') or '').strip() == (item.get('title') or '').strip()
+                    and boundary and boundary.astimezone(_LISTING_DAY_TZ).time() == dt_time(0)):
+                merged = dict(prev)
+                merged['endTimestamp'] = item['endTimestamp']
+                merged['durationMins'] = (merged.get('durationMins') or 0) + (item.get('durationMins') or 0)
+                out[-1] = merged
+                continue
+        out.append(item)
+    return out
 
 
 def _listing_program(cid: str, item: dict, start: datetime, end: datetime) -> ProgramData:
@@ -663,7 +691,7 @@ class ParamountScraper(BaseScraper):
         programs = []
         if LOCAL_ID in wanted:
             horizon = datetime.now(timezone.utc) + timedelta(hours=_EPG_HOURS)
-            for item in getattr(self, '_local_listing', []):
+            for item in _merge_midnight_splits(getattr(self, '_local_listing', [])):
                 start, end = _epoch_ms(item.get('startTimestamp')), _epoch_ms(item.get('endTimestamp'))
                 if start and end and end > start and start < horizon and (item.get('title') or '').strip():
                     programs.append(_listing_program(LOCAL_ID, item, start, end))
@@ -823,8 +851,9 @@ class ParamountScraper(BaseScraper):
             if f'{CHANNEL_PREFIX}{c["slug"]}' not in wanted:
                 continue
             try:
-                listings.append((c, self._get(f'live/channels/{c["slug"]}/listings.json', rows=_LISTING_ROWS,
-                                              start=0, showListing='true').get('listing') or []))
+                listings.append((c, _merge_midnight_splits(
+                    self._get(f'live/channels/{c["slug"]}/listings.json', rows=_LISTING_ROWS,
+                              start=0, showListing='true').get('listing') or [])))
             except requests.RequestException as exc:
                 logger.warning('[paramount] %s listings unavailable: %s', c['slug'], exc)
         # Remember episodes of the series that air on filler channels, from
