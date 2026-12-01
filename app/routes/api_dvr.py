@@ -2057,11 +2057,11 @@ def _prismcast_capture(tc, watch_path, prismcast_url, inner, attempt_log, snapsh
         _time.sleep(3)
         try:
             hls_r = _req.get(hls, timeout=8)
-            playlist = hls_r.text
             attempt['hls_statuses'].append(hls_r.status_code)
-            segs = (playlist.count('.m4s') + playlist.count('.ts')
-                    + sum(1 for line in playlist.splitlines()
-                          if line and not line.startswith('#')))
+            if hls_r.status_code == 200:
+                # Segment entries are the lines that aren't tags or blank.
+                segs = sum(1 for line in hls_r.text.splitlines()
+                           if line.strip() and not line.startswith('#'))
         except Exception:
             attempt['hls_statuses'].append('error')
         if segs >= 2:
