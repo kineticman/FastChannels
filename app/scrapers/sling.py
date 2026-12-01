@@ -634,6 +634,11 @@ class SlingScraper(BaseScraper):
             seen_urls.add(url)
 
             resp = session.get(url, timeout=15)
+            if not first and resp.status_code in (408, 429, 502, 503, 504):
+                # Transient: a burst of 408s once cut a scrape short by ~1000
+                # programs. One short retry keeps the window chain going.
+                time.sleep(1.5)
+                resp = session.get(url, timeout=15)
             if first:
                 resp.raise_for_status()
                 first = False
