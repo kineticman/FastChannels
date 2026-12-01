@@ -39,6 +39,9 @@ _LOGIN_URL = f'{_API}/auth/api/v4/{_BRAND}/web/jwt/'
 _REFRESH_URL = f'{_API}/auth/api/v3/{_BRAND}/web/jwt/refresh/'
 _PACKAGE = 'free'
 
+_CHANNEL_FETCH_TRIES = 3
+_CHANNEL_SHRINK_FLOOR = 0.6   # accept a list at least this fraction of the last good size
+
 _EPG_CHUNK = 40         # channel slugs per EPG request
 _EPG_WORKERS = 4        # concurrent EPG chunk fetches
 _TOKEN_MARGIN = 600     # refresh access token this many seconds before expiry
@@ -253,12 +256,34 @@ class FreecastScraper(BaseScraper):
         r.raise_for_status()
         return r.json()
 
+    def _fetch_channel_rows(self) -> list:
+        """Fetch the channel list, re-trying when it comes back far smaller than
+        the last good one. The endpoint occasionally returns a truncated list
+        (seen: 163 vs 520); a failed scrape keeps all prior data, whereas
+        accepting it would leave the guide stale for the dropped channels."""
+        try:
+            last = int(self.cache.get('channel_row_count') or 0)
+        except (TypeError, ValueError):
+            last = 0
+        rows: list = []
+        for attempt in range(_CHANNEL_FETCH_TRIES):
+            rows = self._get_json_anon(f'{_LIVE_BASE}/packages/{_PACKAGE}/channels/')
+            if not isinstance(rows, list):
+                raise RuntimeError('FreeCast channel list returned unexpected payload')
+            if not last or len(rows) >= last * _CHANNEL_SHRINK_FLOOR:
+                self._update_cache('channel_row_count', len(rows))
+                return rows
+            logger.warning('[freecast] channel list returned %d rows, last good was %d (attempt %d/%d)',
+                           len(rows), last, attempt + 1, _CHANNEL_FETCH_TRIES)
+            if attempt + 1 < _CHANNEL_FETCH_TRIES:
+                time.sleep(5 * (attempt + 1))
+        raise RuntimeError(f'FreeCast channel list looks truncated ({len(rows)} rows vs {last} last time); '
+                           'keeping existing channels')
+
     # ── fetch_channels ────────────────────────────────────────────────────────
 
     def fetch_channels(self) -> list[ChannelData]:
-        rows = self._get_json_anon(f'{_LIVE_BASE}/packages/{_PACKAGE}/channels/')
-        if not isinstance(rows, list):
-            raise RuntimeError('FreeCast channel list returned unexpected payload')
+        rows = self._fetch_channel_rows()
 
         try:
             from app.gracenote_map import resolve_gracenote
