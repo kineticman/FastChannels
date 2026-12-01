@@ -1,0 +1,15 @@
+      <div class="toggle-row">
+        <div class="toggle-row-text">
+          <div class="toggle-row-label">Include program posters in the guide</div>
+          <div class="toggle-row-help">Add a poster image to each program in the guide data. Turn off if your player downloads and stores every poster, as Jellyfin can. Channel logos are not affected. Channels DVR uses these posters for recordings.</div>
+        </div>
+        <div class="toggle-row-control">
+          <span class="settings-autosave">Auto-saves</span>
+          <label class="toggle-switch">
+            <input type="checkbox" id="epg-program-posters" {% if epg_program_posters %}checked{% endif %}
+                   onchange="saveSettings({epg_program_posters: this.checked}, 'epg-program-posters-status')">
+            <span class="toggle-slider"></span>
+          </label>
+          <span class="save-status" id="epg-program-posters-status"></span>
+        </div>
+      </div>

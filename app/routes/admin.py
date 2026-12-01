@@ -2159,6 +2159,7 @@ def settings():
                            native_output_activity=native_output_activity(
                                f.slug for f in Feed.query.filter_by(is_enabled=True).all()),
                            image_proxy_enabled=app_settings.image_proxy_enabled if app_settings.image_proxy_enabled is not None else True,
+                           epg_program_posters=app_settings.epg_program_posters if app_settings.epg_program_posters is not None else True,
                            event_guide_filler=app_settings.event_guide_filler if app_settings.event_guide_filler is not None else True,
                            m3u_rewrite_timestamps=bool(app_settings.m3u_rewrite_timestamps),
                            debug_logging_enabled=bool(app_settings.debug_logging_enabled),

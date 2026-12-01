@@ -504,6 +504,10 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
                 conn.execute(text(
                     "ALTER TABLE app_settings ADD COLUMN image_proxy_enabled BOOLEAN NOT NULL DEFAULT 1"
                 ))
+            if "epg_program_posters" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE app_settings ADD COLUMN epg_program_posters BOOLEAN NOT NULL DEFAULT 1"
+                ))
             if "event_guide_filler" not in cols:
                 conn.execute(text(
                     "ALTER TABLE app_settings ADD COLUMN event_guide_filler BOOLEAN NOT NULL DEFAULT 1"
