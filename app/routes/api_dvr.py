@@ -2052,7 +2052,7 @@ def _prismcast_capture(tc, watch_path, prismcast_url, inner, attempt_log, snapsh
     attempt['redirect_url'] = hls
     segs = 0
     hls_t0 = _time.time()
-    deadline = _time.time() + 12
+    deadline = _time.time() + 20
     while _time.time() < deadline:
         _time.sleep(3)
         try:
