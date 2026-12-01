@@ -71,6 +71,7 @@ import requests
 
 from ..gracenote_map import resolve_gracenote
 from ..matchups import matchup_body, matchup_description, matchup_title, team_name
+from ..timezone_utils import current_zoneinfo
 from ..tve.adobe_pass import TVEAuthError, TVENotAuthorizedError, refresh_adobe_client_token
 from .base import BaseScraper, ChannelData, ConfigField, ProgramData, EVENT_CHANNEL_TAG
 
@@ -1080,7 +1081,7 @@ class ESPNScraper(BaseScraper):
                 description=matchup_description(matchup, sport, description) if matchup else description,
                 poster_url=(a.get('image') or {}).get('url'),
                 category=_event_epg_categories(a),
-                episode_title=(a.get('feedName') or (a.get('league') or {}).get('name')),
+                episode_title=_event_subtitle(a, start, bool(matchup)),
                 # Upcoming events are type UPCOMING until they start, but a
                 # first airing is still live; only re-airs are not.
                 is_live=not a.get('isReAir'),
@@ -1350,6 +1351,19 @@ def _parse_time(value: str | None) -> datetime | None:
         return datetime.fromisoformat(value.replace('Z', '+00:00'))
     except ValueError:
         return None
+
+
+def _event_subtitle(airing: dict, start: datetime, is_matchup: bool) -> str | None:
+    """Subtitle for an event. Events that aren't team matchups (curling,
+    tournaments) often repeat the same title and subtitle, so the start date
+    and time (in the Settings time zone) make each airing its own episode.
+    Matchups already differ by team and keep the plain subtitle."""
+    base = airing.get('feedName') or (airing.get('league') or {}).get('name')
+    if is_matchup:
+        return base
+    when = start.astimezone(current_zoneinfo())
+    stamp = f"{when:%b} {when.day}, {when.strftime('%-I:%M %p %Z')}"
+    return f'{base} - {stamp}' if base else stamp
 
 
 def _event_label(airing: dict) -> str:
