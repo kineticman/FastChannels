@@ -500,6 +500,7 @@
     .config-panel-row td { padding: 0; border-bottom: 1px solid var(--border); }
     .config-panel { padding: 1.25rem 1.5rem; }
     .drm-note { color: var(--warning-strong); font-size: 0.8rem; margin-bottom: 0.75rem; }
+    .config-note.recommend-note { color: var(--text); font-size: 0.84rem; padding: 0.65rem 0.85rem; border: 1px solid var(--border); border-left: 3px solid var(--focus-accent); border-radius: 8px; background: var(--surface-2); }
 
     /* Interval / schedule control */
     .interval-control { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
@@ -1377,7 +1378,7 @@
                 <div class="config-note">This source authenticates with your TV-provider account under <a href="/admin/settings#settings-card-tve">Settings → Credentials</a> — nothing to configure here.</div>
                 {% endif %}
                 {% if source.name == 'fox_tve' %}
-                <div class="config-note">If your TV provider works with FOX One (under Subscription Sources), use that instead: it carries more channels, including your local FOX station. Keep FOX TVE if FOX One won't sign in with your provider.</div>
+                <div class="config-note recommend-note"><strong>Recommended: use FOX One instead.</strong> If your TV provider works with FOX One (under Subscription Sources), use that: it carries more channels, including your local FOX station. Keep FOX TVE if FOX One won't sign in with your provider.</div>
                 {% endif %}
 
                 {% set interval_meta = source_interval_meta.get(source.name, {'recommended': source.scrape_interval, 'min': 30, 'max': 10080}) %}
