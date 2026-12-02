@@ -177,9 +177,14 @@ class TVEAccount(db.Model):
 
     def has_hulu_link(self) -> bool:
         """A Hulu device linked by code (app/tve/mvpd/hulu.py), which signs in
-        in place of a username/password."""
-        link = (self.config or {}).get('hulu_device') or {}
-        return bool(isinstance(link, dict) and link.get('device_token'))
+        in place of a username/password. The shared account counts it only when
+        Hulu is its provider: the link may have been made for another source."""
+        from .tve.mvpd.hulu import hulu_link
+        cfg = self.config or {}
+        mso_id = (cfg.get('yt_dlp_mso_id') or cfg.get('selected_mso_id') or '').strip()
+        if not self.is_separate() and mso_id != 'Hulu':
+            return False
+        return bool(hulu_link(self))
 
     def is_usable(self) -> bool:
         """Turned on and set up enough for its sources to play: the shared
@@ -505,6 +510,7 @@ class AppSettings(db.Model):
     dvr_epg_auto_refresh = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # hourly PUT to Channels DVR lineups
     native_output_enabled = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # publish native scraped-only feed M3U and XML outputs
     image_proxy_enabled  = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # proxy/cache logos and posters in output
+    epg_program_posters  = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # XMLTV: per-programme <icon> poster
     event_guide_filler   = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # XMLTV: "Event Not Started"/"Event Ended" blocks around event channels' programmes
     m3u_rewrite_timestamps = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))  # experimental: add Channels DVR timestamp-rewrite directive to M3U entries
     gracenote_map_url          = db.Column(db.Text, nullable=True)      # remote community CSV URL (defaults to built-in Gist)

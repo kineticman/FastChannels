@@ -1,6 +1,6 @@
 import os
 
-VERSION = "6.2.1"
+VERSION = "6.2.5"
 
 
 class Config:

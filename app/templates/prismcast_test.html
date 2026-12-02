@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>FastChannels setup test: {{ stream.label }}</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+    video { width: 100vw; height: 100vh; object-fit: contain; }
+  </style>
+</head>
+<body>
+  <video id="player" playsinline autoplay muted loop></video>
+  <script src="https://cdn.jsdelivr.net/npm/shaka-player@4/dist/shaka-player.compiled.js"></script>
+  <script>
+    // The test passes on what this page reports, not on what the capture
+    // produces: segments flow even when the screen only shows an error.
+    const STREAM = {{ stream | tojson }};
+    const video = document.getElementById('player');
+    const state = { request_id: {{ request_id | tojson }}, secure: window.isSecureContext,
+                    eme: Boolean(navigator.requestMediaKeySystemAccess), ua: navigator.userAgent };
+    const report = (extra) => {
+      Object.assign(state, extra);
+      fetch(location.pathname + '/report', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(state),
+      }).catch(() => {});
+    };
+    const fail = (e) => report({
+      error: String((e && (e.code || e.message)) || e),
+      error_data: e && e.data ? 'category ' + e.category + ' ' + JSON.stringify(e.data) : '',
+    });
+
+    (async () => {
+      report({});
+      // Having the DRM interface (eme) doesn't mean this browser has Widevine.
+      if (navigator.requestMediaKeySystemAccess) {
+        navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+          initDataTypes: ['cenc'], videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }],
+        }]).then(() => report({ widevine: true }), () => report({ widevine: false }));
+      }
+      if (!window.shaka) return fail('the video player script did not load');
+      try {
+        shaka.polyfill.installAll();
+        const player = new shaka.Player();
+        await player.attach(video);
+        player.addEventListener('error', (event) => fail(event.detail));
+        if (STREAM.license) player.configure({ drm: { servers: { 'com.widevine.alpha': STREAM.license } } });
+        await player.load(STREAM.manifest);
+        await video.play();
+        setInterval(() => report({
+          frames: video.getVideoPlaybackQuality().totalVideoFrames,
+          size: video.videoWidth + 'x' + video.videoHeight,
+        }), 1000);
+      } catch (e) {
+        fail(e);
+      }
+    })();
+  </script>
+</body>
+</html>

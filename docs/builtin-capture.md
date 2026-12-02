@@ -12,7 +12,8 @@ would on a desktop, and FastChannels only records the picture and sound.
 ## Quick start
 
 1. Check you have a 64-bit Intel or AMD server
-   ([Before you start](#before-you-start)).
+   ([Before you start](#before-you-start)). On an Apple Silicon Mac or another
+   ARM machine, read [ARM and Mac](#arm-and-mac) first (experimental).
 2. In the admin UI, switch to **Advanced** mode (top right) and open **Bridge**.
 3. Pick **Built-in Capture**, turn on its switch, and click **Install**.
 4. Turn on **Bridge mode** at the top of the Bridge page.
@@ -20,7 +21,8 @@ would on a desktop, and FastChannels only records the picture and sound.
 6. On **Feeds**, open the feed's **Built-in** tab and click
    **Add Built-in to Channels DVR**.
 
-Optional: [pass in your GPU](#use-your-gpu) to cut CPU use roughly in half.
+Optional: [pass in your GPU](#use-your-gpu) to cut CPU use roughly in half
+(not on a Mac or ARM machine, which encode on the CPU).
 
 **On this page:** [Before you start](#before-you-start) ·
 [Recommended hardware](#recommended-hardware) ·
@@ -33,9 +35,8 @@ Optional: [pass in your GPU](#use-your-gpu) to cut CPU use roughly in half.
 ## Before you start
 
 - **A 64-bit Intel or AMD server running Linux** (or Windows; see
-  [Windows](#windows)). ARM machines (Raspberry Pi, ARM NAS boxes, Apple
-  Silicon Macs, Windows on ARM) aren't supported yet, though support may come;
-  see [ARM and Mac](#arm-and-mac).
+  [Windows](#windows)). ARM machines, Apple Silicon Macs included, are
+  experimental; see [ARM and Mac](#arm-and-mac).
 - **About 250 MB of disk** on your FastChannels data volume. Chrome comes
   straight from Google when you turn the feature on, plus a few helpers
   (PulseAudio and FFmpeg) from Debian. FastChannels doesn't ship Chrome itself.
@@ -94,8 +95,9 @@ Then choose:
 
 - **Tuners:** how many channels can play at once, 2 by default and up to 8.
   Each one costs the CPU and memory above, so only go higher on a server with
-  room: roughly 2 CPU cores per playing tuner, under 1 with a GPU. Your
-  streaming accounts' own limits on simultaneous streams still apply.
+  room: about 1.2 to 2.5 CPU cores per playing tuner at 720p 60 fps, or 0.7 to
+  1.2 with a GPU. Your streaming accounts' own limits on simultaneous streams
+  still apply.
 - **Quality:** *720p 60 fps* is the default and the best fit for sports and
   news. *720p 30 fps* is lighter on a small server. The 1080p options need a
   fast CPU: Chrome decoding a 1080p channel takes about two cores on its own,
@@ -168,6 +170,10 @@ cover every DRM channel; both take the same filters as the regular playlist, for
   seconds (Channels shows it as unavailable).
 
 ## Use your GPU
+
+**On a Mac or an ARM machine, skip this section** and don't add any of these
+lines: capture encodes on the CPU there, and the lines can stop the container
+from starting. See [ARM and Mac](#arm-and-mac).
 
 With an Intel (Quick Sync) or AMD GPU, the video encoding moves off the CPU. On
 the Intel N95 above, that took the encoder from about 180% CPU to about 35% and
@@ -259,8 +265,11 @@ reboot. NAS systems such as Synology usually don't let you change this.
 ### NVIDIA (experimental)
 
 NVIDIA cards encode through NVENC. This has been confirmed on Windows with
-Docker Desktop and an RTX 2070 Super (see [Windows](#windows)). It's newer on
-Linux, so please report how it goes there.
+Docker Desktop and an RTX 2070 Super (see [Windows](#windows)), and on Linux,
+including Unraid with a Quadro P400. It has had less testing than Intel and AMD,
+so please report how it goes.
+
+These steps are for Linux. On Windows, see [Windows](#windows).
 
 1. Install the NVIDIA driver and the
    [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
@@ -329,9 +338,10 @@ Every setup comes down to the same thing: pass `/dev/dri` into the container
   (look for `[capture]` lines).
 - **Synology:** in **Container Manager**, create a **Project** and paste the
   compose file from the README, with the `devices:` lines added. Only Synology
-  models with an Intel CPU have `/dev/dri`. Models with an ARM CPU (most "j"
-  and many value models) can't run Built-in Capture yet (see
-  [ARM and Mac](#arm-and-mac)). Synology's website lists the CPU for each model.
+  models with an Intel CPU have `/dev/dri`. On models with an ARM CPU, leave the
+  `devices:` lines out; Built-in Capture is experimental there and encodes on the
+  CPU (see [ARM and Mac](#arm-and-mac)). Synology's website lists the CPU for
+  each model.
 - **TrueNAS SCALE, CasaOS / ZimaOS, Dockge, Komodo** and other tools that take
   a compose file: paste the compose file from the README into the tool's custom
   app or compose editor, with the `devices:` lines added.
@@ -353,11 +363,12 @@ Capture needs.
 
 - **Use Docker Desktop** rather than
   [WSL Containers](FastChannels-Windows-11.md). With Docker Desktop you can
-  set how much memory containers get and try an NVIDIA GPU (below). With WSL
+  set how much memory containers get and try GPU encoding (below). With WSL
   Containers you can't.
 - **NVIDIA GPU:** Docker Desktop can pass an NVIDIA card straight through
-  (this needs a current NVIDIA driver on Windows). Add this to the FastChannels
-  service and recreate the container:
+  (this needs a current NVIDIA driver on Windows; you don't need to install the
+  NVIDIA Container Toolkit). Add this to the FastChannels service and recreate
+  the container:
 
   ```yaml
       deploy:
@@ -370,6 +381,8 @@ Capture needs.
       environment:
         - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
   ```
+
+  With `docker run`: `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility`.
 
   Don't add `/dev/dxg` or `/dev/dri` for NVIDIA. Docker's own guide to
   [GPU support in Docker Desktop for Windows](https://docs.docker.com/desktop/features/gpu/)
@@ -470,50 +483,50 @@ Capture needs.
   memory=6GB
   ```
 
-- **NVIDIA (experimental, untested on Windows):** with a recent NVIDIA driver
-  on Windows, Docker Desktop can pass the GPU through. You don't need to
-  install the NVIDIA Container Toolkit. Add this to the FastChannels service
-  in place of the `runtime: nvidia` lines from [NVIDIA](#nvidia-experimental):
-
-  ```yaml
-      deploy:
-        resources:
-          reservations:
-            devices:
-              - driver: nvidia
-                count: all
-                capabilities: [gpu]
-      environment:
-        - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
-  ```
-
-  With `docker run`: `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility`.
-
-  If the encoder test fails, Built-in Capture carries on with the CPU.
-
 ## ARM and Mac
 
-**ARM support may be coming.** Built-in Capture currently runs only on Intel
-and AMD processors. Google now makes Chrome for ARM Linux, including the
-Widevine module that DRM channels need, so Raspberry Pi 5, ARM NAS boxes and
-Apple Silicon Macs (through Docker Desktop) may be able to run it in a future
-version. It hasn't been tested yet: the open questions are whether providers'
-license servers accept it, and how much CPU it takes, since these machines
-would encode without a GPU. Until then, the Built-in Capture switch on an ARM
-server shows as unavailable.
+**ARM support is experimental.** Built-in Capture has been tried on a 64-bit ARM
+Linux server, where it installed and played a clear channel and a DRM channel
+(The Roku Channel). **It hasn't been tried on an Apple Silicon Mac**, a
+Raspberry Pi or an ARM NAS, or with sources that need a sign-in. If you try it,
+please report how it goes.
 
-**Apple Silicon Macs today:** use [PrismCast](https://github.com/hjdhjd/prismcast),
-installed natively on the same Mac as FastChannels (not in Docker). It drives
-the Mac's own Chrome and uses the Mac's hardware encoder. On the **Bridge**
-page's PrismCast panel, set **Address PrismCast uses to reach FastChannels** to
-`http://127.0.0.1:5523`: DRM only plays from `127.0.0.1` or HTTPS, so PrismCast
-must run on the same Mac.
+What to expect:
+
+- **CPU only.** GPU encoding isn't supported on ARM, so don't add any of the
+  [GPU lines](#use-your-gpu) to your compose file. On a Mac, adding `/dev/dri`
+  can stop the container from starting.
+- **A Mac's GPU can't be used, whatever you set.** Docker on a Mac runs
+  containers in a Linux virtual machine, and Apple's graphics chip and hardware
+  video encoder can't be passed into it
+  ([Docker says so](https://www.docker.com/blog/docker-model-runner-vllm-metal-macos/)
+  of the Metal GPU). This applies to Intel and Apple Silicon Macs. To have
+  hardware do the work instead, use
+  [PrismCast installed on the Mac itself](prismcast-mac.md) or
+  [FastChannels Player with HDMI capture](fc-player-setup.md).
+- **At least 4 CPU cores.** In our test, 2 cores couldn't keep up with one
+  720p 60 fps channel; 4 cores played it without stalls. We haven't measured two
+  channels at once.
+- **Memory:** about 0.8 GB per tuner on top of FastChannels.
+
+Turn it on as usual ([Turn it on](#turn-it-on)). Before downloading, the panel
+says that Built-in Capture is experimental on your machine; clicking **Install**
+goes ahead. On Docker Desktop, first check the CPU and memory limits in
+**Settings → Resources**. If something doesn't work, open the GPU diagnostics on
+the Built-in Capture panel, click **Copy report** and include it when you ask
+for help.
+
+**To use the Mac's hardware instead:** run
+[PrismCast](https://github.com/hjdhjd/prismcast) natively on the Mac, outside
+Docker. It drives the Mac's own Chrome and uses its hardware encoder. See
+**[PrismCast on a Mac](prismcast-mac.md)** for the setup.
 
 **Intel Macs:** Docker Desktop runs an Intel Linux system, so Built-in Capture
 should work, but it hasn't been tested. macOS can't pass the GPU into
 containers, so it encodes on the CPU only (about 2–2.5 cores per channel at
 720p 60 fps). Give Docker Desktop enough memory in **Settings → Resources**:
-about 0.8 GB per tuner on top of FastChannels.
+about 0.8 GB per tuner on top of FastChannels. The install step says it's
+experimental there too.
 
 ## What works
 
@@ -589,8 +602,9 @@ Hover over the line to see the reason.
 
 - *Using CPU*: FastChannels can't see a GPU (or **Encoder** is set to CPU).
   Check the container was recreated after adding the lines in
-  [Use your GPU](#use-your-gpu) (restarting it isn't enough), and that
-  `ls /dev/dri` works on the host.
+  [Use your GPU](#use-your-gpu) (restarting it isn't enough). For Intel or AMD
+  on Linux, also check that `ls /dev/dri` works on the host; on Windows, see
+  [Windows](#windows).
 - *Using CPU (GPU didn't work)*: the GPU was passed in but the encode test
   failed. The Logs page has the details (look for `[capture]` lines).
 
@@ -621,8 +635,10 @@ the diagnostics report.
 ### The tuners don't start
 
 The panel shows *Tuners couldn't start* with a reason, and the Logs page has
-the details. A failed tuner retries on its own every 30 seconds. Restarting the
-FastChannels container clears anything left over from an unclean shutdown.
+the details. FastChannels tries again on its own, after a minute at first and
+then less often (up to every 10 minutes). A single tuner that fails retries
+after about 30 seconds. Restarting the FastChannels container clears anything
+left over from an unclean shutdown.
 
 ### `wsl --update` fails on Windows
 

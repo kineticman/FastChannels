@@ -43,6 +43,16 @@ item. prgSvcId is the channel's Gracenote station, so those spans take that
 station's real airings from the guide cache (app/guide_cache.py: Gracenote's
 listings, tvtv as fallback), matched back to Paramount metadata by TMS id.
 
+Local CBS (added 2026-11-28): apps-api v3.0/androidtv/dma.json names the CBS
+station for the server's location and returns a Syncbak stream URL for it.
+That endpoint is NOT an entitlement check, so what plays is decided here from
+the account's active plan (login/status.json), checked again on every tune:
+Premium gets the station 24/7; Essential gets only the station's NFL games, as
+event channels, playable only during the listed window. Never ask for the
+stream without that check. The master playlist sets a session cookie the
+variant playlists require, so playback goes through the proxy. Premium is
+untested (no Premium account here).
+
 Showtime East and West (slugs showtime-east / showtime-west, fixed content
 ids, assetType live_hls_drm) aren't in live/channels.json for an account
 without Showtime, but their listings.json is public. session-token.json
@@ -58,14 +68,15 @@ import json
 import logging
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as dt_time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import requests
 
 from ..matchups import (MATCHUP_CACHE_KEY, MatchupResolver, event_label, matchup_body,
                         matchup_description, matchup_title)
 from ..gracenote_map import resolve_gracenote
-from ..tve.adobe_pass import TVEAuthError
+from ..tve.adobe_pass import TVEAuthError, TVENotAuthorizedError
 from ..sports import normalize_sport, sport_for_league
 from .base import (BaseScraper, ChannelData, ConfigField, ProgramData,
                    StreamDeadError, EVENT_CHANNEL_TAG, infer_language)
@@ -86,6 +97,14 @@ EVENT_SCHEME = 'paramount://event/'
 EVENT_CHANNEL_PREFIX = 'event:'
 CHANNEL_SCHEME = 'paramount://channel/'
 CHANNEL_PREFIX = 'channel:'
+LOCAL_SCHEME = 'paramount://local/'
+LOCAL_PREFIX = 'local:'
+LOCAL_ID = f'{LOCAL_PREFIX}cbs'   # the Premium 24/7 station
+# Hosts of the local station's playlists and key (the proxy holds the cookie).
+LOCAL_HOSTS = ('cbsplaylistserver.aws.syncbak.com',)
+# What Essential includes: the games themselves, not the pre- or post-game shows.
+_NFL_TITLE_RE = re.compile(r'^(NFL Football|Super Bowl [LXVI]+)$')
+_LOCAL_EARLY_SECONDS = 5 * 60
 LICENSE_URL = 'https://cbsi.live.ott.irdeto.com/widevine/getlicense'
 _SESSION_TOKEN_PATH = 'v3.1/androidtv/irdeto-control/session-token.json'
 # Listings run ~16 days; all of them are read so filler airings can borrow
@@ -127,7 +146,7 @@ _LINK_TIMEOUT = 600
 _LINK_POLL_SECONDS = 5.0
 
 LINK_STATUS_KEY = 'paramount:link:status'
-SIGNIN_CONFIG_KEYS = ('cookies', 'user_id', 'signed_in_at', 'account_status', 'status_at')
+SIGNIN_CONFIG_KEYS = ('cookies', 'user_id', 'signed_in_at', 'account_status', 'status_at', 'plan')
 _SIGNIN_LOST = 'The Paramount+ sign-in expired or was removed — sign in again.'
 
 # contentId → (Authorization header value, expiry epoch). Per process; a miss
@@ -136,6 +155,33 @@ _KEY_TOKENS: dict[str, tuple[str, float]] = {}
 # contentId → {'manifest', 'license_url', 'auth', 'exp'} from session-token.json
 # for the DRM channels. Per process; the license proxy refetches on a miss.
 _DRM_SESSIONS: dict[str, dict] = {}
+
+
+_LISTING_DAY_TZ = ZoneInfo('America/Los_Angeles')
+
+
+def _merge_midnight_splits(listing: list[dict]) -> list[dict]:
+    """Paramount+'s listings cut an airing that crosses midnight Pacific into
+    two rows (a 2 h movie at 23:37 shows as 23 min + 1 h 33 min). Rejoin rows
+    that touch exactly at that midnight and share a TMS program id and title.
+    Anything else, including back-to-back repeats mid-day, is left alone."""
+    rows = sorted(listing, key=lambda x: x.get('startTimestamp') or 0)
+    out: list[dict] = []
+    for item in rows:
+        prev = out[-1] if out else None
+        if prev and prev.get('endTimestamp') and prev['endTimestamp'] == item.get('startTimestamp'):
+            pid = prev.get('tmsProgramId')
+            boundary = _epoch_ms(item['startTimestamp'])
+            if (pid and pid == item.get('tmsProgramId')
+                    and (prev.get('title') or '').strip() == (item.get('title') or '').strip()
+                    and boundary and boundary.astimezone(_LISTING_DAY_TZ).time() == dt_time(0)):
+                merged = dict(prev)
+                merged['endTimestamp'] = item['endTimestamp']
+                merged['durationMins'] = (merged.get('durationMins') or 0) + (item.get('durationMins') or 0)
+                out[-1] = merged
+                continue
+        out.append(item)
+    return out
 
 
 def _listing_program(cid: str, item: dict, start: datetime, end: datetime) -> ProgramData:
@@ -194,14 +240,45 @@ def account_status(cookies: dict) -> dict:
     r.raise_for_status()
     data = r.json() or {}
     return {'logged_in': bool(data.get('isLoggedIn')),
+            'plan': _active_plan(data),
             'status': (data.get('userStatus') or {}).get('description'),
             'user_id': data.get('userId')}
+
+
+def _active_plan(status: dict) -> str | None:
+    """'premium', 'essential' or None from login/status.json's active packages."""
+    packages = status.get('cbsPackageInfo') or []
+    plans = {str(p.get('planType') or '').lower() for p in packages
+             if isinstance(p, dict) and p.get('packageStatus') == 'ACTIVE'}
+    for plan in ('premium', 'essential'):
+        if plan in plans:
+            return plan
+    if plans:
+        logger.info('[paramount] unrecognized plan type(s): %s', ', '.join(sorted(plans)))
+    return None
 
 
 def _signin_config(cookies: dict, status: dict) -> dict:
     now = int(time.time())
     return {'cookies': cookies, 'user_id': status.get('user_id'), 'signed_in_at': now,
-            'account_status': status.get('status'), 'status_at': now}
+            'account_status': status.get('status'), 'status_at': now, 'plan': status.get('plan')}
+
+
+def local_station(cookies: dict) -> dict:
+    """The CBS station for this server's location: {call_sign, dma_name,
+    stream_url}. The stream URL is short-lived and answers with or without an
+    entitled account: callers must check the plan before using it."""
+    r = requests.get(f'{_APPS_API}/v3.0/androidtv/dma.json', cookies=cookies, headers={'User-Agent': _TV_UA},
+                     params=_app_params(dtp='8', is60FPS='true', mvpdId='AllAccess', syncBackVersion='3.0'),
+                     timeout=20)
+    r.raise_for_status()
+    dmas = (r.json() or {}).get('dmas') or []
+    dma = dmas[0] if dmas else {}
+    call_sign = str(dma.get('callSignId') or '').strip().upper()
+    if not re.fullmatch(r'[A-Z]{3,5}', call_sign):
+        raise ValueError('Paramount+ has no CBS station for this location')
+    return {'call_sign': call_sign, 'dma_name': dma.get('dmaName'),
+            'stream_url': (dma.get('tokenDetails') or {}).get('playback_url')}
 
 
 # ── activation-code sign-in ──────────────────────────────────────────────────
@@ -343,6 +420,27 @@ def drm_session(cookies: dict, content_id: str, force: bool = False) -> dict:
     return session
 
 
+def parse_local_url(raw_url: str) -> tuple[int, int] | None:
+    """A game's (start, end) epochs, or None for the 24/7 station."""
+    if raw_url == f'{LOCAL_SCHEME}cbs':
+        return None
+    m = re.match(r'paramount://local/game\?start=(\d+)&end=(\d+)$', raw_url or '')
+    if not m:
+        raise ValueError(f'Unsupported Paramount+ stream URL: {raw_url}')
+    return int(m.group(1)), int(m.group(2))
+
+
+def check_local_window(raw_url: str) -> None:
+    """Refuse a local game outside its listed window."""
+    window = parse_local_url(raw_url)
+    if not window:
+        return
+    if time.time() >= window[1] + EVENT_END_GRACE_SECONDS:
+        raise StreamDeadError('Paramount+ game has ended')
+    if time.time() < window[0] - _LOCAL_EARLY_SECONDS:
+        raise RuntimeError('Paramount+: this game hasn\'t started yet')
+
+
 def parse_event_url(raw_url: str) -> tuple[str, str, int | None]:
     """(contentId, league slug, stream end epoch) from an event stream_url."""
     m = re.match(r'paramount://event/([\w-]+)\?slug=([\w-]+)&end=(\d+)$', raw_url or '')
@@ -378,6 +476,10 @@ class ParamountScraper(BaseScraper):
                     help_text='Live sports matches as temporary channels, one per match.'),
         ConfigField('include_channels', 'Include Paramount+ Channels', field_type='toggle', default='true',
                     help_text='24/7 channels such as South Park and SpongeBob (DRM bridge only).'),
+        ConfigField('prefix_channel_names', 'Prefix channel names with "Paramount+"', field_type='toggle',
+                    default='false', help_text='"Paramount+ Movies" instead of "Movies". Showtime keeps its name.'),
+        ConfigField('include_local', 'Include local CBS', field_type='toggle', default='true',
+                    help_text='Premium: your CBS station 24/7. Essential: its NFL games.'),
     ]
 
     # ── auth ──
@@ -400,6 +502,7 @@ class ParamountScraper(BaseScraper):
             self._signin_lost()
             return
         self._update_config('account_status', status.get('status'))
+        self._update_config('plan', status.get('plan'))
         self._update_config('status_at', int(time.time()))
 
     def _signin_lost(self) -> None:
@@ -504,6 +607,115 @@ class ParamountScraper(BaseScraper):
                 found.setdefault(cid, (league, item))
         return sorted(found.values(), key=lambda li: (li[1].get('startTimestamp') or 0, li[1]['videoContentId']))
 
+    # ── local CBS ──
+
+    def _station_listings(self, station: dict) -> tuple[dict, list[dict]]:
+        """(channel record, listing rows) for the local station."""
+        data = self._get(f'live/channels/{station["call_sign"].lower()}/listings.json', rows=125, start=0,
+                         showListing='true')
+        return next(iter(data.get('channel') or []), {}), data.get('listing') or []
+
+    def _local_channel_data(self, resolver: MatchupResolver) -> list[ChannelData]:
+        """The station 24/7 (Premium) or its NFL games (Essential)."""
+        self._local_station = None
+        self._local_listing = []
+        self._local_games = []
+        if not self._flag('include_local'):
+            self.excluded_channel_ids.add(LOCAL_ID)
+            return []
+        try:
+            status = account_status(self._cookies())
+            plan = status['plan'] if status['logged_in'] else None
+            self._update_config('plan', plan)
+            if plan != 'premium':
+                self.excluded_channel_ids.add(LOCAL_ID)
+            if not plan:
+                return []
+            station = local_station(self._cookies())
+            record, listing = self._station_listings(station)
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning('[paramount] local CBS unavailable: %s', exc)
+            return []
+        self._local_station, self._local_listing = station, listing
+        call = station['call_sign']
+        logo = record.get('filePathLogoSelected') or record.get('filePathLogo')
+        logo = _IMAGES + logo if logo else None
+        if plan == 'premium':
+            return [ChannelData(
+                source_channel_id=LOCAL_ID,
+                name=f'CBS ({call})',
+                stream_url=f'{LOCAL_SCHEME}cbs',
+                logo_url=logo,
+                category='Entertainment',
+                language='en',
+                country='US',
+                stream_type='hls',
+                guide_key=f'PPLUS:{call}',
+                gracenote_id=resolve_gracenote('paramount', upstream_id=record.get('prgSvcId'), lookup_key=call),
+            )]
+        now = datetime.now(timezone.utc)
+        horizon = now + timedelta(hours=_EVENT_LOOKAHEAD_HOURS)
+        grace = timedelta(seconds=EVENT_END_GRACE_SECONDS)
+        out = []
+        for item in listing:
+            start, end = _epoch_ms(item.get('startTimestamp')), _epoch_ms(item.get('endTimestamp'))
+            if (not _NFL_TITLE_RE.match((item.get('title') or '').strip()) or not start or not end
+                    or end <= start or end + grace <= now or start >= horizon):
+                continue
+            cid = f'{LOCAL_PREFIX}nfl-{int(start.timestamp())}'
+            teams = (item.get('episodeTitle') or '').strip()
+            matchup = resolver.lookup(cid, teams, start, league='NFL', sport='Football') if teams else None
+            title = matchup_body(matchup, 'Football') if matchup else teams or item['title']
+            thumb = (item.get('filePathThumb') or '').removeprefix('files/')
+            self._local_games.append((cid, item, start, end, matchup))
+            out.append(ChannelData(
+                source_channel_id=cid,
+                name=f'NFL on CBS ({call}) - {title}'[:256],
+                stream_url=f'{LOCAL_SCHEME}game?start={int(start.timestamp())}&end={int(end.timestamp())}',
+                logo_url=_THUMBS + thumb if thumb else logo,
+                category='Sports',
+                language='en',
+                country='US',
+                stream_type='hls',
+                guide_key=cid,
+                tags=[EVENT_CHANNEL_TAG, 'Paramount+ Sports'],
+                sport='Football',
+                league='NFL',
+                gracenote_mode='off',
+                retire_at=end + grace,
+                delete_at=end + grace + timedelta(hours=24),
+            ))
+        return out
+
+    def _local_epg(self, wanted: set[str]) -> list[ProgramData]:
+        programs = []
+        if LOCAL_ID in wanted:
+            horizon = datetime.now(timezone.utc) + timedelta(hours=_EPG_HOURS)
+            for item in _merge_midnight_splits(getattr(self, '_local_listing', [])):
+                start, end = _epoch_ms(item.get('startTimestamp')), _epoch_ms(item.get('endTimestamp'))
+                if start and end and end > start and start < horizon and (item.get('title') or '').strip():
+                    programs.append(_listing_program(LOCAL_ID, item, start, end))
+        for cid, item, start, end, matchup in getattr(self, '_local_games', []):
+            if cid not in wanted:
+                continue
+            thumb = (item.get('filePathThumb') or '').removeprefix('files/')
+            teams = (item.get('episodeTitle') or '').strip()
+            programs.append(ProgramData(
+                source_channel_id=cid,
+                title=(matchup_title(event_label('NFL', 'Football'), matchup, 'Football') if matchup
+                       else f'NFL: {teams}' if teams else item['title']),
+                start_time=start,
+                end_time=end,
+                description=(matchup_description(matchup, 'Football', item.get('description')) if matchup
+                             else item.get('description') or None),
+                poster_url=_THUMBS + thumb if thumb else None,
+                category='Sports Event;Football;NFL',
+                episode_title='NFL',
+                is_live=True,
+                episode_id=item.get('tmsProgramId') and f'{item["tmsProgramId"]}-{int(start.timestamp())}' or cid,
+            ))
+        return programs
+
     # ── channels / EPG ──
 
     def fetch_channels(self) -> list[ChannelData]:
@@ -546,6 +758,7 @@ class ParamountScraper(BaseScraper):
                 retire_at=end + timedelta(seconds=EVENT_END_GRACE_SECONDS),
                 delete_at=end + timedelta(seconds=EVENT_END_GRACE_SECONDS + 24 * 3600),
             ))
+        channels.extend(self._local_channel_data(resolver))
         self._update_cache(MATCHUP_CACHE_KEY, resolver.export())
         channels.extend(self._drm_channel_data())
         return channels
@@ -553,7 +766,7 @@ class ParamountScraper(BaseScraper):
     def _drm_channel_data(self) -> list[ChannelData]:
         if not self._flag('include_channels'):
             # Turned off: retire the rows now rather than after missed scrapes.
-            self.excluded_channel_ids = {f'{CHANNEL_PREFIX}{slug}' for slug in self._known_channel_slugs()}
+            self.excluded_channel_ids |= {f'{CHANNEL_PREFIX}{slug}' for slug in self._known_channel_slugs()}
             return []
         try:
             self._drm_items = self._drm_channels()
@@ -569,6 +782,9 @@ class ParamountScraper(BaseScraper):
                 category = 'Movies'
             logo = c.get('filePathLogoSelected') or c.get('filePathLogo')
             name = (c.get('channelName') or slug).strip()
+            if (str(self.config.get('prefix_channel_names', '')).lower() == 'true'
+                    and slug not in SHOWTIME_SLUGS and not name.lower().startswith('paramount')):
+                name = f'Paramount+ {name}'
             out.append(ChannelData(
                 source_channel_id=f'{CHANNEL_PREFIX}{slug}',
                 name=name,
@@ -598,7 +814,7 @@ class ParamountScraper(BaseScraper):
 
     def fetch_epg(self, channels: list[ChannelData], **kwargs) -> list[ProgramData]:
         wanted = {ch.source_channel_id for ch in channels}
-        programs = self._drm_epg(wanted)
+        programs = self._drm_epg(wanted) + self._local_epg(wanted)
         for league, item in getattr(self, '_event_items', []):
             cid = f'{EVENT_CHANNEL_PREFIX}{item["videoContentId"]}'
             start = _epoch_ms(item.get('startTimestamp') or item.get('streamStartTimestamp'))
@@ -635,8 +851,9 @@ class ParamountScraper(BaseScraper):
             if f'{CHANNEL_PREFIX}{c["slug"]}' not in wanted:
                 continue
             try:
-                listings.append((c, self._get(f'live/channels/{c["slug"]}/listings.json', rows=_LISTING_ROWS,
-                                              start=0, showListing='true').get('listing') or []))
+                listings.append((c, _merge_midnight_splits(
+                    self._get(f'live/channels/{c["slug"]}/listings.json', rows=_LISTING_ROWS,
+                              start=0, showListing='true').get('listing') or [])))
             except requests.RequestException as exc:
                 logger.warning('[paramount] %s listings unavailable: %s', c['slug'], exc)
         # Remember episodes of the series that air on filler channels, from
@@ -799,6 +1016,20 @@ class ParamountScraper(BaseScraper):
             return cached[0]
         return self._playback(content_id, slug)[0]
 
+    def _resolve_local(self, raw_url: str) -> str:
+        """The local station's stream, only for what the account's plan
+        includes. The plan is read fresh: dma.json won't refuse for us."""
+        check_local_window(raw_url)
+        self._require_signed_in()
+        status = account_status(self._cookies())
+        plan = status['plan'] if status['logged_in'] else None
+        if plan != 'premium' and not (plan == 'essential' and parse_local_url(raw_url)):
+            raise TVENotAuthorizedError('Paramount+: your plan doesn\'t include this local CBS stream')
+        url = local_station(self._cookies())['stream_url']
+        if not url:
+            raise RuntimeError('Paramount+: no local CBS stream right now')
+        return url
+
     def audit_resolve(self, raw_url: str) -> str:
         if (raw_url or '').startswith(CHANNEL_SCHEME):
             return self._resolve_channel(raw_url)
@@ -862,6 +1093,8 @@ class ParamountScraper(BaseScraper):
         resolves to its Widevine DASH manifest instead."""
         if (raw_url or '').startswith(CHANNEL_SCHEME):
             return self._resolve_channel(raw_url)
+        if (raw_url or '').startswith(LOCAL_SCHEME):
+            return self._resolve_local(raw_url)
         content_id, slug, end = parse_event_url(raw_url)
         if end is not None and time.time() >= end + EVENT_END_GRACE_SECONDS:
             raise StreamDeadError('Paramount+ match has ended')

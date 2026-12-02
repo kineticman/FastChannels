@@ -18,6 +18,12 @@ TV-provider sign-in is the CBS Sports TV app's short code:
   signed HMAC-SHA1 with the app's key pair, no client registration. It lasts
   about 90 days.
 
+Hulu is signed in differently (#110): Hulu's web sign-in, which the activation
+page leads to, can fail with "There is something wrong". Instead we make the
+Adobe registration code for our device id ourselves and finish Adobe's redirect
+to Hulu with the install's linked Hulu device (app/tve/mvpd/hulu.py), linked by
+a code at hulu.com/activate. The result is the same Adobe sign-in.
+
 Entitlement: the Syncbak secure-URL request names only the provider and DMA —
 it carries no Adobe token, and the URL it returns isn't bound to the viewer.
 So every tune first asks Adobe to authorize the resource (CBS_SPORTS_NETWORK
@@ -51,6 +57,7 @@ from ..gracenote_map import resolve_gracenote
 from ..matchups import (MATCHUP_CACHE_KEY, MatchupResolver, event_label, matchup_body,
                         matchup_description, matchup_title)
 from ..tve.adobe_pass import TVEAuthError, TVENotAuthorizedError
+from ..tve.mvpd import hulu
 from ..sports import infer_sport, normalize_league, normalize_sport, sport_for_league
 from .base import BaseScraper, ChannelData, ConfigField, ProgramData, EVENT_CHANNEL_TAG
 
@@ -81,7 +88,11 @@ NETWORKS = {
                'pplus': 'cbssportshq', 'logo': 'https://tmsimg.fancybits.co/assets/s108919_ll_h15_aa.png'},
     'CBSSGOLAZO': {'name': 'CBS Sports Golazo Network', 'gracenote': '133691', 'dai': '7f3Wv6f7QEKfQna22jHqLQ',
                    'pplus': 'golazo', 'logo': 'https://tmsimg.fancybits.co/assets/s133691_ll_h15_aa.png'},
-    'CBSCHAMPIONSLEAGUE': {'name': 'CBS Sports Champions League', 'dai': 'ydKcHHYQSt27vbSP38xMVw'},
+    # Gracenote's station for this feed is the one named "UEFA Champions League"
+    # (Pluto's copy). Paramount+'s uefa-champions-league listings are live match
+    # windows, not this channel.
+    'CBSCHAMPIONSLEAGUE': {'name': 'CBS Sports Champions League', 'gracenote': '156718',
+                           'dai': 'ydKcHHYQSt27vbSP38xMVw'},
     # Listed on cbssports.com/watch/live (network NFLCHANNEL, playback openHLS,
     # no authentication); Paramount+ has no listings for it.
     'NFLCHANNEL': {'name': 'NFL Channel', 'gracenote': '121705', 'dai': 'v4CTWEdUSzqQgJtYB9rmrw',
@@ -176,7 +187,74 @@ def start_link(device_id: str) -> dict:
 
 
 def link_status(ctx: dict, state: str, message: str = '') -> dict:
-    return {'state': state, 'message': message, 'code': ctx['code'], 'url': ACTIVATE_URL}
+    return {'state': state, 'message': message, 'code': ctx['code'], 'url': ctx.get('url', ACTIVATE_URL)}
+
+
+def _save_signin(device_id: str, authn: dict) -> bool:
+    """Puts a new provider sign-in on the source and rescrapes. False when the
+    source is gone."""
+    from ..extensions import db
+    from ..models import Source
+
+    src = Source.query.filter_by(name='cbs_sports').first()
+    if not src:
+        return False
+    cfg = dict(src.config or {})
+    cfg['device_id'] = device_id
+    cfg.pop('authz', None)
+    cfg.pop('signin_error', None)
+    cfg.update(_signin_config(authn))
+    src.config = cfg
+    db.session.commit()
+    logger.info('[cbs_sports] signed in with %s', authn.get('mvpd'))
+    if src.is_enabled:
+        from ..routes.tasks import trigger_scrape
+        trigger_scrape('cbs_sports', force_full=True)
+    return True
+
+
+# ── Hulu sign-in through a linked Hulu device ────────────────────────────────
+
+def _hulu_adobe_signin(link: dict) -> tuple[str, dict]:
+    """Signs a fresh device id in to Adobe through Hulu. Returns (device id,
+    Adobe's sign-in). `link` must hold a current user token."""
+    device_id = str(uuid.uuid4())
+    r = requests.post(f'{_ADOBE}/reggie/v1/{_REQUESTOR}/regcode', timeout=20,
+                      data={'deviceId': device_id, 'deviceType': 'androidtv'},
+                      headers={'Authorization': _adobe_header('POST', '/regcode'),
+                               'User-Agent': _UA, 'Accept': 'application/json'})
+    if not r.ok:
+        raise CBSAuthError(f'CBS Sports: Adobe registration failed (HTTP {r.status_code})')
+    url = requests.Request('GET', f'{_ADOBE}/api/v1/authenticate', params={
+        'reg_code': r.json()['code'], 'requestor_id': _REQUESTOR, 'mso_id': 'Hulu',
+        'domain_name': 'cbssports.com', 'noflash': 'true', 'no_iframe': 'true',
+        'redirect_url': ACTIVATE_URL}).prepare().url
+    if not hulu.complete_signin_url(url, None, link=link):
+        raise CBSAuthError('CBS Sports: Adobe did not send the sign-in to Hulu.')
+    for _ in range(5):
+        authn = adobe_authn(device_id)
+        if authn:
+            return device_id, authn
+        time.sleep(2)
+    raise CBSAuthError('CBS Sports: Hulu accepted the sign-in but Adobe has no record of it.')
+
+
+def signin_with_saved_hulu_link() -> bool:
+    """Signs in with the Hulu link FastChannels already has, so no code is
+    needed. False when there is none that works."""
+    if not hulu.hulu_link():
+        return False
+    try:
+        device_id, authn = _hulu_adobe_signin(hulu.signed_in_link(force=True))
+    except (hulu.HuluNotLinked, TVENotAuthorizedError) as exc:
+        logger.info('[cbs_sports] saved Hulu link not usable: %s', exc)
+        return False
+    return _save_signin(device_id, authn)
+
+
+def start_hulu_link() -> dict:
+    serial = hulu.new_link_serial()
+    return {'code': hulu.register_device_code(serial), 'hulu_serial': serial, 'url': hulu.ACTIVATE_URL}
 
 
 def run_link(ctx: dict) -> None:
@@ -186,8 +264,6 @@ def run_link(ctx: dict) -> None:
     import redis
 
     from app.worker import flask_app
-    from ..extensions import db
-    from ..models import Source
 
     with flask_app.app_context():
         r = redis.from_url(flask_app.config['REDIS_URL'])
@@ -201,9 +277,16 @@ def run_link(ctx: dict) -> None:
                 r.setex(LINK_STATUS_KEY, 720, json.dumps(link_status(ctx, state, message)))
 
         deadline = time.monotonic() + _LINK_TIMEOUT
-        authn = None
+        device_id, authn, link = ctx.get('device_id'), None, None
         try:
             while time.monotonic() < deadline and not superseded():
+                if ctx.get('hulu_serial'):
+                    link = hulu.poll_device_code(ctx['code'], ctx['hulu_serial'])
+                    if link:
+                        device_id, authn = _hulu_adobe_signin(link)
+                        break
+                    time.sleep(_LINK_POLL_SECONDS)
+                    continue
                 status = _video_api('/vms/shortcode/v1/status', shortcode=ctx['code'])
                 if (status.get('subscriptions') or {}).get('adobe') == 'y':
                     authn = adobe_authn(ctx['device_id'])
@@ -221,22 +304,14 @@ def run_link(ctx: dict) -> None:
                 set_status('expired', 'The code expired before the sign-in finished.')
             return
 
-        src = Source.query.filter_by(name='cbs_sports').first()
-        if not src:
+        if superseded():
+            return
+        if link:
+            hulu.save_hulu_link(None, link)  # only once it has worked: don't replace a good link
+        if not _save_signin(device_id, authn):
             set_status('error', 'CBS Sports source no longer exists.')
             return
-        cfg = dict(src.config or {})
-        cfg['device_id'] = ctx['device_id']
-        cfg.pop('authz', None)
-        cfg.pop('signin_error', None)
-        cfg.update(_signin_config(authn))
-        src.config = cfg
-        db.session.commit()
-        logger.info('[cbs_sports] signed in with %s', authn.get('mvpd'))
         set_status('success')
-        if src.is_enabled:
-            from ..routes.tasks import trigger_scrape
-            trigger_scrape('cbs_sports', force_full=True)
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -545,8 +620,8 @@ class CBSSportsScraper(BaseScraper):
                 if grid:
                     programs.extend(grid)
                     gridded.add(code)
-        # Free 24/7 channels without a Paramount+ grid (NFL Channel always; HQ and
-        # Golazo when their listings fail) take the Gracenote guide cache for their
+        # Free 24/7 channels without a Paramount+ grid (NFL Channel and Champions
+        # League always; HQ and Golazo when their listings fail) take the Gracenote guide cache for their
         # Gracenote ID, which the nightly refresh fetches for every applied ID.
         gracenote = {ch.source_channel_id: ch.gracenote_id for ch in channels}
         for code, meta in NETWORKS.items():

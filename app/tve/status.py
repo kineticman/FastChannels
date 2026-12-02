@@ -14,7 +14,7 @@ _AMCN_REQUESTOR_IDS = ('AMC', 'BBCA', 'IFC', 'WETV')
 
 
 def tve_network_status(account) -> list[dict]:
-    from .mvpd_targets import REQUESTOR_CHOICES, resolve_requestor_target
+    from .mvpd_targets import REQUESTOR_CHOICES, token_cache_key
 
     from .accounts import source_for_network_key, tve_account_for, uses_separate_signin
     from .providers import tve_account_mso_id, unsupported_network_reason
@@ -73,16 +73,10 @@ def tve_network_status(account) -> list[dict]:
         source_name = source_for_network_key(choice['requestor_id'])
         mvpd_authn = _cfg(source_name).get('mvpd_authn') or {}
         source_errors = _errors(source_name)
-        # Cached tokens are stored under the wire-protocol requestor_id
-        # (resolve_requestor_target's 'requestor_id'), which for Warner's
-        # truTV differs in case from this raw admin-UI key — see
-        # resolve_requestor_target's docstring. Falls back to the raw key on
-        # any resolution error so a transient failure just shows "Never"
-        # instead of breaking the whole status list.
-        try:
-            cache_key = resolve_requestor_target(choice['requestor_id'])['requestor_id']
-        except Exception:  # noqa: BLE001
-            cache_key = choice['requestor_id']
+        # Tokens are cached under the wire-protocol requestor_id, which for
+        # truTV differs in case from this admin-UI key. No network here: this
+        # runs while the Sources page renders.
+        cache_key = token_cache_key(choice['requestor_id'])
         cached = mvpd_authn.get(cache_key) or {}
         last_signed_in_at = cached.get('captured_at')
         error_message, error_at = _last_error(cache_key, last_signed_in_at, source_errors)

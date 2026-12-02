@@ -174,6 +174,7 @@ Go to **Admin → Feeds** and build filtered channel lists for your players (see
 | `/admin/bridge` | DRM bridge setup (Advanced mode) — Single-port HDMI Capture, ah4c Capture, Built-in Capture, PrismCast, post-install healthcheck, tuner authorization checks |
 | `/admin/logs` | Live log tail |
 | `/admin/reports/channel-changes` | Inferred New / Now Inactive / At Risk channels (BETA) |
+| `/admin/reports/station-availability` | Which sources carry each station, with status and resolution (BETA) |
 | `/admin/help` | In-app help and source gotchas |
 
 ## Channels Page
@@ -241,6 +242,7 @@ As you set filters, the feed modal shows a live count of matching channels.
 
 **Other feed options:**
 - **Starting number** — where this feed's channel numbers start. Each feed numbers its channels on its own, and a channel keeps its number in that feed. The built-in Default feed and the main `/m3u` playlists share one set of numbers (the ones on the Channels page), starting at 5000 on fresh installs. A locked number (🔒, set on the Channels page) sets the main numbers only: the Default feed and the `/m3u` playlists. Other feeds number that channel like any other. To set a channel's number in one feed, click its number in the feed's channel order and type one (e.g. ESPN 420 in a Sports feed): it's a **feed lock**, kept in that feed through renumbering, reordering, a new starting number and a provider number, and held for the channel while it's out of the feed, until you unlock it (✕). A feed can also list sources to number first (**Source order**): those sources get its lowest numbers, then the rest by source name, channels alphabetical within each. **Sort by category** numbers channels by category instead (A–Z, uncategorized last), then by name. Numbers stay put, so a new order applies to every channel when you renumber the feed.
+- **Program posters** — the guide includes a poster for each program. If your player downloads and stores every one (Jellyfin can), turn off **Include program posters in the guide** under Settings → Feeds & Guide.
 - **Add to Channels DVR** — registers the feed as a custom M3U source in Channels DVR with one click. Configure the DVR server URL in **Settings** first. Re-adding keeps settings you made in the DVR, such as a stream limit.
 - **Guide Mode** (Beta) — *Separate* (the default) gives a standard playlist and a Gracenote playlist, added to Channels DVR as two sources. *Mixed* puts both in one playlist, so the feed is one source. Mixed needs Channels DVR 2026.08.25 or newer; switching doesn't change channel numbers.
 - **Add Native to Channels DVR** — adds the feed's native output as its own source: every channel in the feed, all using FastChannels' scraped guide instead of Gracenote.
@@ -289,6 +291,10 @@ the first time. It needs a 64-bit Intel/AMD Linux server and uses roughly one to
 cores per channel playing (less with an Intel or AMD GPU passed in). Amazon, CNN and HBO Max
 play in SD. Full guide:
 **[docs/builtin-capture.md](docs/builtin-capture.md)**.
+
+On a Mac or an ARM machine, Built-in Capture is
+[experimental and CPU-only](docs/builtin-capture.md#arm-and-mac). To use a Mac's
+hardware encoder, see **[PrismCast on a Mac](docs/prismcast-mac.md)**.
 
 ## Configuration
 
@@ -370,12 +376,12 @@ FastChannels never connects to a playlist's streams itself, so it adds nothing t
 
 Some sources carry one-off events rather than 24/7 channels. FastChannels adds each event as a temporary channel with its own guide entry and removes it automatically when it's over. Eleven sources produce them today:
 
-- **ESPN** — opt-in ESPN+, ACC Extra and SEC Plus events in the next 48 hours, filtered by sport and league on the ESPN source card. An event channel retires two hours after its scheduled end (leaving room for overtime) and is deleted a day later. Events dropped from ESPN's schedule, or excluded by your filter, leave the output right away.
+- **ESPN** — opt-in ESPN+, ACC Extra, SEC Plus, ESPN Unlimited, ESPN on ABC, CW Sports and @ESPN events in the next 48 hours, filtered by sport and league on the ESPN source card. An event channel retires two hours after its scheduled end (leaving room for overtime) and is deleted a day later. Events dropped from ESPN's schedule, or excluded by your filter, leave the output right away.
 - **NFL** — opt-in live games in the next 48 hours that your sign-in can play (in-market games through your TV provider or NFL+). Games carried on NFL Network stay on that channel. Same retire/delete timing as ESPN.
 - **CBS** — opt-in CBS games in the next 48 hours from your local CBS station, through your TV provider. CBS Sports Network games stay on that channel. Same retire/delete timing as ESPN.
-- **Paramount+** — live sports matches (UEFA, Serie A, EFL, UFC and more), each as its own channel, plus the 24/7 Paramount+ Channels (South Park, SpongeBob, CSI and more, and Showtime East/West with a Showtime plan) through a DRM bridge.
+- **Paramount+** — live sports matches (UEFA, Serie A, EFL, UFC and more), each as its own channel, your local CBS station (24/7 with Premium, its NFL games with Essential), plus the 24/7 Paramount+ Channels (South Park, SpongeBob, CSI and more, and Showtime East/West with a Showtime plan) through a DRM bridge.
 - **Amazon Sports** — live and upcoming Prime Video sports events your account can play, with Amazon's own start and end times.
-- **HBO Max** — live sports events on HBO Max (TNT, TBS and truTV games) in the next 48 hours, through a DRM bridge.
+- **HBO Max** — live sports events on HBO Max that your plan includes, in the next 48 hours, through a DRM bridge.
 - **MLB** — live MLB.TV games your account can play, plus Mexican Pacific League games, named by matchup.
 - **B1G+** — Big Ten Plus live events in the next two days, filtered by sport and school on the B1G+ source card.
 - **NCAA** — NCAA championship games (mostly DII and DIII) live now or starting within 48 hours, filtered by sport and division on the NCAA source card.
@@ -449,18 +455,18 @@ Disabling a source deletes all its channels from the DB. Re-enabling and running
 | Source | Auth | Notes |
 |--------|------|-------|
 | DirecTV Stream | Sign-in code or email/password | **Default off.** **Sign in with a code** (approve a link in your own browser, no password stored) or with email/password. Streams are DRM-only, with browser playback via Widevine and M3U playback via the DRM bridge |
-| Hulu + Live TV (Beta) | Hulu code | **Default off.** The full Hulu + Live TV lineup, including your local stations (set your ZIP on the card, or leave it blank to use this server's location), with a 3-day guide. Sign in with a code entered at hulu.com/activate, or reuse a TV Everywhere account's Hulu link. Every channel is DRM and plays only through a DRM bridge. Part-time channels (Adult Swim) show as Off Air outside their hours |
+| Hulu + Live TV (Beta) | Hulu code | **Default off.** The full Hulu + Live TV lineup, including your local stations (set your ZIP on the card, or leave it blank to use this server's location), with a 3-day guide. Sign in with a code entered at hulu.com/activate; the one Hulu link is shared with TV Everywhere and CBS. Every channel is DRM and plays only through a DRM bridge. Part-time channels (Adult Swim) show as Off Air outside their hours |
 | Spectrum | Browser sign-in | **Default off.** Spectrum TV subscription. Click **Sign in to Spectrum** on the source card: a real browser session opens in an admin-UI modal. Streams are DRM-only and play through the DRM bridge |
 | Fubo TV | Email/password required | **Default off.** Mostly clear FAST channels; a paid account unlocks ~835 subscription channels, some of which are Widevine DRM and play through the DRM bridge |
 | Philo | Email (passwordless code) | **Default off.** Sign-in sends a one-time code by email/text, no password. Streams are DRM-only and play through the DRM bridge |
 | Frndly TV | Email/password required | **Default off.** Paid subscription required |
-| ESPN | ESPN account and/or TV provider | **Default off.** ESPN, ESPN2, ESPNU, ESPNews, ESPN Deportes, SEC Network and ACC Network through your TV provider or an ESPN Unlimited plan; NFL Network and MLB Network need an ESPN plan. Plain ESPN+ adds events only. Optional ESPN+ / ACC Extra / SEC Plus [event channels](#event-channels). Playback uses the DRM bridge |
+| ESPN | ESPN account and/or TV provider | **Default off.** ESPN, ESPN2, ESPNU, ESPNews, ESPN Deportes, SEC Network and ACC Network through your TV provider or an ESPN Unlimited plan; NFL Network and MLB Network need an ESPN plan. Plain ESPN+ adds events only. Optional ESPN+, ACC Extra, SEC Plus, ESPN Unlimited, ESPN on ABC, CW Sports and @ESPN [event channels](#event-channels). Playback uses the DRM bridge |
 | NFL | None for NFL Channel; TV provider and/or NFL account for the rest | **Default off.** NFL Channel plays without signing in. A TV-provider or NFL+ sign-in (a code entered at nfl.com/activate) adds NFL Network, RedZone where your package or NFL+ Premium includes it, and optional live-game [event channels](#event-channels). Clear HLS, no DRM bridge |
-| CBS | None for HQ/Golazo/Champions League/NFL Channel; TV provider for the rest | **Default off.** CBS Sports HQ, Golazo, the Champions League channel and NFL Channel play without signing in. A TV-provider sign-in (a code entered at cbssports.com/androidtv/activate, lasts about 90 days) adds your local CBS station, CBS Sports Network and optional CBS game [event channels](#event-channels), if your package includes them. Clear HLS, no DRM bridge |
+| CBS | None for HQ/Golazo/Champions League/NFL Channel; TV provider for the rest | **Default off.** CBS Sports HQ, Golazo, the Champions League channel and NFL Channel play without signing in. A TV-provider sign-in (a code entered at cbssports.com/androidtv/activate, lasts about 90 days; if your provider is Hulu, pick it on the source card and use a hulu.com/activate code instead) adds your local CBS station, CBS Sports Network and optional CBS game [event channels](#event-channels), if your package includes them. Clear HLS, no DRM bridge |
 | MLB | MLB account | **Default off.** Sign in with a code entered at ids.mlb.com/activate. Adds MLB Network when your account has it (MLB.TV, MLB+, or a TV provider linked at mlb.com), with about two weeks of guide, and live MLB.TV games as [event channels](#event-channels). Clear HLS up to 1080p60, no DRM bridge |
 | FOX One | TV provider (optional) | **Default off.** FOX Sports direct-subscription streaming; free content works anonymously, paid FOX Sports channels need a linked TV provider |
-| Paramount+ | Paramount+ account | **Default off.** Live sports matches (UEFA, Serie A, EFL, UFC and more) as [event channels](#event-channels), clear HLS that plays anywhere. Also adds the 24/7 Paramount+ Channels (South Park, SpongeBob, Paw Patrol, CSI, Star Trek and more; Showtime East/West when your plan includes Showtime), which are Widevine and play only through a DRM bridge. Each group has its own toggle on the source card. Sign in with a code entered at paramountplus.com/activate/androidtv. If you get Paramount+ through your TV provider, connect the provider to your Paramount+ account first (Account → TV Provider on paramountplus.com) |
-| HBO Max (Beta) | HBO Max account | **Default off.** Live sports events (TNT, TBS, truTV) as [event channels](#event-channels). Save your HBO Max email and password on the source card and sign in: FastChannels runs the browser sign-in for you (or paste the `st` cookie from a signed-in browser). The session lasts a long time, so sign-in is rare. DRM bridge |
+| Paramount+ | Paramount+ account | **Default off.** Live sports matches (UEFA, Serie A, EFL, UFC and more) as [event channels](#event-channels), clear HLS that plays anywhere. Adds your local CBS station (picked from the server's location): 24/7 with Premium, or each NFL game as an event channel with Essential. Also adds the 24/7 Paramount+ Channels (South Park, SpongeBob, Paw Patrol, CSI, Star Trek and more; Showtime East/West when your plan includes Showtime), which are Widevine and play only through a DRM bridge. Each group has its own toggle on the source card. Sign in with a code entered at paramountplus.com/activate/androidtv. If you get Paramount+ through your TV provider, connect the provider to your Paramount+ account first (Account → TV Provider on paramountplus.com) |
+| HBO Max (Beta) | HBO Max account | **Default off.** Live sports events your plan includes, as [event channels](#event-channels). Save your HBO Max email and password on the source card and sign in: FastChannels runs the browser sign-in for you (or paste the `st` cookie from a signed-in browser). The session lasts a long time, so sign-in is rare. DRM bridge |
 | Amazon Sports (Beta) | Amazon Prime Free's sign-in | **Default off.** Live and upcoming Prime Video sports events your account can play, as [event channels](#event-channels). No sign-in of its own: it uses the Amazon Prime Free source's (that source doesn't need to be on). DRM bridge |
 | B1G+ | B1G+ account | **Default off.** Big Ten Plus live events as [event channels](#event-channels), with sport and school filters. Sign in with a code entered at bigtenplus.com/code. Clear HLS, no DRM bridge |
 

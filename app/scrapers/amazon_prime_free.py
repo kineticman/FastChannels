@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from typing import Any
 
+from . import stream_pin
 from .base import BaseScraper, ChannelData, ConfigField, ProgramData, infer_language_from_metadata
 from .category_utils import infer_category_from_name
 from ..gracenote_map import resolve_gracenote
@@ -593,11 +594,15 @@ class AmazonPrimeFreeScraper(BaseScraper):
                                               station_id: refreshed})
         pe_fingerprint = hashlib.sha256(pe.encode('utf-8')).hexdigest()[:16]
         cache_key = self._stream_cache_key(station_id)
+        # A URL being played is kept past its TTL and envelope changes.
+        pinned = stream_pin.get(self.source_name, cache_key)
+        if pinned:
+            return pinned
         cached = self._stream_url_cache.get(cache_key)
         if (cached and cached.get("expires_at", 0) > time.time()
                 and cached.get("pe_fingerprint") == pe_fingerprint):
             logger.debug("[%s] resolve cache hit for %s", self.source_name, station_id[:40])
-            return cached["url"]
+            return stream_pin.hold(self.source_name, cache_key, cached["url"])
 
         if not self._cookie_header:
             logger.warning("[%s] no cookie_header — cannot resolve stream URL for %s",
@@ -619,10 +624,22 @@ class AmazonPrimeFreeScraper(BaseScraper):
             updated = dict(self.cache.get("stream_url_cache") or {})
             updated[cache_key] = self._stream_url_cache[cache_key]
             self._update_cache("stream_url_cache", updated)
-            return url
+            return stream_pin.hold(self.source_name, cache_key, url)
 
         logger.warning("[%s] could not resolve live stream for %s", self.source_name, station_id[:40])
         return None
+
+    def forget_stream(self, station_id: str, url: str) -> bool:
+        """Stop reusing a manifest URL that failed to load, so the next
+        resolve() can return another. False if nothing was holding it."""
+        cache_key = self._stream_cache_key(station_id)
+        pinned = stream_pin.get(self.source_name, cache_key)
+        stream_pin.drop(self.source_name, cache_key, url)
+        cached = self._stream_url_cache.pop(cache_key, None)
+        return bool(pinned or cached)
+
+    def note_manifest(self, station_id: str, url: str, mpd: str) -> None:
+        stream_pin.note_manifest(self.source_name, self._stream_cache_key(station_id), url, mpd)
 
     def _stream_cache_key(self, station_id: str) -> str:
         cap = self.config.get('_amazon_max_video_resolution') or self._MAX_VIDEO_RESOLUTION

@@ -168,7 +168,7 @@ def tve_signout():
     and the cached playback state built on it) but keep the TV provider
     choice, so signing back in is one click. Other networks are untouched."""
     from ..tve.accounts import tve_account_for
-    from ..tve.mvpd_targets import resolve_requestor_target
+    from ..tve.mvpd_targets import token_cache_key
     from ..tve.status import tve_network_status
 
     data = request.get_json(silent=True) or {}
@@ -187,10 +187,7 @@ def tve_signout():
     errors = dict(cfg.get('tve_last_error') or {})
     if family == 'legacy':
         # One requestor's Adobe token on the account; its siblings keep theirs.
-        try:
-            key = resolve_requestor_target(requestor_id)['requestor_id']
-        except Exception:  # noqa: BLE001
-            key = requestor_id
+        key = token_cache_key(requestor_id)
         authn = dict(cfg.get('mvpd_authn') or {})
         authn.pop(key, None)
         cfg['mvpd_authn'] = authn
@@ -295,6 +292,11 @@ def tve_reset():
         ).delete(synchronize_session=False)
 
     db.session.commit()
+
+    # The shared Hulu link goes too, unless Hulu + Live TV is on and using it.
+    if not Source.query.filter_by(name='hulu_live', is_enabled=True).first():
+        from ..tve.mvpd.hulu import unlink_shared
+        unlink_shared()
 
     profile_dir = '/data/browser_profiles/mvpd_tve'
     removed_profile = False

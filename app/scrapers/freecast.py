@@ -5,6 +5,7 @@ import logging
 import re
 import time
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any
@@ -38,6 +39,9 @@ _LIVE_BASE = f'{_API}/live/api/v8/{_BRAND}/web'
 _LOGIN_URL = f'{_API}/auth/api/v4/{_BRAND}/web/jwt/'
 _REFRESH_URL = f'{_API}/auth/api/v3/{_BRAND}/web/jwt/refresh/'
 _PACKAGE = 'free'
+
+_CHANNEL_FETCH_TRIES = 3
+_CHANNEL_SHRINK_FLOOR = 0.6   # accept a list at least this fraction of the last good size
 
 _EPG_CHUNK = 40         # channel slugs per EPG request
 _EPG_WORKERS = 4        # concurrent EPG chunk fetches
@@ -253,12 +257,47 @@ class FreecastScraper(BaseScraper):
         r.raise_for_status()
         return r.json()
 
+    @staticmethod
+    def _category_counts(rows: list) -> dict[str, int]:
+        return dict(Counter(str(r.get('category_slug') or 'none') for r in rows if isinstance(r, dict)))
+
+    def _log_category_drop(self, rows: list) -> None:
+        """Debug detail on which categories a short list is missing."""
+        good = self.cache.get('channel_row_categories') or {}
+        now = self._category_counts(rows)
+        parts = [f'{slug} {now.get(slug, 0)}/{good.get(slug, 0)}' for slug in sorted(set(good) | set(now))]
+        logger.debug('[freecast] short list by category (returned/last good): %s', ', '.join(parts))
+
+    def _fetch_channel_rows(self) -> list:
+        """Fetch the channel list, re-trying when it comes back far smaller than
+        the last good one. The endpoint occasionally returns a truncated list
+        (seen: 163 vs 520); a skipped scrape keeps all prior data, whereas
+        accepting it would leave the guide stale for the dropped channels."""
+        try:
+            last = int(self.cache.get('channel_row_count') or 0)
+        except (TypeError, ValueError):
+            last = 0
+        rows: list = []
+        for attempt in range(_CHANNEL_FETCH_TRIES):
+            rows = self._get_json_anon(f'{_LIVE_BASE}/packages/{_PACKAGE}/channels/')
+            if not isinstance(rows, list):
+                raise RuntimeError('FreeCast channel list returned unexpected payload')
+            if not last or len(rows) >= last * _CHANNEL_SHRINK_FLOOR:
+                self._update_cache('channel_row_count', len(rows))
+                self._update_cache('channel_row_categories', self._category_counts(rows))
+                return rows
+            logger.warning('[freecast] channel list returned %d rows, last good was %d (attempt %d/%d)',
+                           len(rows), last, attempt + 1, _CHANNEL_FETCH_TRIES)
+            self._log_category_drop(rows)
+            if attempt + 1 < _CHANNEL_FETCH_TRIES:
+                time.sleep(5 * (attempt + 1))
+        raise ScrapeSkipError(f'FreeCast channel list looks truncated ({len(rows)} rows vs {last} last time); '
+                              'keeping existing channels')
+
     # ── fetch_channels ────────────────────────────────────────────────────────
 
     def fetch_channels(self) -> list[ChannelData]:
-        rows = self._get_json_anon(f'{_LIVE_BASE}/packages/{_PACKAGE}/channels/')
-        if not isinstance(rows, list):
-            raise RuntimeError('FreeCast channel list returned unexpected payload')
+        rows = self._fetch_channel_rows()
 
         try:
             from app.gracenote_map import resolve_gracenote

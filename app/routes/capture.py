@@ -475,9 +475,11 @@ def capture_status():
             'service_error': health.get('error') or f'capture service returned HTTP {code}',
             'tuners': [], 'sessions': [],
             'gpu': capture.gpu_info(),
+            'experimental': capture.experimental_notice(),
         })
     health['incompatible_names'] = _source_names(capture.INCOMPATIBLE_SOURCES)
     health['gpu'] = capture.gpu_info()
+    health['experimental'] = capture.experimental_notice()
     health['channel_names'], health['channel_sources'] = _channel_labels(
         {x.get('channel_id') for x in health.get('sessions') or [] if x.get('channel_id')})
     return jsonify(health)

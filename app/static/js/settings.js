@@ -1191,6 +1191,16 @@ function updateTveProviderFields() {
   const isCox = provider.id === 'Cox';
   if (testBtn) testBtn.style.display = isCox ? '' : 'none';
   if (lastStatus) lastStatus.style.display = isCox ? '' : 'none';
+  // Hulu signs in with a code, so there's no username or password to ask for.
+  const isHulu = provider.id === 'Hulu';
+  const huluRow = document.getElementById('tve-hulu-link');
+  if (huluRow) huluRow.style.display = isHulu ? 'block' : 'none';
+  const credentials = document.querySelector('.tve-credentials');
+  if (credentials) credentials.style.display = isHulu ? 'none' : '';
+  if (hint) hint.style.display = isHulu ? 'none' : '';
+  // Nor anything for "Sign in for me" to fill in: Hulu is always by code.
+  const methodRow = document.getElementById('tve-signin-method');
+  if (methodRow) methodRow.style.display = isHulu ? 'none' : 'flex';
   const googleRow = document.getElementById('tve-google-signin-row');
   if (googleRow) googleRow.dataset.youtubeTv = provider.id === 'YouTubeTV' ? '1' : '';
   _updateTveGoogleRowForMethod();
@@ -1225,7 +1235,10 @@ async function saveTveMvpdSettings() {
   // password was previously configured) — never overrides a deliberate
   // uncheck on an account that already has saved credentials.
   const hadNoPasswordBefore = passwordField.placeholder !== 'Password saved - leave blank to keep';
-  if (hadNoPasswordBefore && usernameField.value.trim() && passwordField.value && !enabledCheckbox.checked) {
+  // Hulu has no password, so for it "first time" is the save that picks Hulu.
+  const pickingHulu = document.getElementById('tve-provider').value === 'Hulu'
+    && window.FC_SETTINGS_BOOTSTRAP?.tveSelectedMsoId !== 'Hulu';
+  if (hadNoPasswordBefore && (pickingHulu || (usernameField.value.trim() && passwordField.value))) {
     enabledCheckbox.checked = true;
   }
   _updateTveDisabledWarning();
@@ -1273,6 +1286,13 @@ async function testTveMvpd() {
   // (confirmed live 2026-09-24), which only the browser-assisted flow can
   // complete — and that flow already tries the scripted Cox login first.
   openMvpdLoginModal('legacy', 'HISTORY');
+}
+
+async function unlinkHulu() {
+  if (!confirm('Unlink Hulu? TV Everywhere, Hulu + Live TV and CBS all stop using this Hulu sign-in.')) return;
+  const r = await fetch('/api/hulu-link', { method: 'DELETE' }).catch(() => null);
+  if (r && r.ok) location.reload();
+  else alert('Could not unlink Hulu.');
 }
 
 async function resetTveState() {
@@ -2046,6 +2066,8 @@ function mvpdLoginFrameKeydown(event) {
 }
 
 let _lastPrismcastDiagnostics = '';
+let _prismcastTestRun = 0;
+let _prismcastTestSources = false;
 
 function formatPrismcastDiagnostics(data) {
   const d = data.diagnostics || {};
@@ -2057,7 +2079,6 @@ function formatPrismcastDiagnostics(data) {
   const attempts = d.attempts || [];
   const candidates = d.candidates || [];
   const healthSnapshots = d.health_snapshots || [];
-  const apiProbes = d.api_probes || [];
   const portProbes = d.port_probes || [];
   const streamText = h => h && h.streams ? `${h.streams.active}/${h.streams.limit}` : '(unknown)';
   const snapshotLine = snap => {
@@ -2066,6 +2087,9 @@ function formatPrismcastDiagnostics(data) {
   };
   const lines = [
     'PrismCast setup diagnostics',
+    `FastChannels: ${d.fastchannels_version || '(unknown)'}`,
+    `Tested: ${d.tested_at || '(unknown)'}`,
+    `Test run: ${d.test || '(unknown)'}`,
     `Overall: ${data.overall_label || (data.overall || 'unknown').toUpperCase()}`,
     '',
     'Settings:',
@@ -2106,22 +2130,15 @@ function formatPrismcastDiagnostics(data) {
     'PrismCast health:',
     `  Status: ${health.status || '(unknown)'}`,
     `  Version: ${health.version || '(unknown)'}`,
+    `  Latest release: ${d.upgrade?.latestVersion || '(unknown)'}`,
+    `  Install method: ${d.upgrade?.method || '(unknown)'}`,
     `  Chrome: ${health.chrome || '(unknown)'}`,
     `  Capture mode: ${health.captureMode || '(unknown)'}`,
     `  FFmpeg available: ${health.ffmpegAvailable}`,
     `  Initial streams: ${streamText(health)}`,
     '',
-    'PrismCast API probes:',
   ];
-  if (!apiProbes.length) {
-    lines.push('  (none)');
-  } else {
-    apiProbes.forEach(p => {
-      lines.push(`  ${p.path}: HTTP ${p.status_code == null ? '(none)' : p.status_code}, ${p.latency_ms == null ? '?' : p.latency_ms}ms, available ${p.available}, content-type ${p.content_type || '(none)'}`);
-      if (p.body) lines.push(`    Body: ${p.body}`);
-    });
-  }
-  lines.push('', 'PrismCast port probes:');
+  lines.push('PrismCast port probes:');
   if (!portProbes.length) {
     lines.push('  (none)');
   } else {
@@ -2135,17 +2152,19 @@ function formatPrismcastDiagnostics(data) {
   } else {
     healthSnapshots.forEach(snap => lines.push(snapshotLine(snap)));
   }
-  lines.push('', 'DRM candidates:');
-  if (!candidates.length) {
-    lines.push('  (none)');
-  } else {
-    candidates.forEach(c => {
-      lines.push(`  ${c.source}: ${c.selected_channel_name ? `selected ${c.selected_channel_name} (#${c.selected_channel_id})` : 'no selected channel'}; active/enabled ${c.total_active_enabled}; bridge candidates ${c.candidate_count}`);
-      lines.push(`    Auth: ${c.auth_detail || '(unknown)'}`);
-      if (c.test_skipped_reason) lines.push(`    Test: ${c.test_skipped_reason}`);
-      if (c.reason) lines.push(`    Readiness: ${c.reason}`);
-      if (c.fix) lines.push(`    Fix: ${c.fix}`);
-    });
+  if (d.test === 'Test my sources') {
+    lines.push('', 'DRM candidates:');
+    if (!candidates.length) {
+      lines.push('  (none)');
+    } else {
+      candidates.forEach(c => {
+        lines.push(`  ${c.source}: ${c.selected_channel_name ? `selected ${c.selected_channel_name} (#${c.selected_channel_id})` : 'no selected channel'}; active/enabled ${c.total_active_enabled}; bridge candidates ${c.candidate_count}`);
+        lines.push(`    Auth: ${c.auth_detail || '(unknown)'}`);
+        if (c.test_skipped_reason) lines.push(`    Test: ${c.test_skipped_reason}`);
+        if (c.reason) lines.push(`    Readiness: ${c.reason}`);
+        if (c.fix) lines.push(`    Fix: ${c.fix}`);
+      });
+    }
   }
   lines.push('', 'Checks:');
   (data.checks || []).forEach(c => {
@@ -2176,6 +2195,7 @@ function formatPrismcastDiagnostics(data) {
     attempts.forEach((a, i) => {
       lines.push(`  Attempt ${i + 1}: ${a.channel_name || '(unknown)'} (${a.source || '?'}/${a.source_channel_id || a.channel_id || '?'})`);
       lines.push(`    Diagnostic ID: ${a.request_id || '(none)'}`);
+      if (a.detail) lines.push(`    Result: ${a.detail}`);
       lines.push(`    Watch URL: ${a.watch_url || '(blank)'}`);
       lines.push(`    PrismCast /play URL: ${a.prismcast_play_url || '(blank)'}`);
       lines.push(`    /play status: ${a.play_status == null ? '(none)' : a.play_status}`);
@@ -2183,13 +2203,23 @@ function formatPrismcastDiagnostics(data) {
       if (a.prismcast_play_elapsed_seconds != null) lines.push(`    PrismCast /play elapsed: ${a.prismcast_play_elapsed_seconds}s`);
       if (a.hls_probe_elapsed_seconds != null) lines.push(`    HLS probe elapsed: ${a.hls_probe_elapsed_seconds}s`);
       if (a.play_body) lines.push(`    /play body: ${a.play_body}`);
+      if (a.prismcast_log?.length) {
+        lines.push('    PrismCast log:');
+        a.prismcast_log.forEach(l => lines.push(`      ${l}`));
+      }
       if (a.redirect_url) lines.push(`    HLS redirect: ${a.redirect_url}`);
       if (a.health_before_play) lines.push(`    Health before /play: ${snapshotLine(a.health_before_play).trim()}`);
       if (a.health_after_play) lines.push(`    Health after /play: ${snapshotLine(a.health_after_play).trim()}`);
       if (a.health_after_hls) lines.push(`    Health after HLS: ${snapshotLine(a.health_after_hls).trim()}`);
       lines.push(`    HLS statuses: ${(a.hls_statuses || []).join(', ') || '(none)'}`);
       lines.push(`    Segments: ${a.segments || 0}`);
-      if (a.watch_debug) {
+      if (a.test_page) lines.push(`    Test page: ${Object.keys(a.test_page).length ? JSON.stringify(a.test_page) : '(never reported)'}`);
+      if (a.watch_debug?.player_error_extra) lines.push(`    Player error: ${JSON.stringify(a.watch_debug.player_error_extra)}`);
+      if (a.failure_class !== 'capture_success' && a.watch_debug?.event_log?.length) {
+        lines.push('    Last player events:');
+        a.watch_debug.event_log.slice(-8).forEach(e => lines.push(`      ${e.age_ms ?? '?'}ms ${e.event} ${JSON.stringify(e.extra || {})}`));
+      }
+      if (a.watch_debug?.last_event) {
         const wd = a.watch_debug || {};
         const state = wd.last_state || {};
         lines.push(`    Watch debug: event ${wd.last_event || '(none)'}, max ready ${wd.max_ready_state == null ? '(unknown)' : wd.max_ready_state}, max decoded ${wd.max_decoded == null ? '(unknown)' : wd.max_decoded}, playback ${wd.browser_playback ? 'true' : 'false'}`);
@@ -2231,7 +2261,10 @@ async function copyPrismcastDiagnostics() {
   }
 }
 
-async function testPrismcast() {
+// Two built-in test videos by default; sources=true plays one channel from each
+// DRM source instead.
+async function testPrismcast(sources = false) {
+  _prismcastTestSources = sources;
   const modal = document.getElementById('prismcast-test-modal');
   const body  = document.getElementById('prismcast-test-body');
   const rerun = document.getElementById('prismcast-test-rerun');
@@ -2242,41 +2275,65 @@ async function testPrismcast() {
   rerun.disabled = true;
   if (copyBtn) copyBtn.disabled = true;
   _lastPrismcastDiagnostics = '';
-  const loadingSteps = [
-    'Checking PrismCast health',
-    'Opening the watch page',
-    'Starting browser capture',
-    'Waiting for HLS segments',
-    'Collecting diagnostics',
-  ];
+  const run = ++_prismcastTestRun;
+  // Closing the window or starting another run stops this one between requests.
+  const stopped = () => run !== _prismcastTestRun || !modal.classList.contains('open');
   body.innerHTML = '<div class="prismcast-loading" role="status" aria-live="polite">'
     + '<div class="prismcast-loading-copy"><span class="prismcast-loading-spinner" aria-hidden="true"></span>'
     + '<div><div class="prismcast-loading-title">Running checks</div>'
-    + '<div class="prismcast-loading-step" id="prismcast-loading-step">' + loadingSteps[0] + '</div></div></div>'
-    + '<div class="prismcast-loading-bar" aria-hidden="true"><span></span></div></div>';
-  let loadingStepIndex = 0;
-  const loadingStepTimer = window.setInterval(() => {
-    const el = document.getElementById('prismcast-loading-step');
-    if (!el) {
-      window.clearInterval(loadingStepTimer);
-      return;
-    }
-    loadingStepIndex = (loadingStepIndex + 1) % loadingSteps.length;
-    el.textContent = loadingSteps[loadingStepIndex];
-  }, 1800);
-  try {
-    const r = await fetch('/api/settings/prismcast/test', {
+    + '<div class="prismcast-loading-step" id="prismcast-loading-step">Checking PrismCast health</div></div></div>'
+    + '<div class="prismcast-loading-bar" aria-hidden="true"><span></span></div></div>'
+    + '<div id="prismcast-progress" style="font-size:0.86rem"></div>';
+  const post = async (path, payload) => {
+    const r = await fetch('/api/settings/prismcast/test' + path, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ browser_origin: window.location.origin, browser_secure_context: window.isSecureContext }),
+      body: JSON.stringify(payload),
     });
-    if (r.status === 400) {
-      const e = await r.json();
-      window.clearInterval(loadingStepTimer);
-      body.innerHTML = `<div style="color:var(--warning-soft)">${esc(e.error || 'PrismCast is not configured.')}</div>`;
-      return;
+    const json = await r.json().catch(() => null);
+    if (!r.ok || !json) throw new Error(json?.error || `HTTP ${r.status}`);
+    return json;
+  };
+  try {
+    const data = await post('', { sources, browser_origin: window.location.origin, browser_secure_context: window.isSecureContext });
+    if (stopped()) return;
+    const d0 = data.diagnostics;
+    const channels = sources
+      ? (data.test_channels || []).map(c => ({ payload: { channel_id: c.id }, source: c.source, id: c.id, name: c.name }))
+      : (data.builtin_checks || []).map(c => ({ payload: { check: c.check }, source: c.check, name: c.name }));
+    const results = [];
+    for (let i = 0; i < channels.length; i++) {
+      const ch = channels[i];
+      document.getElementById('prismcast-loading-step').textContent =
+        `Capturing ${sources ? ch.source + ': ' : ''}${ch.name} (${i + 1} of ${channels.length})`;
+      let result;
+      try {
+        result = await post('/capture', ch.payload);
+      } catch (e) {
+        result = {
+          ok: false,
+          status: 'fail',
+          name: ch.name,
+          detail: `"${ch.name}": the test request failed (${e.message}).`,
+          attempt: { source: ch.source, channel_id: ch.id, channel_name: ch.name, failure_class: 'test_request_failed' },
+        };
+      }
+      if (stopped()) return;
+      result.attempt.detail = result.detail;
+      results.push(result);
+      d0.attempts.push(result.attempt);
+      d0.health_snapshots.push(...(result.health_snapshots || []));
+      d0.proxy_failures.push(...(result.proxy_failures || []));
+      document.getElementById('prismcast-progress').insertAdjacentHTML('beforeend',
+        `<div style="padding:0.3rem 0;color:${result.ok ? 'var(--success-soft)' : 'var(--danger)'}">`
+        + `${result.ok ? '✓' : '✗'} ${esc(sources ? ch.source : ch.name)} <span style="color:var(--text-muted)">${esc(result.ok ? (sources ? ch.name : '') : result.detail)}</span></div>`);
     }
-    const data = await r.json();
+    const lastStreams = d0.health_snapshots[d0.health_snapshots.length - 1]?.body?.streams;
+    if (lastStreams) d0.resources.prismcast_streams = { active: lastStreams.active, limit: lastStreams.limit };
+    Object.assign(data, await post('/summary', {
+      checks: data.checks, health_ok: data.health_ok, builtin: !sources, results, proxy_failures: d0.proxy_failures,
+    }));
+    if (stopped()) return;
     _lastPrismcastDiagnostics = formatPrismcastDiagnostics(data);
     if (copyBtn) copyBtn.disabled = false;
     const icon  = { ok:'✓', warn:'⚠', fail:'✗', skip:'–', info:'ℹ' };
@@ -2288,26 +2345,28 @@ async function testPrismcast() {
     const attempts = d.attempts || [];
     const candidates = d.candidates || [];
     const browserContext = d.browser_context || {};
-    const apiProbes = d.api_probes || [];
     const portProbes = d.port_probes || [];
     const health = d.health || {};
     const attemptBySource = {};
     attempts.forEach(a => { if (a.source) attemptBySource[a.source] = a; });
     const sourceCandidates = candidates.filter(c => c.source_enabled);
     const disabledSources = candidates.filter(c => !c.source_enabled).map(c => c.source);
-    const actionChecks = (data.checks || []).filter(c => (c.status === 'warn' || c.status === 'fail') && !String(c.name || '').includes('candidate readiness'));
+    // The built-in videos get their own rows, passes included.
+    const builtinResults = sources ? [] : results;
+    const builtinNames = builtinResults.map(r => r.name);
+    const actionChecks = (data.checks || []).filter(c => (c.status === 'warn' || c.status === 'fail') && !String(c.name || '').includes('candidate readiness') && !builtinNames.includes(c.name));
     const secureContext = browserContext.is_secure_context === true;
     const summaryItem = (label, value, tone='var(--text-subtle)') =>
       `<div style="min-width:0"><div style="font-size:0.72rem;color:var(--text-muted);text-transform:uppercase">${esc(label)}</div><div style="margin-top:0.18rem;color:${tone};font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(value)}</div></div>`;
 
     let html = `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;margin-bottom:0.8rem">`
       + `<div><div style="font-size:1.05rem;font-weight:700;color:${color[overall]||'var(--text)'}">${esc(data.overall_label || overall.toUpperCase())}</div>`
-      + `<div style="color:var(--text-muted);font-size:0.82rem;margin-top:0.18rem">Live bridge, browser context, and source checks</div></div>`
+      + `<div style="color:var(--text-muted);font-size:0.82rem;margin-top:0.18rem">${sources ? 'Your DRM sources' : 'PrismCast setup'}</div></div>`
       + `<div style="font-size:1.7rem;color:${color[overall]||'var(--text)'}" aria-hidden="true">${icon[overall]||'?'}</div></div>`;
 
     html += `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:0.65rem;padding:0.7rem 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);margin-bottom:0.8rem">`
-      + summaryItem('PrismCast', health.status === 'healthy' ? 'Healthy' : (health.status || 'Unknown'), health.status === 'healthy' ? 'var(--success-soft)' : 'var(--danger)')
-      + summaryItem('Browser context', secureContext ? 'Trusted' : 'Not trusted', secureContext ? 'var(--success-soft)' : 'var(--warning-soft)')
+      + summaryItem('PrismCast', (health.status === 'healthy' ? 'Healthy' : (health.status || 'Unknown')) + (health.version ? ` · ${health.version}` : ''), health.status === 'healthy' ? 'var(--success-soft)' : health.status === 'degraded' ? 'var(--warning-soft)' : 'var(--danger)')
+      + summaryItem('This browser', secureContext ? 'Secure page' : 'Plain HTTP')
       + summaryItem('Chrome', health.chrome || 'Unknown')
       + summaryItem('Capture slots', health.streams ? `${health.streams.active}/${health.streams.limit}` : 'Unknown')
       + `</div>`;
@@ -2324,6 +2383,19 @@ async function testPrismcast() {
       html += `</div>`;
     }
 
+    if (builtinResults.length) {
+      html += `<div style="font-size:0.8rem;color:var(--text-muted);text-transform:uppercase;margin-bottom:0.35rem">Test videos</div>`;
+      builtinResults.forEach(r => {
+        const status = r.status || (r.ok ? 'ok' : 'fail');
+        html += `<div style="display:flex;align-items:flex-start;gap:0.55rem;padding:0.62rem 0;border-bottom:1px solid var(--border)">`
+          + `<div style="color:${color[status]};font-size:1rem;line-height:1.2">${icon[status]}</div>`
+          + `<div style="min-width:0;flex:1"><strong>${esc(r.name)}</strong>`
+          + `<div style="color:var(--text-subtle);font-size:0.84rem;margin-top:0.2rem">${esc(r.detail)}</div>`
+          + (r.fix ? `<div style="color:var(--warning-soft);font-size:0.82rem;margin-top:0.25rem">Fix: ${esc(r.fix)}</div>` : '')
+          + `</div></div>`;
+      });
+    }
+
     if (sourceCandidates.length) {
       html += `<div style="font-size:0.8rem;color:var(--text-muted);text-transform:uppercase;margin-bottom:0.35rem">Source results</div>`;
       sourceCandidates.forEach(c => {
@@ -2333,7 +2405,7 @@ async function testPrismcast() {
         const notTested = !c.selected_channel_name;
         const state = passed ? 'Passed' : (skipped ? 'Skipped' : (notTested ? 'Not tested' : 'Failed'));
         const stateColor = passed ? 'var(--success-soft)' : (skipped || notTested ? 'var(--warning-soft)' : 'var(--danger)');
-        const detail = passed ? `${attempt.segments}+ segments · ${attempt.elapsed_seconds || '?'}s` : (c.test_skipped_reason || c.reason);
+        const detail = passed ? `${attempt.segments}+ segments · ${attempt.elapsed_seconds || '?'}s` : (c.test_skipped_reason || attempt?.detail || c.reason);
         html += `<div style="display:flex;align-items:flex-start;gap:0.55rem;padding:0.62rem 0;border-bottom:1px solid var(--border)">`
           + `<div style="color:${stateColor};font-size:1rem;line-height:1.2">${passed ? '✓' : (skipped || notTested ? '⚠' : '✗')}</div>`
           + `<div style="min-width:0;flex:1"><div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap"><strong>${esc(c.source)}</strong><span style="color:${stateColor};font-size:0.82rem;font-weight:600">${state}</span></div>`
@@ -2352,10 +2424,9 @@ async function testPrismcast() {
     html += '<div style="margin-top:0.65rem;color:var(--text-muted);font-size:0.8rem">Runtime / network topology: ' + esc(topology.fastchannels_runtime || '(unknown)') + ' · PrismCast runtime ' + esc(topology.prismcast_runtime || '(unknown)') + ' · network mode ' + esc(topology.prismcast_network_mode || '(unknown)') + ' · Watch-page host ' + esc(topology.watch_page_host || '(unknown)') + '</div>';
     html += '<div style="margin-top:0.35rem;color:var(--text-muted);font-size:0.8rem">Timing: ' + esc(d.timing_note || '(unknown)') + '</div>';
     html += '<div style="margin-top:0.35rem;color:var(--text-muted);font-size:0.8rem">Resources: ' + esc(resources.load_average ? 'load ' + resources.load_average.join(', ') : 'load unknown') + ' · ' + esc(resources.memory_mb && resources.memory_mb.MemAvailable != null ? resources.memory_mb.MemAvailable + ' MB available' : 'memory unknown') + ' · max RSS ' + esc(resources.max_rss_mb == null ? 'unknown' : resources.max_rss_mb + ' MB') + '</div>';
-    if (apiProbes.length || portProbes.length) {
+    if (portProbes.length) {
       html += `<div style="margin-top:0.65rem;color:var(--text-muted);font-size:0.8rem">`
-        + apiProbes.map(p => `${esc(p.path)} · HTTP ${esc(p.status_code == null ? '(none)' : p.status_code)}`).join('<br>')
-        + (portProbes.length ? `<br>` + portProbes.map(p => `${esc(p.label)} · ${p.open ? 'open' : 'closed'}`).join('<br>') : '')
+        + portProbes.map(p => `${esc(p.label)} · ${p.open ? 'open' : 'closed'}`).join('<br>')
         + `</div>`;
     }
     html += `</details>`;
@@ -2374,13 +2445,11 @@ async function testPrismcast() {
     }
     html += `<details style="margin-top:0.65rem"><summary style="cursor:pointer;color:var(--text-muted);font-size:0.82rem">Copyable diagnostics</summary>`
       + `<pre style="white-space:pre-wrap;word-break:break-word;font-size:0.75rem;color:var(--text-muted);background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:6px;padding:0.65rem;max-height:220px;overflow:auto;margin-top:0.5rem">${esc(_lastPrismcastDiagnostics)}</pre></details>`;
-    window.clearInterval(loadingStepTimer);
     body.innerHTML = html;
   } catch (e) {
-    window.clearInterval(loadingStepTimer);
-    body.innerHTML = `<div style="color:var(--danger)">Test failed to run: ${esc(e)}</div>`;
+    if (run === _prismcastTestRun) body.innerHTML = `<div style="color:var(--danger)">Test failed to run: ${esc(e.message)}</div>`;
   } finally {
-    rerun.disabled = false;
+    if (run === _prismcastTestRun) rerun.disabled = false;
   }
 }
 
@@ -3155,6 +3224,9 @@ if (document.getElementById('local-backups-list')) loadLatestBackup();
 // browser flow would, so network status updates the same way.
 
 function _tveSigninMethod() {
+  // The saved provider is the one a sign-in uses. Hulu is always by code,
+  // whatever was chosen for an earlier provider.
+  if (window.FC_SETTINGS_BOOTSTRAP?.tveSelectedMsoId === 'Hulu') return 'phone';
   const el = document.getElementById('tve-signin-method');
   return (el && el.dataset.method) || 'phone';
 }

@@ -55,6 +55,7 @@ from .fox_tve_proxy import (
     fox_tve_proxy_bp,
 )
 from .paramount_proxy import configure_paramount_proxy, paramount_proxy_bp
+from .plex_proxy import plex_proxy_bp, playlist_url as _plex_playlist_url
 from .free_networks_proxy import configure_free_networks_proxy, free_networks_proxy_bp, needs_proxy as _free_networks_needs_proxy
 from .warner_proxy import configure_warner_proxy, warner_proxy_bp
 
@@ -107,11 +108,14 @@ _BROWSER_UA = (
 
 def _gone_response() -> Response:
     """410 for a confirmed-dead channel (which is also being auto-disabled).
-    Tells clients the resource is permanently gone so they stop retrying."""
+    Tells clients the resource is permanently gone so they stop retrying.
+    no-store, because a channel can come back (re-enabled after a new sign-in)
+    and browsers otherwise cache a 410 indefinitely, as PrismCast's Chrome did."""
     return Response(
         'Channel is no longer available.\n',
         status=410,
         mimetype='text/plain',
+        headers={'Cache-Control': 'no-store'},
     )
 
 
@@ -422,6 +426,7 @@ configure_paramount_proxy(
     channel_is_retired=_channel_is_retired,
 )
 play_bp.register_blueprint(paramount_proxy_bp)
+play_bp.register_blueprint(plex_proxy_bp)
 configure_free_networks_proxy(
     unavailable_response=_unavailable_response,
     gone_response=_gone_response,
@@ -1783,7 +1788,7 @@ def amazon_dash_proxy(channel_id: str):
         # the rest of the TTL.
         station_id = channel.stream_url[len('primefree://'):] \
             if channel.stream_url.startswith('primefree://') else None
-        if station_id and scraper._stream_url_cache.pop(scraper._stream_cache_key(station_id), None):
+        if station_id and scraper.forget_stream(station_id, dash_url):
             fresh_url = scraper.resolve(channel.stream_url)
             if getattr(scraper, '_pending_cache_updates', None):
                 try:
@@ -1803,6 +1808,8 @@ def amazon_dash_proxy(channel_id: str):
                 return _unavailable_response()
         else:
             return _unavailable_response()
+
+    scraper.note_manifest(channel.stream_url.removeprefix('primefree://'), dash_url, r.text)
 
     # Rewrite relative <BaseURL> elements to absolute CDN URLs.
     # Amazon's MPD uses relative paths (e.g. ../../../../iad-nitro/...) that
@@ -3421,9 +3428,10 @@ def play(source_name: str, channel_id: str):
 
     # Paramount+ matches: the AES-128 key needs the account's token, so the
     # playlists go through the proxy that routes key requests through us.
+    # Local CBS (local:*) needs it to hold the stream's session cookie.
     # Paramount+ Channels (channel:<slug>) are Widevine DASH and take the
     # normal resolve + 302 path below.
-    if source_name == 'paramount' and channel.source_channel_id.startswith('event:'):
+    if source_name == 'paramount' and channel.source_channel_id.startswith(('event:', 'local:')):
         from urllib.parse import quote as _quote
         encoded_id = _quote(channel.source_channel_id, safe='')
         return redirect(
@@ -3821,6 +3829,10 @@ def play(source_name: str, channel_id: str):
         return cnn_manifest_response(resolved_url, renew=lambda: _renew_cnn_stream(scraper, channel))
     if _is_hudl_master(resolved_url):
         return hudl_master_response(resolved_url)
+    # Plex ad-break segment URLs have no extension, which ends the stream in
+    # strict FFmpeg players; the proxy playlists add one (see plex_proxy).
+    if source_name == 'plex':
+        return redirect(_plex_playlist_url(resolved_url) or resolved_url, 302)
     return redirect(resolved_url, 302)
 
 
@@ -4116,6 +4128,54 @@ def watch(channel_id):
     ))
     resp.headers['Cache-Control'] = 'no-store'
     return resp
+
+
+# Public test videos for the PrismCast setup test (Shaka Player's own demo
+# assets): the same clip in the clear and with Widevine, so a setup can be
+# checked without any source, sign-in or live event.
+SETUP_TEST_STREAMS = {
+    'clear': {
+        'label': 'Clear video',
+        'manifest': 'https://storage.googleapis.com/shaka-demo-assets/angel-one/dash.mpd',
+        'license': '',
+    },
+    'drm': {
+        'label': 'DRM video (Widevine)',
+        'manifest': 'https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/dash.mpd',
+        'license': 'https://cwip-shaka-proxy.appspot.com/no_auth',
+    },
+}
+
+
+@play_bp.route('/watch/setup-test/<any(clear, drm):kind>')
+def setup_test_page(kind):
+    from flask import make_response
+    resp = make_response(render_template(
+        'prismcast_test.html',
+        stream=SETUP_TEST_STREAMS[kind],
+        request_id=(request.args.get('fc_request_id') or '')[:80],
+    ))
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+@play_bp.route('/watch/setup-test/<any(clear, drm):kind>/report', methods=['POST'])
+def setup_test_report(kind):
+    payload = request.get_json(silent=True) or {}
+    request_id = str(payload.get('request_id') or '').strip()[:80]
+    rdb = _watch_debug_redis()
+    if request_id and rdb:
+        report = {k: str(payload[k])[:300] for k in ('error', 'error_data', 'size', 'ua') if payload.get(k)}
+        report.update({k: bool(payload.get(k)) for k in ('secure', 'eme')})
+        if 'widevine' in payload:
+            report['widevine'] = bool(payload['widevine'])
+        frames = payload.get('frames')
+        report['frames'] = frames if isinstance(frames, int) else 0
+        try:
+            rdb.setex(_watch_debug_key(request_id), _WATCH_DEBUG_TTL, json.dumps(report))
+        except Exception:
+            pass
+    return Response(status=204)
 
 
 @play_bp.route('/watch/<int:channel_id>/debug', methods=['POST'])

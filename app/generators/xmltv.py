@@ -107,6 +107,7 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
 
     _s = AppSettings.get()
     _image_proxy = _s.image_proxy_enabled if _s.image_proxy_enabled is not None else True
+    _program_posters = _s.epg_program_posters if _s.epg_program_posters is not None else True
     _event_filler_on = _s.event_guide_filler if _s.event_guide_filler is not None else True
 
     # Standard XMLTV excludes Gracenote-backed channels (those belong to the
@@ -267,7 +268,7 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
             # signals a movie but the scraped category doesn't already say so.
             if prog_type == 'movie' and 'movie' not in cats and 'movies' not in cats:
                 _append_category(el, 'Movie', seen_categories, lang=lang)
-            if prog.poster_url:
+            if prog.poster_url and _program_posters:
                 # Always the upstream URL, never our poster proxy: Channels DVR
                 # saves this URL with each recording and loads it for as long as
                 # the recording exists, long after our poster cache has dropped it.

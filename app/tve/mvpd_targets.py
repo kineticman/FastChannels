@@ -23,6 +23,14 @@ REQUESTOR_CHOICES: list[dict] = [
 _WARNER_BRAND_KEYS = {'TNT': 'tnt', 'TBS': 'tbs', 'TRUTV': 'trutv'}
 
 
+def token_cache_key(requestor_id: str) -> str:
+    """The key a requestor's tokens are cached under: the 'requestor_id' that
+    resolve_requestor_target() returns, without its network fetches. For status
+    and sign-out, which need nothing else from the target."""
+    requestor_id = (requestor_id or '').strip().upper()
+    return 'truTV' if requestor_id == 'TRUTV' else requestor_id
+
+
 def resolve_requestor_target(requestor_id: str) -> dict:
     """Returns {'requestor_id', 'resource', 'software_statement', 'redirect_url'}
     for a requestor_id.

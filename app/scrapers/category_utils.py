@@ -1202,6 +1202,8 @@ _NAME_OVERRIDES: dict[str, str] = {
     'newsday tv long island ny':            'Local News',
     'onnj on new jersey':                   'Local News',
     'localish':                             'Local News',
+    # Paramount+ Channels; the call-sign guess reads "Kids" as a station.
+    'kids & family fun':                    'Kids',
     'fox 11 green bay wi 2':                'Local News',
     'fox 9 steubenville oh':                'Local News',
     'fox45 wbff baltimore':                 'Local News',

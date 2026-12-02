@@ -19,7 +19,8 @@ worker (workers recycle every 250 requests).
 
 Loading /watch from http://127.0.0.1 is what makes this work without HTTPS:
 loopback is a secure context, so Widevine/EME is allowed. Google ships Chrome for
-Linux on amd64 only, so the add-on is unavailable on other architectures.
+Linux on amd64 and arm64, so the add-on is unavailable on other architectures
+(arm64 is experimental).
 """
 from __future__ import annotations
 
@@ -112,9 +113,29 @@ ENCODERS = ('auto', 'cpu')
 GPU_BITRATE_FACTOR = 1.5
 
 
+def docker_desktop_vm() -> bool:
+    """Docker Desktop's own Linux VM (macOS, Linux, Windows with Hyper-V). Windows
+    on WSL2, the one Docker Desktop that can pass a GPU, runs Microsoft's kernel."""
+    return 'linuxkit' in os.uname().release
+
+
+def no_gpu_reason() -> str:
+    """Why GPU encoding can't be used here whatever the compose file passes in,
+    or '' when it can. Such servers get no GPU drivers and no GPU setup advice."""
+    if deb_arch() == 'arm64':
+        # Not just untested: Debian has no Intel driver for ARM, so asking apt for
+        # the usual driver set fails the whole install.
+        return "GPU encoding isn't supported on ARM"
+    if docker_desktop_vm():
+        return "Docker Desktop can't pass a GPU to containers here"
+    return ''
+
+
 def render_node() -> str | None:
     """The first DRM render node passed into the container, if any. Docker only
     exposes one when the compose file maps /dev/dri, so this is the user's opt-in."""
+    if no_gpu_reason():
+        return None
     try:
         nodes = sorted(n for n in os.listdir('/dev/dri') if n.startswith('renderD'))
     except OSError:
@@ -149,7 +170,11 @@ _PCI_VENDORS = {'0x8086': 'Intel', '0x1002': 'AMD', '0x10de': 'NVIDIA'}
 def gpu_info() -> dict:
     """Which GPU the container can see, before anything is installed or tested:
     {'vendor': 'Intel'|'AMD'|'NVIDIA'|'', 'via': 'dri'|'wsl'|'nvidia'|''}. Only a
-    hint for the Bridge panel; the daemon's test encode decides what's actually used."""
+    hint for the Bridge panel; the daemon's test encode decides what's actually used.
+    'unavailable' is no_gpu_reason()."""
+    reason = no_gpu_reason()
+    if reason:
+        return {'vendor': '', 'via': '', 'unavailable': reason}
     node = render_node()
     if node and wsl_gpu():
         # Windows hides the vendor behind D3D12 (the node's sysfs device is vgem).
@@ -172,7 +197,7 @@ def gpu_choices() -> list[dict]:
     /dev/dri render node, plus NVIDIA handed over by the toolkit without one
     (node None). NVIDIA appears at most once. Virtual display adapters (VMs) aren't GPUs and are left out.
     Empty on Windows, where the vendor is hidden behind D3D12."""
-    if wsl_gpu():
+    if no_gpu_reason() or wsl_gpu():
         return []
     try:
         nodes = sorted(n for n in os.listdir('/dev/dri') if n.startswith('renderD'))
@@ -194,8 +219,32 @@ def gpu_choices() -> list[dict]:
     return out
 
 
+def deb_arch() -> str:
+    machine = platform.machine().lower()
+    return 'arm64' if machine in ('aarch64', 'arm64') else 'amd64'
+
+
 def supported_platform() -> bool:
-    return platform.machine().lower() in ('x86_64', 'amd64')
+    return platform.machine().lower() in ('x86_64', 'amd64', 'aarch64', 'arm64')
+
+
+def experimental_notice() -> str:
+    """What the install step warns about on setups capture hasn't been proven on,
+    or ''. A Mac can't be identified for certain from inside a container: ARM in
+    Docker Desktop's VM is the closest there is."""
+    arm = deb_arch() == 'arm64'
+    if arm and docker_desktop_vm():
+        what = 'This looks like an Apple Silicon Mac.'
+    elif arm:
+        what = 'This is an ARM machine (an Apple Silicon Mac, Raspberry Pi or ARM NAS, for example).'
+    elif docker_desktop_vm():
+        what = 'This is Docker Desktop without Windows WSL2 (an Intel Mac, for example).'
+    else:
+        return ''
+    cores = os.cpu_count() or 0
+    few = f' It has {cores} CPU core{"" if cores == 1 else "s"} available: expect stuttering.' if 0 < cores < 4 else ''
+    return (f'{what} Built-in Capture is experimental here and encodes on the CPU only. '
+            f'Plan on at least 4 CPU cores for one 720p 60 fps channel.{few}')
 
 
 def _read_json(path: str) -> dict:

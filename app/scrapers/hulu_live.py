@@ -2,13 +2,11 @@
 
 Scoped 2026-11-17 (dev/hulu/live_tv_scoping.md, HAR dev/hulu/1.har).
 
-Sign-in: Hulu's device code, the same link the TV Everywhere Hulu sign-in uses
-(app/tve/mvpd/hulu.py): the user enters a code at hulu.com/activate and we get
-a ~1 year device token, renewed into 12 h user tokens with no password. The
-device token ROTATES on every renewal, so each renewal is saved straight away
-(_save_link) under a Redis lock. The link lives on this source
-(config['hulu_device']); it can be copied once from a TV Everywhere account
-that already has one, so a user with both enters one code.
+Sign-in: Hulu's device code (app/tve/mvpd/hulu.py): the user enters a code at
+hulu.com/activate and we get a ~1 year device token, renewed into 12 h user
+tokens with no password. There is one link for the install, shared with TV
+Everywhere and CBS; hulu.signed_in_link() renews it, since the device token
+ROTATES on every renewal and must be saved straight away.
 
 Lineup and guide (Bearer user token, Android app identity):
   GET  guide.hulu.com/guide/views?lat&long   channels: id, callSign, name, logo;
@@ -79,13 +77,10 @@ PLAYLIST = 'https://play.hulu.com/v6/playlist'
 LICENSE_BASE = 'https://hulu.playback.edge.bamgrid.com/widevine-hulu/v1/hulu/linear/obtain-license'
 WEB_ORIGIN = 'https://www.hulu.com'
 SCHEME = 'hulu://channel/'
-LINK_KEY = hulu.ACCOUNT_KEY  # config['hulu_device'], the same shape as the TVE link
 
 LINK_STATUS_KEY = 'hulu_live:link:status'
-_LOCK_KEY = 'hulu_live:refresh_lock'
 _LINK_TIMEOUT = 900
 _LINK_POLL_SECONDS = 5
-SIGNIN_CONFIG_KEYS = (LINK_KEY, 'live_tv', 'max_streams', 'plan_checked_at', 'signin_error')
 _RELINK_HINT = 'Sign in to Hulu again on the source.'
 _NO_LIVE_TV = "This Hulu account doesn't include Live TV, so there are no channels to add."
 
@@ -149,24 +144,6 @@ def _source():
     return Source.query.filter_by(name='hulu_live').first()
 
 
-def _save_link(source_id: int, link: dict | None) -> None:
-    """Writes the link now, not at the end of the run: the device token it
-    replaces is already superseded."""
-    from ..config_store import persist_source_config_updates
-    persist_source_config_updates(source_id, {LINK_KEY: link})
-
-
-def _stored_link() -> dict | None:
-    """The link as saved in the DB right now (another worker may have rotated it)."""
-    from ..extensions import db
-    src = _source()
-    if not src:
-        return None
-    db.session.refresh(src)
-    link = (src.config or {}).get(LINK_KEY)
-    return link if isinstance(link, dict) and link.get('device_token') and link.get('serial') else None
-
-
 def plan_summary(link: dict) -> dict:
     """{'live_tv', 'max_streams'} from the account's subscription."""
     sub = hulu.user_info(link).get('subscription') or {}
@@ -177,9 +154,8 @@ def plan_summary(link: dict) -> dict:
 
 # ── sign-in (device code; the routes are in app/routes/api_sources.py) ──────
 
-def start_link(source) -> dict:
-    link = (source.config or {}).get(LINK_KEY) or {}
-    serial = link.get('serial') or hulu.new_serial()  # relinking keeps one device on the account
+def start_link() -> dict:
+    serial = hulu.new_link_serial()
     code = hulu.register_device_code(serial)
     return {'code': code, 'serial': serial, 'url': hulu.ACTIVATE_URL, 'expires_in': _LINK_TIMEOUT}
 
@@ -197,9 +173,9 @@ def _finish_signin(source_id: int, link: dict) -> tuple[bool, str]:
     except Exception as exc:  # noqa: BLE001 — the next scrape checks again
         logger.warning('[hulu_live] plan check after sign-in failed: %s', exc)
         plan = {'live_tv': None, 'max_streams': None}
+    hulu.save_hulu_link(None, link)
     src = db.session.get(Source, source_id)
     cfg = dict(src.config or {})
-    cfg[LINK_KEY] = link
     cfg.pop('signin_error', None)
     cfg.update({'live_tv': plan['live_tv'], 'max_streams': plan['max_streams'], 'plan_checked_at': int(time.time())})
     cfg.setdefault('device_identifier', uuid.uuid4().hex.upper())
@@ -257,28 +233,6 @@ def run_link(ctx: dict) -> None:
         set_status('success' if ok else 'error', message)
 
 
-def tve_link_account():
-    """A TV Everywhere account that already has a Hulu link (the shared one
-    first), or None."""
-    from ..models import TVEAccount
-    from ..tve.accounts import SHARED_PROVIDER_ID
-    accounts = [a for a in TVEAccount.query.all() if hulu.hulu_link(a)]
-    accounts.sort(key=lambda a: (a.provider_id != SHARED_PROVIDER_ID, a.id))
-    return accounts[0] if accounts else None
-
-
-def copy_tve_link(source) -> tuple[bool, str]:
-    """Uses a TV Everywhere account's Hulu link for this source too (no new
-    code). The copy renews at once, so each side then rotates its own token."""
-    account = tve_link_account()
-    if not account:
-        return False, 'No TV Everywhere account has a Hulu sign-in to use.'
-    link = hulu.refresh_link(dict(hulu.hulu_link(account)), relink_hint='Get a Hulu code instead.')
-    link['linked_at'] = int(time.time())
-    link['copied_from'] = account.provider_id
-    return _finish_signin(source.id, link)
-
-
 # ── location ─────────────────────────────────────────────────────────────────
 
 def _geocode_zip(zip_code: str) -> tuple[float, float]:
@@ -328,61 +282,26 @@ class HuluLiveScraper(BaseScraper):
     # ── auth ──
 
     def _link(self) -> dict:
-        link = self._link_cache or self.config.get(LINK_KEY)
-        if not (isinstance(link, dict) and link.get('device_token') and link.get('serial')):
+        # Kept on the instance: the guide's worker threads have no app context.
+        self._link_cache = self._link_cache or hulu.hulu_link()
+        if not self._link_cache:
             raise ScrapeSkipError('Hulu + Live TV: sign in to Hulu on the source first.')
-        return link
+        return self._link_cache
 
     def _signed_in_link(self, force: bool = False, timeout=20) -> dict:
-        """The link with a user token that has some life left, renewing (and
-        saving the rotated device token) when needed."""
+        """The shared link with a user token that has some life left."""
         link = self._link()
         if not force and hulu.user_token_fresh(link):
             return link
-        r = _redis()
-        locked = False
-        if r is not None:
-            for _ in range(20):
-                try:
-                    locked = bool(r.set(_LOCK_KEY, '1', nx=True, ex=30))
-                except Exception:  # noqa: BLE001
-                    break
-                if locked:
-                    break
-                time.sleep(0.5)
         try:
-            # Another worker may have renewed it while we waited.
-            stored = _stored_link() or link
-            if hulu.user_token_fresh(stored) and (not force or stored.get('user_token') != link.get('user_token')):
-                self._remember(stored)
-                return stored
-            try:
-                new_link = hulu.refresh_link(stored, relink_hint=_RELINK_HINT, timeout=timeout)
-            except hulu.HuluNotLinked as exc:
-                self._signin_lost(str(exc))
-                raise
-            src = _source()
-            if src:
-                _save_link(src.id, new_link)
-            self._remember(new_link)
-            return new_link
-        finally:
-            if locked:
-                try:
-                    r.delete(_LOCK_KEY)
-                except Exception:  # noqa: BLE001
-                    pass
-
-    def _remember(self, link: dict) -> None:
-        self._link_cache = link
-        self.config[LINK_KEY] = link  # not queued: _save_link already wrote it
+            self._link_cache = hulu.signed_in_link(force=force, timeout=timeout, relink_hint=_RELINK_HINT)
+        except hulu.HuluNotLinked as exc:
+            self._signin_lost(str(exc))
+            raise
+        return self._link_cache
 
     def _signin_lost(self, message: str) -> None:
         logger.warning('[hulu_live] %s', message)
-        src = _source()
-        if src:
-            _save_link(src.id, None)
-        self.config.pop(LINK_KEY, None)
         self._link_cache = None
         self._update_config('signin_error', message)
 
@@ -431,8 +350,7 @@ class HuluLiveScraper(BaseScraper):
     # ── scrape ──
 
     def pre_run_setup(self) -> None:
-        if not isinstance(self.config.get(LINK_KEY), dict):
-            raise ScrapeSkipError('Hulu + Live TV: sign in to Hulu on the source first.')
+        self._link()
         try:
             link = self._signed_in_link()
         except hulu.HuluNotLinked as exc:

@@ -48,8 +48,9 @@ adobe-pass-failed-authorization — they need an ESPN plan, which matches the
 same forum report (tested via HENA). With both sign-ins, the account is tried
 first and the TV provider covers what its plan doesn't.
 
-ESPN+, ACC Extra, and SEC Plus event channels are opt-in. Their airing IDs come
-from the same Watch Graph schedule; playback is minted only when tuned.
+Event channels (ESPN+, ACC Extra, SEC Plus, ESPN Unlimited, ESPN on ABC, CW
+Sports and @ESPN) are opt-in. Their airing IDs come from the same Watch Graph
+schedule; playback is minted only when tuned.
 """
 
 from __future__ import annotations
@@ -70,6 +71,7 @@ import requests
 
 from ..gracenote_map import resolve_gracenote
 from ..matchups import matchup_body, matchup_description, matchup_title, team_name
+from ..timezone_utils import current_zoneinfo
 from ..tve.adobe_pass import TVEAuthError, TVENotAuthorizedError, refresh_adobe_client_token
 from .base import BaseScraper, ChannelData, ConfigField, ProgramData, EVENT_CHANNEL_TAG
 
@@ -153,12 +155,35 @@ EVENT_CHANNEL_PREFIX = 'airing:'
 EVENT_STREAM_PREFIX = 'espn://airing/'
 EVENT_END_GRACE_SECONDS = 2 * 3600
 EVENT_UNCATEGORIZED = '(Uncategorized)'
+# Order matters: an event in two services is labelled by the first.
 EVENT_SERVICE_LABELS = {
     'espn_plus': 'ESPN+ Events',
     'acc_extra': 'ACC Extra Events',
     'sec_plus': 'SEC Plus Events',
+    'espn_unlimited': 'ESPN Unlimited Events',
+    'espn_abc': 'ESPN on ABC Events',
+    'cw_sports': 'CW Sports Events',
+    'espn_free': '@ESPN Events',
 }
-_EVENT_NETWORK_SERVICES = {'accextra': 'acc_extra', 'secplus': 'sec_plus'}
+EVENT_SERVICE_CONFIG_KEYS = {
+    'espn_plus': 'include_espn_plus_events',
+    'acc_extra': 'include_acc_extra_events',
+    'sec_plus': 'include_sec_plus_events',
+    'espn_unlimited': 'include_espn_unlimited_events',
+    'espn_abc': 'include_espn_abc_events',
+    'cw_sports': 'include_cw_sports_events',
+    'espn_free': 'include_espn_free_events',
+}
+# network.id of event-only airings. espn_jip_events / espn2_jip_events are
+# left out: join-in-progress entries on the linear channels.
+_EVENT_NETWORK_SERVICES = {
+    'accextra': 'acc_extra',
+    'secplus': 'sec_plus',
+    'espn_unlimited_events': 'espn_unlimited',
+    'espn_on_abc_events': 'espn_abc',
+    'cw_sports': 'cw_sports',
+    'espn_free': 'espn_free',
+}
 _ACTIVATION_TIMEOUT = 600
 
 _Q_AIRINGS = '''query($day:String!,$tz:String!){ airings(countryCode:"us", deviceType:SETTOP, tz:$tz, day:$day, limit:3000){
@@ -347,7 +372,8 @@ def event_preview_summary(airings: list[dict]) -> dict:
                        'league': event_league(a), 'likely_show': event_is_likely_show(a),
                        'teams': event_teams(a),
                        'end': int(end.timestamp()) if end else None})
-    return {'fetched_at': int(time.time()), 'events': events}
+    # 'known_services' lets the picker discard a summary saved before one was added.
+    return {'fetched_at': int(time.time()), 'known_services': list(EVENT_SERVICE_LABELS), 'events': events}
 
 
 def _clean_team_rules(value) -> list[dict]:
@@ -854,6 +880,10 @@ class ESPNScraper(BaseScraper):
         ConfigField('include_espn_plus_events', 'Include ESPN+ events', field_type='toggle', default='false'),
         ConfigField('include_acc_extra_events', 'Include ACC Extra events', field_type='toggle', default='false'),
         ConfigField('include_sec_plus_events', 'Include SEC Plus events', field_type='toggle', default='false'),
+        ConfigField('include_espn_unlimited_events', 'Include ESPN Unlimited events', field_type='toggle', default='false'),
+        ConfigField('include_espn_abc_events', 'Include ESPN on ABC events', field_type='toggle', default='false'),
+        ConfigField('include_cw_sports_events', 'Include CW Sports events', field_type='toggle', default='false'),
+        ConfigField('include_espn_free_events', 'Include @ESPN events', field_type='toggle', default='false'),
     ]
 
     # ── auth ──
@@ -932,7 +962,8 @@ class ESPNScraper(BaseScraper):
                 end = _parse_time(airing.get('endDateTime'))
                 feed = (airing.get('feedName') or '').strip()
                 services = event_services(airing)
-                service = next((key for key in ('acc_extra', 'sec_plus', 'espn_plus') if key in services), 'espn_plus')
+                service = next((key for key in ('acc_extra', 'sec_plus', *EVENT_SERVICE_LABELS) if key in services),
+                               'espn_plus')
                 league = ((airing.get('league') or {}).get('name') or '').strip()
                 sport = ((airing.get('sport') or {}).get('name') or '').strip()
                 matchup = event_matchup(airing)
@@ -963,12 +994,7 @@ class ESPNScraper(BaseScraper):
         return bool(self._enabled_event_services())
 
     def _enabled_event_services(self) -> set[str]:
-        keys = {
-            'espn_plus': 'include_espn_plus_events',
-            'acc_extra': 'include_acc_extra_events',
-            'sec_plus': 'include_sec_plus_events',
-        }
-        return {service for service, key in keys.items()
+        return {service for service, key in EVENT_SERVICE_CONFIG_KEYS.items()
                 if str(self.config.get(key, 'false')).strip().lower() in ('1', 'true', 'yes', 'on')}
 
     def _candidate_event_airings(self) -> list[dict]:
@@ -1055,7 +1081,7 @@ class ESPNScraper(BaseScraper):
                 description=matchup_description(matchup, sport, description) if matchup else description,
                 poster_url=(a.get('image') or {}).get('url'),
                 category=_event_epg_categories(a),
-                episode_title=(a.get('feedName') or (a.get('league') or {}).get('name')),
+                episode_title=_event_subtitle(a, start, bool(matchup)),
                 # Upcoming events are type UPCOMING until they start, but a
                 # first airing is still live; only re-airs are not.
                 is_live=not a.get('isReAir'),
@@ -1327,6 +1353,19 @@ def _parse_time(value: str | None) -> datetime | None:
         return None
 
 
+def _event_subtitle(airing: dict, start: datetime, is_matchup: bool) -> str | None:
+    """Subtitle for an event. Events that aren't team matchups (curling,
+    tournaments) often repeat the same title and subtitle, so the start date
+    and time (in the Settings time zone) make each airing its own episode.
+    Matchups already differ by team and keep the plain subtitle."""
+    base = airing.get('feedName') or (airing.get('league') or {}).get('name')
+    if is_matchup:
+        return base
+    when = start.astimezone(current_zoneinfo())
+    stamp = f"{when:%b} {when.day}, {when.strftime('%-I:%M %p %Z')}"
+    return f'{base} - {stamp}' if base else stamp
+
+
 def _event_label(airing: dict) -> str:
     """An event's league, or its sport when the league is a numbered one
     ("3. Liga"), which reads worse first; descriptive leagues such as NHL,
@@ -1345,7 +1384,7 @@ def _event_description(airing: dict) -> str:
     matchup = event_matchup(airing)
     name = (matchup_body(matchup, sport) if matchup else None) or airing.get('name') or airing.get('shortName') or 'ESPN event'
     services = event_services(airing)
-    service = ', '.join(EVENT_SERVICE_LABELS[k].removesuffix(' Events') for k in ('espn_plus', 'acc_extra', 'sec_plus') if k in services)
+    service = ', '.join(label.removesuffix(' Events') for k, label in EVENT_SERVICE_LABELS.items() if k in services)
     # Some names already lead with the league ("Grand Slam of Curling: Masters").
     named = label and any(x and name.casefold().startswith(x.casefold()) for x in (label, league))
     parts = [f'{label}: {name}' if label and not named else name]
@@ -1367,7 +1406,7 @@ def _event_epg_categories(airing: dict) -> str:
         (airing.get('category') or {}).get('name'),
         (airing.get('league') or {}).get('name'),
         (airing.get('subcategory') or {}).get('name'),
-        *(EVENT_SERVICE_LABELS[key] for key in ('espn_plus', 'acc_extra', 'sec_plus') if key in services),
+        *(label for key, label in EVENT_SERVICE_LABELS.items() if key in services),
     )
     result = []
     seen = set()

@@ -686,15 +686,22 @@ class NbcTveScraper(MvpdCooldownMixin, BaseScraper):
 
     def _guide_request(self, variables: dict, query_hash: str) -> dict:
         extensions = {'persistedQuery': {'version': 1, 'sha256Hash': query_hash}}
-        r = self.session.get(
-            GRAPHQL_URL,
-            params={'variables': json.dumps(variables, separators=(',', ':')),
-                    'extensions': json.dumps(extensions, separators=(',', ':'))},
-            headers={'Referer': 'https://www.nbc.com/', 'User-Agent': UA},
-            timeout=30,
-        )
-        r.raise_for_status()
-        return r.json()
+        for attempt in range(3):
+            try:
+                r = self.session.get(
+                    GRAPHQL_URL,
+                    params={'variables': json.dumps(variables, separators=(',', ':')),
+                            'extensions': json.dumps(extensions, separators=(',', ':'))},
+                    headers={'Referer': 'https://www.nbc.com/', 'User-Agent': UA},
+                    timeout=30,
+                )
+                r.raise_for_status()
+                return r.json()
+            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+                if attempt == 2:
+                    raise
+                logger.warning('[nbc_tve] guide request failed (%s); retrying', exc)
+                time.sleep(2 * (attempt + 1))
 
     def _discover_guide_query_hash(self) -> str | None:
         try:

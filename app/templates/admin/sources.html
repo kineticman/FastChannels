@@ -500,6 +500,7 @@
     .config-panel-row td { padding: 0; border-bottom: 1px solid var(--border); }
     .config-panel { padding: 1.25rem 1.5rem; }
     .drm-note { color: var(--warning-strong); font-size: 0.8rem; margin-bottom: 0.75rem; }
+    .config-note.recommend-note { color: var(--text); font-size: 0.84rem; padding: 0.65rem 0.85rem; border: 1px solid var(--border); border-left: 3px solid var(--focus-accent); border-radius: 8px; background: var(--surface-2); }
 
     /* Interval / schedule control */
     .interval-control { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
@@ -663,6 +664,13 @@
     .espn-auth-body { border-top: 1px solid var(--border); padding: 0.8rem 0.9rem 0.9rem; }
     .espn-auth-body .config-note { margin-bottom: 0.6rem; }
     .espn-auth-body .amazon-autologin-panel { border: 0; padding: 0; background: none; }
+    .config-options { border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); margin-bottom: 1rem; }
+    .config-option { display: flex; align-items: flex-start; gap: 0.7rem; padding: 0.7rem 0.9rem; margin: 0; cursor: pointer; }
+    .config-option + .config-option { border-top: 1px solid var(--border); }
+    .config-option.nested { padding-left: 2.6rem; }
+    .config-option input { margin-top: 0.15rem; accent-color: var(--focus-accent); cursor: pointer; }
+    .config-option strong { display: block; font-size: 0.84rem; color: var(--text); }
+    .config-option small { display: block; margin-top: 0.15rem; font-size: 0.76rem; color: var(--text-muted); }
     .espn-events input[type=checkbox], .espn-events input[type=radio] { accent-color: var(--focus-accent); cursor: pointer; }
     .espn-events-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-top: 1rem; }
     .espn-events-head .config-subtitle { font-weight: 600; margin: 0; }
@@ -1370,7 +1378,7 @@
                 <div class="config-note">This source authenticates with your TV-provider account under <a href="/admin/settings#settings-card-tve">Settings → Credentials</a> — nothing to configure here.</div>
                 {% endif %}
                 {% if source.name == 'fox_tve' %}
-                <div class="config-note">If your TV provider works with FOX One (under Subscription Sources), use that instead: it carries more channels, including your local FOX station. Keep FOX TVE if FOX One won't sign in with your provider.</div>
+                <div class="config-note recommend-note"><strong>Recommended: use FOX One instead.</strong> If your TV provider works with FOX One (under Subscription Sources), use that: it carries more channels, including your local FOX station. Keep FOX TVE if FOX One won't sign in with your provider.</div>
                 {% endif %}
 
                 {% set interval_meta = source_interval_meta.get(source.name, {'recommended': source.scrape_interval, 'min': 30, 'max': 10080}) %}
@@ -1518,6 +1526,9 @@
       <h2>Sign in to FOX One</h2>
       <p id="foxone-login-status" style="margin-bottom:0.75rem;">Launching browser…</p>
       <div id="foxone-link-panel" style="display:none;margin-bottom:0.75rem;padding:0.8rem 0.9rem;border:1px solid var(--border);border-radius:6px">
+        <div id="foxone-link-code-row" style="display:none;margin:0 0 0.55rem">
+          Enter this code on the page below: <b id="foxone-link-code" style="font-size:1.6em;letter-spacing:0.15em;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace"></b>
+        </div>
         <div style="display:flex;flex-wrap:wrap;gap:0.9rem;align-items:center;margin-bottom:0.45rem">
           <div id="foxone-link-qr" style="width:200px;height:200px;flex:none;background:#fff;border-radius:6px;padding:6px;box-sizing:border-box"></div>
           <div style="flex:1;min-width:220px;font-size:0.85rem">Scan the QR code with your phone's camera, or open the link below on any phone or computer, and sign in to your TV provider there. This window updates by itself once you're done.</div>
@@ -4235,8 +4246,8 @@
             <span class="espn-match" id="espn-match-${sourceId}" aria-live="polite"></span>
           </div>
           <div class="config-note">
-            Adds upcoming events as temporary channels with guide data. ESPN+ events need an ESPN account;
-            ACC Extra and SEC Plus events also play with a TV provider. Only events your sign-in can play are listed.
+            Adds upcoming events as temporary channels with guide data. ACC Extra, SEC Plus and ESPN on ABC events
+            play with a TV provider; the others need an ESPN account. Only events your sign-in can play are listed.
             Channels retire two hours after their scheduled end and are deleted a day later.
           </div>
           <div class="espn-services">
@@ -4249,6 +4260,11 @@
             <label><input type="checkbox" data-key="include_sec_plus_events"
                    ${String(values.include_sec_plus_events || 'false').toLowerCase() === 'true' ? 'checked' : ''}
                    onchange="espnEventsRefresh(${sourceId})">SEC Plus</label>
+            ${[['include_espn_unlimited_events', 'ESPN Unlimited'], ['include_espn_abc_events', 'ESPN on ABC'],
+               ['include_cw_sports_events', 'CW Sports'], ['include_espn_free_events', '@ESPN']].map(([key, label]) => `
+            <label><input type="checkbox" data-key="${key}"
+                   ${String(values[key] || 'false').toLowerCase() === 'true' ? 'checked' : ''}
+                   onchange="espnEventsRefresh(${sourceId})">${label}</label>`).join('')}
           </div>
           <div class="espn-filter" id="espn-filter-${sourceId}">
             <div class="espn-mode" role="radiogroup" aria-label="Sports">
@@ -4321,6 +4337,10 @@
         include_espn_plus_events: 'espn_plus',
         include_acc_extra_events: 'acc_extra',
         include_sec_plus_events: 'sec_plus',
+        include_espn_unlimited_events: 'espn_unlimited',
+        include_espn_abc_events: 'espn_abc',
+        include_cw_sports_events: 'cw_sports',
+        include_espn_free_events: 'espn_free',
       };
       return Object.entries(keys).filter(([key]) =>
         document.querySelector(`#source-config-${sourceId} [data-key="${key}"]`)?.checked
@@ -5101,7 +5121,7 @@
     });
 
     // One sign-in option: a collapsible row with its state, a Get-code button and Sign out.
-    function codeLinkOption(sourceId, slug, sourceName, kind, title, sub, signedIn, detail, note) {
+    function codeLinkOption(sourceId, slug, sourceName, kind, title, sub, signedIn, detail, note, button = 'Get code', signOut = true) {
       return `
           <details class="espn-auth-option">
             <summary>
@@ -5113,8 +5133,8 @@
               <div class="amazon-autologin-panel">
                 <div class="amazon-autologin-header">
                   <button class="btn btn-run" type="button" id="${slug}-${kind}-btn-${sourceId}"
-                          onclick="codeLinkStart(${sourceId}, '${slug}', '${sourceName}', '${kind}')">${signedIn ? 'Sign in again' : 'Get code'}</button>
-                  ${signedIn ? `<button class="btn btn-cancel btn-sm" type="button"
+                          onclick="codeLinkStart(${sourceId}, '${slug}', '${sourceName}', '${kind}')">${signedIn ? 'Sign in again' : button}</button>
+                  ${signedIn && signOut ? `<button class="btn btn-cancel btn-sm" type="button"
                           onclick="codeLinkClear(${sourceId}, '${slug}', '${sourceName}', '${kind}', '${escapeHtml(title)}')">Sign out</button>` : ''}
                 </div>
                 <span class="amazon-status-text" id="${slug}-${kind}-status-${sourceId}">${escapeHtml(detail || '')}</span>
@@ -5140,6 +5160,11 @@
           statusEl.innerHTML = `<span style="color:var(--danger-soft)">${escapeHtml(d.error || 'Could not get a code.')}</span>`;
           return;
         }
+        if (d.state === 'success') {  // signed in without needing a code
+          statusEl.innerHTML = '<span style="color:var(--success-soft)">&#10003; Signed in — updating channels…</span>';
+          setTimeout(() => loadSourceConfig(sourceId, sourceName), 1500);
+          return;
+        }
         _codeLinkActive[sourceId] = slug;
         const row = document.getElementById(`config-panel-row-${sourceId}`);
         if (!row || row.style.display === 'none') { _codeLinkStop(sourceId); return; }  // closed meanwhile
@@ -5147,7 +5172,10 @@
           Go to <a href="${escapeHtml(d.url)}" target="_blank" rel="noopener">${escapeHtml(d.url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''))}</a>
           and enter <b style="font-size:1.4em;letter-spacing:.15em;font-family:monospace">${escapeHtml(d.code)}</b>
           <span style="color:var(--text-muted)">— waiting…</span>
-          <button class="btn btn-cancel btn-sm" type="button" onclick="codeLinkCancel(${sourceId}, '${slug}', '${kind}')">Cancel</button>`;
+          <button class="btn btn-cancel btn-sm" type="button" onclick="codeLinkCancel(${sourceId}, '${slug}', '${kind}')">Cancel</button>
+          <div class="code-link-qr" style="width:160px;height:160px;background:#fff;border-radius:6px;padding:6px;box-sizing:border-box;margin:0.5rem 0 0.3rem"></div>
+          <div style="color:var(--text-muted)">On a phone? Scan to open the page, then enter the code above.</div>`;
+        renderQrCode(statusEl.querySelector('.code-link-qr'), d.url);
         _codeLinkPoll(sourceId, slug, sourceName, kind);
       } catch (e) {
         statusEl.innerHTML = '<span style="color:var(--danger-soft)">Network error getting a code.</span>';
@@ -5240,15 +5268,53 @@
       const detail = info.signed_in
         ? `Signed in with ${info.provider || 'your TV provider'}` + (nets.length ? ` — includes ${nets.join(' and ')}` : ' — your package includes neither CBS nor CBS Sports Network')
         : (info.signin_error || '');
+      // One TV provider box. The choice only decides how to sign in: Hulu goes
+      // through the shared Hulu link, everyone else through CBS's code.
+      const providers = info.providers || [];
+      const preset = info.signed_in ? info.provider : info.tve_provider;
+      const picked = !preset ? '' : (providers.some(p => p.id === preset) ? preset : '_other');
+      const name = (providers.find(p => p.id === info.provider) || {}).name || info.provider;
+      const options = [['', 'Choose your TV provider'], ...providers.map(p => [p.id, p.name]), ['_other', 'Another provider']]
+        .map(([id, label]) => `<option value="${escapeHtml(id)}" ${id === picked ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('');
+      const signin = (kind, label) => `
+        <div class="amazon-autologin-panel">
+          <div class="amazon-autologin-header">
+            <button class="btn btn-run" type="button" id="cbs-sports-${kind}-btn-${sourceId}"
+                    onclick="codeLinkStart(${sourceId}, 'cbs-sports', 'cbs_sports', '${kind}')">${info.signed_in ? 'Sign in again' : label}</button>
+          </div>
+          <span class="amazon-status-text" id="cbs-sports-${kind}-status-${sourceId}"></span>
+        </div>`;
       return `
         <div class="config-title">CBS Sports Settings</div>
         <div class="config-subtitle" style="font-weight:600">Sign in</div>
         <div class="config-note">CBS Sports HQ, Golazo and the Champions League channel play without signing in.
           A TV-provider sign-in adds CBS Sports Network and CBS games from your local CBS station, if your package includes them.</div>
         <div class="espn-auth-options">
-          ${codeLinkOption(sourceId, 'cbs-sports', 'cbs_sports', 'tve', 'TV provider', 'CBS Sports Network and CBS games',
-                   info.signed_in, detail,
-                   'Get a code, enter it at cbssports.com/androidtv/activate on your phone or computer, then pick your TV provider and sign in. The sign-in lasts about 90 days.')}
+          <details class="espn-auth-option">
+            <summary>
+              <span class="espn-auth-label"><strong>TV provider</strong><small>CBS Sports Network and CBS games</small></span>
+              <span class="espn-auth-state ${info.signed_in ? 'signed-in' : ''}">${info.signed_in ? '&#10003; Signed in' : 'Not signed in'}</span>
+            </summary>
+            <div class="espn-auth-body">
+              ${detail ? `<div class="config-note">${escapeHtml(info.signed_in ? detail.replace(info.provider, name) : detail)}
+                ${info.signed_in ? `<button class="btn btn-cancel btn-sm" type="button"
+                  onclick="codeLinkClear(${sourceId}, 'cbs-sports', 'cbs_sports', 'tve', 'your TV provider')">Sign out</button>` : ''}</div>` : ''}
+              <div class="field" style="margin-bottom:0.6rem">
+                <select aria-label="TV provider" onchange="cbsPickProvider(${sourceId}, this.value)">${options}</select>
+              </div>
+              <div id="cbs-other-${sourceId}" ${picked && picked !== 'Hulu' ? '' : 'hidden'}>
+                <div class="config-note">Get a code and enter it at cbssports.com/androidtv/activate on your phone or computer,
+                  then pick your TV provider there too and sign in. The sign-in lasts about 90 days.</div>
+                ${signin('tve', 'Get code')}
+              </div>
+              <div id="cbs-hulu-${sourceId}" ${picked === 'Hulu' ? '' : 'hidden'}>
+                <div class="config-note">Uses the Hulu link FastChannels already has, if there is one.
+                  Otherwise you get a code to enter at hulu.com/activate.</div>
+                ${signin('hulu', 'Sign in')}
+                ${huluLinkLine(sourceId, 'cbs_sports', info.hulu)}
+              </div>
+            </div>
+          </details>
         </div>
         <div class="config-subtitle" style="margin-top:0.8rem">Game channels</div>
         <div class="config-note">Adds each CBS game in the next two days as a temporary channel (the CBS Sports app only carries
@@ -5261,32 +5327,39 @@
       const info = (cfg && cfg.paramount) || {};
       const detail = info.signed_in ? 'Signed in' : (info.signin_error || '');
       const showtime = info.showtime_available === true
-        ? 'Your plan includes Showtime, so Showtime East and West are added too.'
+        ? 'Includes Showtime East and West.'
         : (info.showtime_available === false
-            ? 'Your plan doesn\'t include Showtime. Showtime East and West are added if you upgrade.'
-            : 'Showtime East and West are added too if your plan includes Showtime.');
+            ? 'Showtime East and West aren\'t in your plan.'
+            : 'Showtime East and West too, if your plan has them.');
+      const localCbs = info.plan === 'premium'
+        ? 'Your local station as a 24/7 channel.'
+        : (info.plan === 'essential'
+            ? 'Each NFL game on your local station (Essential plan; Premium gets the station 24/7).'
+            : 'Premium: your local station 24/7. Essential: its NFL games.');
+      const option = (key, title, help, nested = false) => `
+          <label class="config-option${nested ? ' nested' : ''}">
+            <input type="checkbox" data-key="${key}"
+                   ${String(values[key] || 'false').toLowerCase() === 'true' ? 'checked' : ''}>
+            <span><strong>${title}</strong><small>${help}</small></span>
+          </label>`;
       return `
         <div class="config-title">Paramount+ Settings</div>
-        <div class="config-subtitle" style="font-weight:600">Sign in</div>
-        <div class="config-note">Needs a Paramount+ subscription, or a TV provider that includes Paramount+.
-          If you get Paramount+ through your TV provider, first connect the provider to your Paramount+ account
-          at paramountplus.com → Account → TV Provider.</div>
+        <div class="config-note">Needs a Paramount+ subscription. If yours comes with your TV provider, connect the
+          provider first at paramountplus.com → Account → TV Provider.</div>
         <div class="espn-auth-options">
           ${codeLinkOption(sourceId, 'paramount', 'paramount', 'account', 'Paramount+', 'Paramount+ account',
                    info.signed_in, detail,
                    'Get a code, enter it at paramountplus.com/activate/androidtv on your phone or computer, then sign in with your Paramount+ email and password.')}
         </div>
-        <div class="config-subtitle" style="margin-top:0.8rem">Match channels</div>
-        <div class="config-note">Live sports — UEFA, Serie A, EFL, UFC, rugby and more — as temporary event channels,
-          one per match in the next two days. They play in any player. Match channels retire an hour after the
-          stream window ends and are deleted a day later.</div>
-        ${_eventToggle('include_events', 'Include match channels', values)}
-        <div class="config-subtitle" style="margin-top:0.8rem">Paramount+ Channels</div>
-        <div class="config-note">Paramount+'s regular 24/7 channels with a full guide: South Park, SpongeBob, Paw Patrol,
-          CSI, Star Trek, RuPaul's Drag Race, sitcom, reality and movie channels. ${showtime}
-          These channels use DRM, so they play only through a DRM bridge (FastChannels Player or PrismCast)
-          and appear in the bridge playlists, not the standard one.</div>
-        ${_eventToggle('include_channels', 'Include Paramount+ Channels', values)}
+        <div class="config-options">
+          ${option('include_events', 'Match channels',
+                   'Live sports in the next two days, one temporary channel per match. Plays in any player.')}
+          ${option('include_local', 'Local CBS', `${localCbs} Plays in any player.`)}
+          ${option('include_channels', 'Paramount+ Channels',
+                   `24/7 channels such as South Park, CSI and movies. ${showtime} Needs a DRM bridge.`)}
+          ${option('prefix_channel_names', 'Add "Paramount+" to their names',
+                   'So "Movies" reads "Paramount+ Movies". Showtime keeps its name.', true)}
+        </div>
         ${_saveRow(sourceId)}`;
     }
     function renderHBOMaxConfig(sourceId, schema, values, cfg) {
@@ -5491,16 +5564,13 @@
     function renderHuluLiveConfig(sourceId, schema, values, cfg) {
       const info = (cfg && cfg.hulu_live) || {};
       let detail = info.signin_error || '';
-      if (info.signed_in) {
+      if (info.hulu && info.hulu.refused) {
+        detail = 'Hulu no longer accepts the saved link. Get a new code.';
+      } else if (info.signed_in) {
         detail = info.live_tv === false
           ? 'Signed in, but this Hulu account doesn\'t include Live TV.'
-          : 'Signed in' + (info.max_streams ? ` — up to ${info.max_streams} streams at once on this plan` : '');
+          : 'Linked' + (info.max_streams ? ` — up to ${info.max_streams} streams at once on this plan` : '');
       }
-      const copy = (!info.signed_in && info.tve_link_available) ? `
-        <div class="config-note" style="margin-top:0.6rem">Your TV Everywhere sign-in already has Hulu linked.
-          <button class="btn btn-run btn-sm" type="button" id="hulu-live-copy-btn-${sourceId}"
-                  onclick="huluLiveCopyTve(${sourceId})">Use that Hulu sign-in</button>
-          <span class="amazon-status-text" id="hulu-live-copy-status-${sourceId}"></span></div>` : '';
       const loc = info.home_latlon ? ` (${escapeHtml(String(info.home_latlon.lat))}, ${escapeHtml(String(info.home_latlon.long))})` : '';
       return `
         <div class="config-title">Hulu + Live TV Settings</div>
@@ -5511,9 +5581,10 @@
         <div class="espn-auth-options">
           ${codeLinkOption(sourceId, 'hulu-live', 'hulu_live', 'account', 'Hulu', 'Hulu account',
                    info.signed_in, detail,
-                   'Get a code, then go to hulu.com/activate on your phone or computer, sign in to Hulu and enter it.')}
+                   'Get a code, then go to hulu.com/activate on your phone or computer, sign in to Hulu and enter it.',
+                   'Get code', false)}
         </div>
-        ${copy}
+        ${huluLinkLine(sourceId, 'hulu_live', info.hulu)}
         <div class="config-subtitle" style="margin-top:0.8rem">Home location</div>
         <div class="fields-grid">
           <div class="field">
@@ -5527,25 +5598,26 @@
         ${_saveRow(sourceId)}`;
     }
 
-    async function huluLiveCopyTve(sourceId) {
-      const btn = document.getElementById(`hulu-live-copy-btn-${sourceId}`);
-      const statusEl = document.getElementById(`hulu-live-copy-status-${sourceId}`);
-      btn.disabled = true;
-      statusEl.innerHTML = '<span style="color:var(--text-muted)">Signing in…</span>';
-      try {
-        const r = await fetch(`/api/sources/${sourceId}/hulu-live-link/copy-tve`, { method: 'POST' });
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) {
-          statusEl.innerHTML = `<span style="color:var(--danger-soft)">${escapeHtml(d.error || 'Sign-in failed.')}</span>`;
-          return;
-        }
-        statusEl.innerHTML = '<span style="color:var(--success-soft)">&#10003; Signed in — updating channels…</span>';
-        setTimeout(() => loadSourceConfig(sourceId, 'hulu_live'), 1500);
-      } catch (e) {
-        statusEl.innerHTML = '<span style="color:var(--danger-soft)">Network error.</span>';
-      } finally {
-        btn.disabled = false;
-      }
+    function cbsPickProvider(sourceId, provider) {
+      _codeLinkStop(sourceId);  // a code for the other way of signing in is no use now
+      for (const kind of ['tve', 'hulu']) document.getElementById(`cbs-sports-${kind}-status-${sourceId}`).innerHTML = '';
+      document.getElementById(`cbs-hulu-${sourceId}`).hidden = provider !== 'Hulu';
+      document.getElementById(`cbs-other-${sourceId}`).hidden = !provider || provider === 'Hulu';
+    }
+
+    // The one Hulu link, shared by Hulu + Live TV, TV Everywhere and CBS.
+    function huluLinkLine(sourceId, sourceName, hulu) {
+      if (!hulu || !hulu.linked) return '';
+      return `<div class="config-note" style="margin-top:0.6rem">
+          Hulu is linked. Hulu + Live TV, TV Everywhere and CBS use the same link.
+          <button class="btn btn-cancel btn-sm" type="button" onclick="huluUnlink(${sourceId}, '${sourceName}')">Unlink Hulu</button></div>`;
+    }
+
+    async function huluUnlink(sourceId, sourceName) {
+      if (!confirm('Unlink Hulu? TV Everywhere, Hulu + Live TV and CBS all stop using this Hulu sign-in.')) return;
+      const r = await fetch('/api/hulu-link', { method: 'DELETE' }).catch(() => null);
+      if (!r || !r.ok) alert('Could not unlink Hulu.');
+      loadSourceConfig(sourceId, sourceName);
     }
 
     function renderNsnConfig(sourceId, schema, values, cfg) {
@@ -6009,7 +6081,10 @@
           if (_foxOneLoginSourceId !== sourceId) return;
           if (d.run_id === runId) {
             if (d.state === 'waiting' && d.url) {
-              status.textContent = 'Waiting for you to sign in…';
+              status.textContent = d.message === 'Link your Hulu account' ? 'Link your Hulu account…' : 'Waiting for you to sign in…';
+              // Some sign-ins (Hulu) also need a code typed on that page.
+              document.getElementById('foxone-link-code-row').style.display = d.code ? '' : 'none';
+              document.getElementById('foxone-link-code').textContent = d.code || '';
               const a = document.getElementById('foxone-link-url');
               if (a.getAttribute('href') !== d.url) {
                 a.setAttribute('href', d.url);
@@ -6017,6 +6092,10 @@
                 renderQrCode(document.getElementById('foxone-link-qr'), d.url);
               }
               panel.style.display = 'block';
+            } else if (d.state === 'waiting') {
+              // Nothing to open (signing in through the linked Hulu device).
+              panel.style.display = 'none';
+              status.textContent = 'Signing in…';
             } else if (d.state === 'starting' && (d.queue_notice || Date.now() - startedAt > 10000)) {
               status.textContent = d.queue_notice || 'Waiting for the background worker to pick this up…';
             } else if (d.state === 'success' || d.state === 'error') {

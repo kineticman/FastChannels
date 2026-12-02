@@ -44,6 +44,7 @@ from . import (CHROME_BIN, DAEMON_HOST, DAEMON_PORT, PROFILES_DIR, HOME_DIR,
                INCOMPATIBLE_SOURCES, QUALITY_PRESETS, SESSION_ROOT, WATCH_BASE,
                GPU_BITRATE_FACTOR, is_restricted_error, mark_restricted, read_config, read_status,
                render_node, gpu_choices, supported_platform, COLD_IDLE_SECONDS,
+               deb_arch, docker_desktop_vm, no_gpu_reason,
                STARTUP_PRESETS,
                WSL_MESA_MIN_MAJOR, WSL_VAAPI_ENV, wsl_gpu, wsl_libs_present)
 from . import installer
@@ -62,6 +63,8 @@ PULSE_START_SECONDS = 30   # generous: a 2-core NAS is slow right after an insta
 POOL_RETRY_SECONDS = 60    # after a failed pool start, doubling up to 10 minutes
 PREEMPT_IDLE_SECONDS = 6   # unpolled this long + another channel wants the tuner = client is gone
 STALL_RELOAD_SECONDS = 20
+_STALL_STATE_KEYS = ('current_time', 'decoded', 'dropped', 'ready_state', 'paused', 'muted', 'buffer_s',
+                     'video_size', 'keys')
 GPU_STALL_SECONDS = 15      # GPU ffmpeg alive but no frame out this long = driver hang
 FAILED_SESSION_TTL = 60
 NICE_CHROME = 5
@@ -319,6 +322,8 @@ def detect_encoder(uid: int, gid: int, setting: str) -> dict:
     """
     if setting == 'cpu':
         return {'kind': 'x264', 'reason': 'CPU only (set on the Bridge page)'}
+    if no_gpu_reason():
+        return {'kind': 'x264', 'reason': no_gpu_reason()}
     reasons = []
     device = render_node()
     if _nvenc_only(device):
@@ -751,25 +756,72 @@ def _vainfo_report(uid: int, gid: int, node: str | None, on_wsl: bool) -> tuple[
     return _fact('vainfo', 'fail', 'this GPU/driver lists NO H.264 encoder, so GPU encoding can\'t work on it'), entry
 
 
+def _host_fact(kernel: str) -> dict:
+    # ARM kernels give no "model name", so name the architecture instead.
+    cpu = next((l.split(':', 1)[1].strip() for l in _read('/proc/cpuinfo').splitlines()
+                if l.startswith('model name')), '')
+    if deb_arch() == 'arm64':
+        cpu = f'ARM64 {cpu}'.strip()
+    cpu_max = _read('/sys/fs/cgroup/cpu.max').split()
+    cpu_cap = ''
+    if len(cpu_max) == 2 and cpu_max[0].isdigit():
+        cpu_cap = f', limited to {int(cpu_max[0]) / int(cpu_max[1]):.1f} cores'
+    system = ('Windows (Docker Desktop / WSL2)' if 'microsoft' in kernel.lower()
+              else 'Docker Desktop VM' if docker_desktop_vm() else 'Linux')
+    return _fact('Host', 'info', f'{system} · {cpu or "unknown CPU"} · {os.cpu_count() or "?"} cores{cpu_cap}')
+
+
+def _diagnose_cpu_only(uid: int, gid: int, reason: str) -> dict:
+    """diagnose_gpu() where no GPU can be used (no_gpu_reason): the setup facts and
+    the CPU speed test, with no GPU checks to fail and no GPU lines to suggest."""
+    from . import read_config
+    cfg = read_config()
+    kernel = _read('/proc/version')
+    facts = [_host_fact(kernel), *_memory_facts(int(cfg.get('max_tuners') or 1)),
+             *_environment_facts(kernel), *_setup_facts(cfg, None)]
+    # A virtual machine's "pass the GPU through" advice doesn't apply here.
+    facts = [f for f in facts if f['label'] not in ('Container type', 'Driver packages')]
+    facts.append(_fact('GPU', 'info', f'not used: {reason}'))
+    facts.append(_fact('FFmpeg', 'info', _first_line(['ffmpeg', '-version']) or 'not found'))
+    with SERVICE.lock:
+        pool_error, tuner_states = SERVICE.pool_error, [t.state for t in SERVICE.tuners]
+        playing = sum(1 for x in SERVICE.sessions.values() if x.state in ('tuning', 'live'))
+    trace = []
+    if pool_error:
+        facts.append(_fact('Tuners', 'fail', f"couldn't start: {pool_error}"))
+        trace.append({'test': 'PulseAudio log', 'ok': False, 'show': True,
+                      'output': '\n'.join(_pulse_log(20)) or '(PulseAudio wrote nothing)'})
+    else:
+        facts.append(_fact('Tuners', 'ok' if tuner_states else 'info',
+                           ', '.join(tuner_states) or 'none running (Built-in Capture is off or still starting)'))
+    ok, err = _try_encoder(uid, gid, [], _session_test_args({'kind': 'x264'}),
+                           frames=180, rate=60, record=False)
+    if ok and _speed(err):
+        note = f' (measured with {playing} playing, so it reads low)' if playing else ''
+        facts.append(_fact('Speed: CPU', 'info', f'{_speed(err):.1f}x real time at 720p60 (x264){note}'))
+    result = {'kind': 'x264', 'reason': reason}
+    hint = (f"The tuners couldn't start: {pool_error}. Copy this report when asking for help." if pool_error
+            else f'{reason}, so video is encoded on the CPU. There is nothing to fix. '
+                 'If your compose file passes in a GPU, you can remove those lines.')
+    return {'facts': facts, 'tests': trace, 'tuners_running': bool(tuner_states) and not pool_error,
+            'result': result, 'in_use': result, 'hint': hint, 'log': _recent_gpu_log(),
+            'choose': [], 'choose_intro': '', 'help': [], 'gpu_unavailable': reason}
+
+
 def diagnose_gpu(uid: int, gid: int) -> dict:
     """Everything needed to answer "why isn't my GPU used": what reached the container,
     what's installed, every test encode with FFmpeg's own output, and a speed test.
     Reruns the same detection a pool start does, but never changes the encoder in use."""
     global _trace
     from . import gpu_info, read_config
+    if no_gpu_reason():
+        return _diagnose_cpu_only(uid, gid, no_gpu_reason())
     cfg = read_config()
     setting = cfg.get('encoder', 'auto')
     facts = []
     kernel = _read('/proc/version')
     on_wsl = wsl_gpu()
-    cpu = next((l.split(':', 1)[1].strip() for l in _read('/proc/cpuinfo').splitlines()
-                if l.startswith('model name')), '')
-    cpu_max = _read('/sys/fs/cgroup/cpu.max').split()
-    cpu_cap = ''
-    if len(cpu_max) == 2 and cpu_max[0].isdigit():
-        cpu_cap = f', limited to {int(cpu_max[0]) / int(cpu_max[1]):.1f} cores'
-    facts.append(_fact('Host', 'info', ('Windows (Docker Desktop / WSL2)' if 'microsoft' in kernel.lower() else 'Linux')
-                       + f' · {cpu or "unknown CPU"} · {os.cpu_count() or "?"} cores{cpu_cap}'))
+    facts.append(_host_fact(kernel))
     facts += _memory_facts(int(cfg.get('max_tuners') or 1))
     facts += _environment_facts(kernel)
     facts += _setup_facts(cfg, render_node())
@@ -1660,6 +1712,7 @@ class Session:
     def _watch(self) -> None:
         """Keep the session healthy until it's stopped or goes idle."""
         last_time, last_progress, last_reload = None, time.monotonic(), 0.0
+        last_decoded, last_frame_at = None, time.monotonic()
         while not self._stop.wait(5):
             on_gpu = self.encoder.get('kind') in ('vaapi', 'nvenc')
             if self.ffmpeg and self.ffmpeg.poll() is not None:
@@ -1690,15 +1743,28 @@ class Session:
             now = time.monotonic()
             if ct is not None and ct != last_time:
                 last_time, last_progress = ct, now
-            stalled = now - last_progress > STALL_RELOAD_SECONDS
-            if (st.get('state') == 'error' or stalled) and now - last_reload > 60:
+            # Experimental: the clock can keep running while no new video is decoded
+            # (an Amazon channel sat on one silent frame for 41 min, 2026-11-28; not
+            # yet known whether its frame count stopped too).
+            decoded = st.get('decoded')
+            if decoded is None or decoded != last_decoded:
+                last_decoded, last_frame_at = decoded, now
+            if st.get('state') == 'error':
+                problem = 'page error: ' + str(st.get('error'))
+            elif now - last_progress > STALL_RELOAD_SECONDS:
+                problem = 'video stalled'
+            elif now - last_frame_at > STALL_RELOAD_SECONDS:
+                problem = 'video frames stopped while the clock kept running'
+            else:
+                problem = None
+            if problem and now - last_reload > 60:
                 self.reloads += 1
-                last_reload = last_progress = self._last_reload_at = now
+                last_reload = last_progress = last_frame_at = self._last_reload_at = now
                 self._page_samples.clear()
                 logger.warning('[capture] session %s channel %s %s — reloading page (reload #%d)',
-                               self.id, self.channel_id,
-                               'page error: ' + str(st.get('error')) if st.get('state') == 'error' else 'video stalled',
-                               self.reloads)
+                               self.id, self.channel_id, problem, self.reloads)
+                logger.warning('[capture] session %s page state before reload: %s', self.id,
+                               ' '.join(f'{k}={st.get(k)}' for k in _STALL_STATE_KEYS) if st else 'no answer')
                 try:
                     _navigate(self.tuner.cdp_port, self.watch_url)
                 except Exception as e:
@@ -1772,7 +1838,7 @@ class CaptureService:
             if action == 'intel-standard' and not installer.intel_state().get('newer'):
                 return False, 'The standard driver is already in use.'
             if action in ('install', 'update-chrome') and not supported_platform():
-                return False, 'Google Chrome for Linux is only available on amd64 (x86_64).'
+                return False, 'Google Chrome for Linux is only available on 64-bit Intel, AMD and ARM.'
             self.busy_action = action
         threading.Thread(target=self._run_action, args=(action,), daemon=True).start()
         return True, 'started'

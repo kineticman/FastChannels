@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Station Availability — FastChannels</title>
+  <style>
+    html { font-size: 17px; }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    nav {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 2rem;
+      display: flex;
+      align-items: center;
+      gap: 2rem;
+      min-height: 56px;
+      flex-wrap: wrap;
+    }
+    nav .version { margin-left: auto; color: var(--text-muted); font-size: 0.75rem; }
+    nav h1 { color: var(--accent); font-size: 1.2rem; font-weight: 700; }
+    nav a { color: var(--text-soft); text-decoration: none; font-size: 0.9rem; }
+    nav a:hover { color: var(--text); }
+    nav a.active { color: var(--accent); font-weight: 600; }
+    .page { padding: 2rem 1.25rem 3rem; }
+    h1.title { font-size: 1.75rem; margin-bottom: 0.4rem; }
+    .beta { font-size: 0.7rem; font-weight: 600; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 0.1rem 0.5rem; vertical-align: middle; }
+    .subtitle { color: var(--text-soft); line-height: 1.55; max-width: 780px; margin-bottom: 1.25rem; }
+    form.filters { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; margin-bottom: 1rem; }
+    form.filters label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.75rem; color: var(--text-muted); }
+    input[type=search], select, button { font: inherit; font-size: 0.85rem; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 0.35rem 0.5rem; }
+    button { cursor: pointer; }
+    details { margin-bottom: 1rem; }
+    summary { cursor: pointer; color: var(--text-soft); font-size: 0.9rem; margin-bottom: 0.5rem; }
+    .picks { display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; font-size: 0.85rem; }
+    table { border-collapse: separate; border-spacing: 0; font-size: 0.8rem; }
+    th, td { border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 0.35rem 0.6rem; text-align: left; vertical-align: top; }
+    th { background: var(--surface); }
+    td.num, th.num { text-align: right; }
+    .wrap { overflow: auto; max-height: 80vh; border: 1px solid var(--border); border-radius: 8px; }
+    .map { width: auto; }
+    .map th, .map td { border: 0; padding: 1px; }
+    .map thead th { position: sticky; top: 0; z-index: 2; background: var(--bg); vertical-align: bottom; }
+    .map th.src { width: 26px; height: 215px; text-align: center; }
+    .map th.src span { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; max-height: 210px; overflow: hidden; font-weight: 400; font-size: 0.7rem; }
+    .map th.src a { color: var(--text); text-decoration: none; }
+    .map th.who { position: sticky; left: 0; z-index: 1; background: var(--bg); min-width: 150px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 0.6rem; vertical-align: middle; }
+    .map thead th.who { z-index: 3; vertical-align: bottom; padding-bottom: 0.4rem; }
+    .map th.src a.picked { color: var(--accent); }
+    .map th.src a.picked span { font-weight: 700; }
+    .map tbody tr:hover > * { background: var(--surface); }
+    .sq { display: inline-block; width: 24px; height: 22px; padding: 0; border: 0; border-radius: 4px; font: 700 8px/22px system-ui, sans-serif; text-align: center; vertical-align: middle; color: #08131f; }
+    button.sq { cursor: pointer; padding: 0; font: 700 8px/22px system-ui, sans-serif; border: 0; border-radius: 4px; color: #08131f; }
+    .sq.ok, button.sq.ok { background: #4ade80; } .sq.info, button.sq.info { background: #38bdf8; }
+    .sq.warn, button.sq.warn { background: #fbbf24; } .sq.bad, button.sq.bad { background: #f87171; font-size: 13px; }
+    .sq.none { background: var(--border); opacity: 0.35; }
+    .sq.off { opacity: 0.35; }
+    .sq.best { box-shadow: inset 0 0 0 2px #fde047, 0 0 0 1px #a16207; }
+    /* Desktop: the map takes the window. Squares widen to share the spare width. */
+    @media (min-width: 701px) {
+      /* Leave room for the sticky nav so the source names stay in view. */
+      .wrap { max-height: calc(100vh - 72px); scroll-margin-top: 64px; }
+      .map { width: 100%; }
+      .map th.who { width: 1%; }
+      .map td { text-align: center; }
+      .map tbody .sq { width: 100%; min-width: 24px; max-width: 72px; }
+    }
+    .legend { display: flex; flex-wrap: wrap; gap: 0.35rem 1.1rem; font-size: 0.8rem; color: var(--text-soft); margin: 0.5rem 0; }
+    .legend a, table a { color: var(--accent); }
+    #detail { position: fixed; right: 1rem; bottom: 1rem; z-index: 20; width: min(340px, calc(100vw - 2rem)); max-height: 60vh; overflow: auto; background: var(--surface); border: 1px solid var(--accent); border-radius: 10px; padding: 0.8rem; font-size: 0.85rem; box-shadow: 0 8px 30px rgba(0,0,0,0.35); }
+    #detail > button { float: right; }
+    #detail > div { margin-top: 0.4rem; } #detail a { color: var(--accent); }
+    .muted { color: var(--text-muted); font-weight: 400; }
+    form.filters details { margin: 0; }
+    details.more[open] { width: 100%; }
+    .row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; }
+    .pager { display: flex; gap: 1rem; align-items: center; margin: 0.75rem 0; font-size: 0.85rem; color: var(--text-soft); }
+    .pager a { color: var(--accent); }
+    @media (max-width: 700px) { nav { padding: 0.5rem 1rem; gap: 0.75rem; } nav .version { margin-left: 0; width: 100%; order: 99; } .page { padding: 1.25rem 1rem 2rem; }
+      .map th.who { min-width: 110px; max-width: 120px; } }
+  </style>
+  {% include 'admin/_theme_head.html' %}
+</head>
+<body>
+  {% include 'admin/_nav.html' %}
+  {% macro select(name, label, options) -%}
+  <label>{{ label }}
+    <select name="{{ name }}">
+      {% for value, text in options %}<option value="{{ value }}" {% if f.get(name, '') == value %}selected{% endif %}>{{ text }}</option>{% endfor %}
+    </select>
+  </label>
+  {%- endmacro %}
+
+  <div class="page">
+    <h1 class="title">Station Availability <span class="beta">Beta</span></h1>
+    <p class="subtitle">Which sources carry each station, from data already stored.</p>
+    <details>
+      <summary>How to read this</summary>
+      <p class="subtitle">
+        One row per station, one square per source that has it. Hover a square for details, or click it to keep them on screen
+        with a link to the channel. Click a source name at the top to see only its stations; choose two or more under Sources to compare just those.
+        Stations are matched by name and Gracenote ID, so check matches before acting.
+        Only working copies count toward "on 2+ sources" and "only here". A working square doesn't mean the stream was just tested.
+        The number is the resolution the source advertises; many channels have none, so the yellow ring is the best of those known.
+      </p>
+    </details>
+
+    <form class="filters" method="get">
+      <label>Search <input type="search" name="search" value="{{ f.get('search', '') }}"></label>
+      <label>Show
+        <select name="scope">
+          <option value="shared" {% if scope == 'shared' %}selected{% endif %}>On 2+ sources</option>
+          <option value="unique" {% if scope == 'unique' %}selected{% endif %}>On 1 source only</option>
+          <option value="all" {% if scope == 'all' %}selected{% endif %}>All stations</option>
+        </select>
+      </label>
+      <label>Channels
+        <select name="kind">
+          <option value="linear" {% if kind == 'linear' %}selected{% endif %}>Linear</option>
+          <option value="events" {% if kind == 'events' %}selected{% endif %}>Events</option>
+          <option value="all" {% if kind == 'all' %}selected{% endif %}>All</option>
+        </select>
+      </label>
+      <button type="submit">Apply</button>
+      <a class="muted" href="/admin/reports/station-availability">Reset</a>
+      {% set ns = namespace(n=0) %}
+      {% for key in ['category','language','country','sport','feed','enabled','gracenote','resolution'] %}{% if f.get(key) %}{% set ns.n = ns.n + 1 %}{% endif %}{% endfor %}
+      <details class="more" {% if ns.n %}open{% endif %}>
+        <summary>More filters{% if ns.n %} ({{ ns.n }}){% endif %}</summary>
+        <div class="row">
+      <label>Category
+        <select name="category">
+          <option value="">Any</option>
+          {% for v in categories %}<option value="{{ v }}" {% if v in selected_categories %}selected{% endif %}>{{ v }}</option>{% endfor %}
+        </select>
+      </label>
+      {% for name, label, values in [('language', 'Language', languages), ('country', 'Country', countries), ('sport', 'Sport', sports)] %}
+      <label>{{ label }}
+        <select name="{{ name }}">
+          <option value="">Any</option>
+          {% for v in values %}<option value="{{ v }}" {% if f.get(name) == v %}selected{% endif %}>{{ v }}</option>{% endfor %}
+        </select>
+      </label>
+      {% endfor %}
+      <label>Feed
+        <select name="feed">
+          <option value="">Any</option>
+          {% for feed in feeds %}<option value="{{ feed.slug }}" {% if f.get('feed') == feed.slug %}selected{% endif %}>{{ feed.name }}</option>{% endfor %}
+        </select>
+      </label>
+      {{ select('enabled', 'Enabled', [('', 'Any'), ('1', 'Enabled'), ('0', 'Disabled')]) }}
+      {{ select('gracenote', 'Gracenote ID', [('', 'Any'), ('1', 'Has one'), ('0', 'Missing')]) }}
+      {{ select('resolution', 'Resolution', [('', 'Any'), ('4k', '4K'), ('fhd', 'Full HD'), ('hd', 'HD'), ('sd', 'SD')]) }}
+        </div>
+      </details>
+      <details class="more">
+        <summary>Sources{% if picked %} ({{ picked|length }} chosen){% endif %}</summary>
+        <div class="picks">
+          {% for name, label in source_labels.items()|sort(attribute='1') %}
+          <label style="flex-direction:row"><input type="checkbox" name="cols" value="{{ name }}" {% if name in picked %}checked{% endif %}> {{ label }}</label>
+          {% endfor %}
+        </div>
+      </details>
+    </form>
+
+    <details>
+      <summary>Per-source summary</summary>
+      <table>
+        <thead><tr><th>Source</th><th class="num">Stations</th><th class="num">Only on this source</th><th class="num" title="Of those, stations you have enabled: what you would lose by dropping the source">Only here and enabled</th></tr></thead>
+        <tbody>
+          {% for s in summary_rows %}
+          <tr><td>{{ s.label }}</td><td class="num"><a href="?scope=all&kind={{ kind }}&cols={{ s.name|urlencode }}">{{ s.stations }}</a></td><td class="num"><a href="?scope=unique&kind={{ kind }}&cols={{ s.name|urlencode }}">{{ s.unique }}</a></td><td class="num">{{ s.unique_on }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </details>
+
+    {% macro pager() %}
+    <div class="pager">
+      <span>{{ total }} station{{ '' if total == 1 else 's' }}</span>
+      {% if page > 1 %}<a href="?{{ base_qs }}&page={{ page - 1 }}">Previous</a>{% endif %}
+      <span>Page {{ page }} of {{ pages }}</span>
+      {% if page < pages %}<a href="?{{ base_qs }}&page={{ page + 1 }}">Next</a>{% endif %}
+    </div>
+    {% endmacro %}
+    {% macro square(tone, working, enabled=true, best=false, mark='') -%}
+    <span class="sq {{ 'bad' if not working else tone }}{% if not enabled %} off{% endif %}{% if best %} best{% endif %}">{{ mark if working else '×' }}</span>
+    {%- endmacro %}
+    <div class="legend">
+      <span>{{ square('ok', true) }} Working</span>
+      <span>{{ square('info', true) }} {{ 'Needs bridge' if ui.show_drm else 'Limited' }}</span>
+      <span>{{ square('warn', true) }} At risk or pending</span>
+      <span>{{ square('bad', false) }} Not working</span>
+      <span>{{ square('ok', true, false) }} Disabled by you</span>
+      <span>{{ square('ok', true, true, true, '1080') }} Best known resolution</span>
+    </div>
+    {% if picked %}<p class="muted legend">{% if picked|length == 1 %}Showing stations on one source, listed first.{% else %}Comparing your chosen sources.{% endif %} <a href="?{{ unpicked_qs }}">Show all sources</a></p>{% endif %}
+    {{ pager() }}
+
+    {% if grid %}
+    <div class="wrap">
+      <table class="map">
+        <thead>
+          <tr><th class="who">Station</th>{% for c in columns %}<th class="src"><a href="?{{ unpicked_qs }}&cols={{ c|urlencode }}" title="Show stations on {{ source_labels[c] }}"{% if c in picked %} class="picked"{% endif %}><span>{{ source_labels[c] }}</span></a></th>{% endfor %}</tr>
+        </thead>
+        <tbody>
+          {% for row in grid %}
+          <tr>
+            <th scope="row" class="who" title="{{ row.name }}{% if row.other_names %} - also named {{ row.other_names|join(', ') }}{% endif %}">{{ row.name }}{% if row.hidden %} <span class="muted" title="Also on {{ row.hidden|join(', ') }}">+{{ row.hidden|length }}</span>{% endif %}</th>
+            {% for c in columns %}
+            <td>
+              {%- set copies = row.cells.get(c) %}
+              {%- if copies %}{% set top = copies[0] %}
+              <button type="button" class="sq {{ 'bad' if not top.working else top.tone }}{% if not top.enabled %} off{% endif %}{% if top.best %} best{% endif %}"
+                data-station="{{ row.name }}" data-source="{{ c }}"
+                data-copies='{{ copies|tojson }}'
+                title="{% for x in copies %}{{ x.source_label }}: {{ x.name }} - {{ x.status }}, {{ x.resolution or 'resolution unknown' }}{% if not x.enabled %}, disabled{% endif %}{% if not loop.last %}&#10;{% endif %}{% endfor %}">{{ top.mark if top.working else '×' }}</button>
+              {%- else %}<span class="sq none"></span>{% endif -%}
+            </td>
+            {% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {{ pager() }}
+    {% else %}
+    <p class="muted">No stations match.</p>
+    {% endif %}
+    <div id="detail" hidden></div>
+    <script>
+      (function () {
+        var box = document.getElementById('detail');
+        function el(tag, text) { var e = document.createElement(tag); if (text) e.textContent = text; return e; }
+        document.addEventListener('click', function (ev) {
+          var sq = ev.target.closest('button.sq');
+          if (!sq) { if (!box.contains(ev.target)) box.hidden = true; return; }
+          var copies = JSON.parse(sq.dataset.copies);
+          var close = el('button', 'Close');
+          close.type = 'button';
+          close.onclick = function () { box.hidden = true; };
+          box.replaceChildren(close, el('strong', sq.dataset.station), el('div', copies[0].source_label));
+          copies.forEach(function (c) {
+            var line = el('div');
+            var link = el('a', c.name + (c.country ? ' (' + c.country + ')' : ''));
+            link.href = '/admin/channels?source=' + encodeURIComponent(c.source) + '&search=' + encodeURIComponent(c.name);
+            line.append(link, el('div', [c.status, c.resolution || 'resolution unknown', c.enabled ? 'enabled' : 'disabled'].join(' · ')));
+            box.append(line);
+          });
+          box.hidden = false;
+        });
+        document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') box.hidden = true; });
+      })();
+    </script>
+  </div>
+  {% include 'admin/_update_modal.html' %}
+</body>
+</html>
