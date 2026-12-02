@@ -5,6 +5,7 @@ import logging
 import re
 import time
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any
@@ -256,6 +257,17 @@ class FreecastScraper(BaseScraper):
         r.raise_for_status()
         return r.json()
 
+    @staticmethod
+    def _category_counts(rows: list) -> dict[str, int]:
+        return dict(Counter(str(r.get('category_slug') or 'none') for r in rows if isinstance(r, dict)))
+
+    def _log_category_drop(self, rows: list) -> None:
+        """Debug detail on which categories a short list is missing."""
+        good = self.cache.get('channel_row_categories') or {}
+        now = self._category_counts(rows)
+        parts = [f'{slug} {now.get(slug, 0)}/{good.get(slug, 0)}' for slug in sorted(set(good) | set(now))]
+        logger.debug('[freecast] short list by category (returned/last good): %s', ', '.join(parts))
+
     def _fetch_channel_rows(self) -> list:
         """Fetch the channel list, re-trying when it comes back far smaller than
         the last good one. The endpoint occasionally returns a truncated list
@@ -272,9 +284,11 @@ class FreecastScraper(BaseScraper):
                 raise RuntimeError('FreeCast channel list returned unexpected payload')
             if not last or len(rows) >= last * _CHANNEL_SHRINK_FLOOR:
                 self._update_cache('channel_row_count', len(rows))
+                self._update_cache('channel_row_categories', self._category_counts(rows))
                 return rows
             logger.warning('[freecast] channel list returned %d rows, last good was %d (attempt %d/%d)',
                            len(rows), last, attempt + 1, _CHANNEL_FETCH_TRIES)
+            self._log_category_drop(rows)
             if attempt + 1 < _CHANNEL_FETCH_TRIES:
                 time.sleep(5 * (attempt + 1))
         raise ScrapeSkipError(f'FreeCast channel list looks truncated ({len(rows)} rows vs {last} last time); '
