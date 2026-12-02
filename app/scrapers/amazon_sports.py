@@ -522,6 +522,16 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
                     entities = data.get('entities')
                     if not isinstance(entities, list):
                         raise RuntimeError('Amazon sports pagination changed shape')
+                    if debug and (attempt or not entities):
+                        # What Amazon says about an empty page, and whether a
+                        # retry brought back anything not already listed.
+                        new_events = sum(1 for e in entities if e.get('entityType') == 'EVENT'
+                                         and e.get('titleID') not in listed)
+                        logger.info('[amazon-sports debug] %s @%d try %d: %d entities (%d new events), '
+                                    'hasMoreItems=%s nextIndex=%s estimatedTotal=%s listed=%d metadata=%s',
+                                    title, index, attempt, len(entities), new_events, data.get('hasMoreItems'),
+                                    data.get('startIndex'), container.get('estimatedTotal'), len(listed),
+                                    json.dumps(data.get('metadata'))[:600])
                     if entities or not data.get('hasMoreItems'):
                         break
                 add_entities(entities)
@@ -573,7 +583,8 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
             else:
                 raise RuntimeError('Amazon sports pagination exceeded page limit')
             if debug:
-                logger.info('[amazon-sports debug] %s pages %s, %d events', title, ' '.join(steps), len(listed))
+                logger.info('[amazon-sports debug] %s pages %s, %d events, estimatedTotal=%s',
+                            title, ' '.join(steps), len(listed), container.get('estimatedTotal'))
         if not events:
             if debug:
                 _log_page(response, containers)
