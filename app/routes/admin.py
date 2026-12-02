@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 import os
 import math
@@ -2284,16 +2284,25 @@ def _station_cell_status(row, show_drm: bool) -> tuple[str, str]:
     return 'Active', 'ok'
 
 
-def _station_cell_resolution(stream_info) -> str:
-    si = stream_info or {}
-    text = si.get('max_resolution') or ''
-    if not text:
-        return ''
-    if si.get('resolution_estimated'):
-        text = '~' + text
-    if si.get('video_codec') == 'hevc':
-        text += ' HEVC'
-    return text
+def _station_square(row, show_drm: bool, source_label: str) -> dict:
+    """One source's copy of a station, as a square on the report's map."""
+    label, tone = _station_cell_status(row, show_drm)
+    si = row.stream_info or {}
+    height = si.get('max_height') or 0
+    resolution = ''
+    if height:
+        resolution = f'{height}p'
+        if si.get('resolution_estimated'):
+            resolution = '~' + resolution
+        if si.get('video_codec') == 'hevc':
+            resolution += ' HEVC'
+    return {
+        'source': row.source_name, 'source_label': source_label, 'name': row.name,
+        'country': row.country, 'enabled': row.is_enabled, 'tone': tone, 'status': label,
+        'resolution': resolution, 'height': height,
+        'mark': ('4K' if height >= 2160 else str(height)) if height else '',
+        'working': bool(row.is_active and not row.disable_reason),
+    }
 
 
 def _station_filter_ids(args) -> set[int] | None:
@@ -2377,7 +2386,9 @@ def station_availability_report():
     for members in group_stations(rows, _canonical_duplicate_name):
         if matching is not None and not any(m.id in matching for m in members):
             continue
-        stations.append((station_name(members), members, {m.source_name for m in members}))
+        # Only working copies count as carrying a station; dead ones still get a cell.
+        working = {m.source_name for m in members if m.is_active and not m.disable_reason}
+        stations.append((station_name(members), members, working))
     stations.sort(key=lambda s: s[0].casefold())
 
     # Counted before the scope and column choices, so it answers "what would I
@@ -2390,7 +2401,7 @@ def station_availability_report():
         if len(sources) == 1:
             entry = summary[next(iter(sources))]
             entry['unique'] += 1
-            if any(m.is_enabled for m in members):
+            if any(m.is_enabled and m.is_active and not m.disable_reason for m in members):
                 entry['unique_on'] += 1
     summary_rows = sorted((e for e in summary.values() if e['stations']),
                           key=lambda e: e['label'].casefold())
@@ -2401,44 +2412,51 @@ def station_availability_report():
         stations = [s for s in stations if len(s[2]) == 1]
     picked = {c for c in args.getlist('cols') if c in source_labels}
     if picked:
-        stations = [s for s in stations if s[2] & picked]
-    shown = set().union(*(s[2] for s in stations)) if stations else set()
-    if picked:
-        shown &= picked
-    # Busiest first, so the first screen of a wide grid isn't mostly blank.
-    carried = {n: sum(n in s[2] for s in stations) for n in shown}
-    columns = sorted(shown, key=lambda n: (-carried[n], source_labels[n].casefold()))
+        stations = [s for s in stations if any(m.source_name in picked for m in s[1])]
+    # Columns come from every matching station, so they hold still across pages.
+    # Busiest first, so the left of the map is the full part.
+    carried = Counter(source for s in stations for source in {m.source_name for m in s[1]})
+    # One chosen source keeps every column, itself first, to show what else
+    # carries its stations; two or more are a side-by-side comparison.
+    columns = sorted((n for n in carried if len(picked) < 2 or n in picked),
+                     key=lambda n: (n not in picked, -carried[n], source_labels[n].casefold()))
 
     total = len(stations)
     pages = max(1, math.ceil(total / _STATION_REPORT_PER_PAGE))
     page = min(max(args.get('page', 1, type=int), 1), pages)
     start = (page - 1) * _STATION_REPORT_PER_PAGE
     grid = []
-    for name, members, sources in stations[start:start + _STATION_REPORT_PER_PAGE]:
+    for name, members, _working in stations[start:start + _STATION_REPORT_PER_PAGE]:
+        squares = [_station_square(m, show_drm, source_labels[m.source_name]) for m in members]
+        # A source's square shows its best copy: working, enabled, then resolution.
+        squares.sort(key=lambda c: (not c['working'], not c['enabled'], -c['height'], c['name'].casefold()))
+        best = max((c['height'] for c in squares if c['working']), default=0)
         cells = defaultdict(list)
-        for m in sorted(members, key=lambda m: (not m.is_enabled, m.name.casefold(), m.id)):
-            label, tone = _station_cell_status(m, show_drm)
-            cells[m.source_name].append({
-                'name': m.name, 'country': m.country, 'renamed': m.name.strip() != name, 'enabled': m.is_enabled,
-                'status': label, 'tone': tone,
-                'resolution': _station_cell_resolution(m.stream_info),
-            })
+        for c in squares:
+            c['best'] = bool(best and c['working'] and c['height'] == best)
+            cells[c['source']].append(c)
         grid.append({'name': name, 'cells': cells,
-                     'hidden': len(sources - set(columns))})
+                     'other_names': sorted({m.name.strip() for m in members
+                                            if m.name.strip().casefold() != name.casefold()},
+                                           key=str.casefold),
+                     'hidden': sorted((source_labels[n] for n in set(cells) - set(columns)),
+                                      key=str.casefold)})
+
+    from urllib.parse import urlencode
+    base_qs = urlencode([(k, v) for k, v in args.items(multi=True) if k != 'page' and v])
+    unpicked_qs = urlencode([(k, v) for k, v in args.items(multi=True)
+                             if k not in ('page', 'cols') and v])
 
     def _facet(column):
         facet = channels_for_ui(db.session.query(column).join(Source)).filter(
             Source.is_enabled == True, column != None, column != '')
         return sorted(r[0] for r in facet.distinct().all())
 
-    from urllib.parse import urlencode
-    base_qs = urlencode([(k, v) for k, v in args.items(multi=True) if k != 'page' and v])
-
     return render_template(
         'admin/station_availability_report.html',
         grid=grid, columns=columns, source_labels=source_labels,
         summary_rows=summary_rows, total=total, page=page, pages=pages,
-        scope=scope, kind=kind, picked=picked, base_qs=base_qs,
+        scope=scope, kind=kind, picked=picked, base_qs=base_qs, unpicked_qs=unpicked_qs,
         f=args, selected_categories=args.getlist('category'),
         categories=_facet(Channel.category), languages=_facet(Channel.language),
         countries=_facet(Channel.country), sports=_facet(Channel.sport),
