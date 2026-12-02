@@ -259,7 +259,7 @@ class FreecastScraper(BaseScraper):
     def _fetch_channel_rows(self) -> list:
         """Fetch the channel list, re-trying when it comes back far smaller than
         the last good one. The endpoint occasionally returns a truncated list
-        (seen: 163 vs 520); a failed scrape keeps all prior data, whereas
+        (seen: 163 vs 520); a skipped scrape keeps all prior data, whereas
         accepting it would leave the guide stale for the dropped channels."""
         try:
             last = int(self.cache.get('channel_row_count') or 0)
@@ -277,8 +277,8 @@ class FreecastScraper(BaseScraper):
                            len(rows), last, attempt + 1, _CHANNEL_FETCH_TRIES)
             if attempt + 1 < _CHANNEL_FETCH_TRIES:
                 time.sleep(5 * (attempt + 1))
-        raise RuntimeError(f'FreeCast channel list looks truncated ({len(rows)} rows vs {last} last time); '
-                           'keeping existing channels')
+        raise ScrapeSkipError(f'FreeCast channel list looks truncated ({len(rows)} rows vs {last} last time); '
+                              'keeping existing channels')
 
     # ── fetch_channels ────────────────────────────────────────────────────────
 
