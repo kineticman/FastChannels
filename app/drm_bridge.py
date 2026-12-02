@@ -56,6 +56,9 @@ def drm_bridge_mode_for(source_name: str) -> bool:
     settings = AppSettings.get()
     if not bool(settings.bridge_enabled):
         return False
+    from .capture import SITE_SOURCES
+    if source_name in SITE_SOURCES:
+        return _builtin_capture_serves(source_name)
     if settings.prismcast_capture_configured():
         return True
     if _builtin_capture_serves(source_name):
@@ -72,6 +75,9 @@ def active_bridge_label(source_name: str) -> str:
     vice versa. Callers should only call this once drm_bridge_mode_for() is already True;
     it returns 'bridge' as a neutral fallback if neither is actually on (shouldn't happen
     in practice, but a label bug here must never look like a bridging decision)."""
+    from .capture import SITE_SOURCES
+    if source_name in SITE_SOURCES:
+        return 'Built-in capture'
     settings = AppSettings.get()
     prismcast = settings.prismcast_capture_configured()
     fc_player = (source_name in DRM_BRIDGE_TRUSTED_SOURCES

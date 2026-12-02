@@ -64,6 +64,21 @@ CHROME_BIN = '/usr/bin/google-chrome-stable'
 # Also verified working that day: philo, roku, versant_tve, vix, tennis_tve.
 INCOMPATIBLE_SOURCES = frozenset()
 
+# Sources with no stream of their own to hand a player: the provider's website has to
+# run in a real browser, signed in (app/capture/sites.py). Built-in Capture plays
+# them; the device bridges (FastChannels Player, ah4c) cannot. PrismCast might, with
+# its own YouTube TV tuning and sign-in: not wired up or tested yet, so its playlists
+# leave them out.
+SITE_SOURCES = frozenset({'youtubetv'})
+
+# Most captures of one such source at once. YouTube TV: one until sharing a sign-in
+# between tuners (or one sign-in per tuner) has been tried.
+SITE_STREAM_LIMITS = {'youtubetv': 1}
+
+# Which tuners are signed in to which site, and the watch links seen for its
+# channels. Written only by the daemon.
+SITES_PATH = os.path.join(ADDON_DIR, 'sites.json')
+
 # Single channels whose license keys come back 'output-restricted' (the content owner
 # requires a hardware-protected player), within an otherwise working source. Fubo was
 # first excluded wholesale on one such channel (ABC News Live); 18 of 18 random Fubo

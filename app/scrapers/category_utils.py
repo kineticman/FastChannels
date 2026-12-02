@@ -2066,6 +2066,11 @@ def category_for_channel(name: str, raw_category: str | None, source_name: str |
     if override:
         return override
 
+    # A YouTube TV local is a whole broadcast station, not a news stream, whatever
+    # its name looks like ("ABC 6", "WOSU").
+    if source_name == 'youtubetv' and raw_category == 'Broadcast':
+        return 'Broadcast'
+
     # 2. High-confidence name patterns
     if name_lower.startswith('fubo radio '):
         return 'Music'

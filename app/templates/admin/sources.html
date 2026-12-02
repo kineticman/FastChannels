@@ -1210,12 +1210,13 @@
                 {% if ui.lite and advanced_sources.get(source.name) %}<span class="config-badge" title="Available in advanced mode; enabled sources stay visible in lite mode">Advanced</span>{% endif %}
                 {% if not is_custom %}
                   {% if ui.show_drm and mix.get('kind') in ('drm', 'some') %}
-                    {% set _via = 'FastChannels Player' if mix.fc_player else 'PrismCast (not yet tested with FastChannels Player)' %}
+                    {% set _via = 'Built-in Capture' if mix.capture_only else 'FastChannels Player' if mix.fc_player else 'PrismCast (not yet tested with FastChannels Player)' %}
+                    {% set _only = ' · Built-in Capture only' if mix.capture_only else '' if mix.fc_player else ' · PrismCast only' %}
                     {% set _ready = ' A DRM bridge is set up.' if bridge_ready.get(source.id) else ' No DRM bridge is set up yet.' %}
                     {% if mix.kind == 'drm' %}
-                    <span class="config-badge drm" title="DRM: these channels play only through {{ _via }}.{{ _ready }}">DRM{% if not mix.fc_player %} · PrismCast only{% endif %}</span>
+                    <span class="config-badge drm" title="DRM: these channels play only through {{ _via }}.{{ _ready }}">DRM{{ _only }}</span>
                     {% else %}
-                    <span class="config-badge some-drm" title="Some channels are DRM and play only through {{ _via }}; the rest play in any player.{{ _ready }}">Some DRM{% if not mix.fc_player %} · PrismCast only{% endif %}</span>
+                    <span class="config-badge some-drm" title="Some channels are DRM and play only through {{ _via }}; the rest play in any player.{{ _ready }}">Some DRM{{ _only }}</span>
                     {% endif %}
                   {% endif %}
                   {% if beta_sources.get(source.name) %}
@@ -3489,7 +3490,7 @@
         }
 
         // ESPN's, Paramount+'s and Amazon Sports' visible settings are rendered separately from their hidden schemas.
-        if (!schema.length && !['espn', 'paramount', 'amazon_sports', 'b1g_plus', 'nsn', 'gray_local'].includes(sourceName) && !cfg.tve_signin) {
+        if (!schema.length && !['espn', 'paramount', 'amazon_sports', 'b1g_plus', 'nsn', 'gray_local', 'youtubetv'].includes(sourceName) && !cfg.tve_signin) {
           if (badge) {
             badge.textContent = 'Auto';
             badge.className = 'config-badge auto';
@@ -5561,6 +5562,20 @@
         ${_saveRow(sourceId)}`;
     }
 
+    function renderYouTubeTVConfig() {
+      setTimeout(() => siteState(), 0);   // after the card is in the page
+      return `
+        <div class="config-title">YouTube TV Settings</div>
+        <div class="config-subtitle" style="font-weight:600">Sign in</div>
+        <div class="config-note">Needs a YouTube TV subscription and <a href="/admin/bridge#capture">Built-in Capture</a>.
+          Sign in, then turn this source on. One channel plays at a time.</div>
+        <div class="config-note" id="capture-yttv-state">Checking…</div>
+        <div class="config-actions">
+          <button type="button" class="btn btn-run" id="capture-yttv-in" onclick="captureSiteSignIn()">Sign in to YouTube TV</button>
+          <button type="button" class="btn btn-secondary" id="capture-yttv-out" onclick="captureSiteSignOut()" hidden>Sign out</button>
+        </div>`;
+    }
+
     function renderHuluLiveConfig(sourceId, schema, values, cfg) {
       const info = (cfg && cfg.hulu_live) || {};
       let detail = info.signin_error || '';
@@ -7151,6 +7166,8 @@
         return renderMlbConfig(sourceId, schema, values, cfg);
       } else if (sourceName === 'nsn') {
         return renderNsnConfig(sourceId, schema, values, cfg);
+      } else if (sourceName === 'youtubetv') {
+        return renderYouTubeTVConfig();
       } else if (sourceName === 'hulu_live') {
         return renderHuluLiveConfig(sourceId, schema, values, cfg);
       } else if (sourceName === 'gray_local') {
@@ -8522,6 +8539,7 @@
 <script src="{{ url_for('static', filename='js/fc_player.js') }}?v={{ app_version }}"></script>
 <script src="{{ url_for('static', filename='js/admin_theme.js') }}"></script>
 <script src="{{ url_for('static', filename='js/vendor/qrcode-generator-1.4.4.js') }}"></script>
+  {% include 'admin/_yttv_signin.html' %}
   {% include 'admin/_update_modal.html' %}
   {% include 'admin/_playlist_modal.html' %}
 </body>

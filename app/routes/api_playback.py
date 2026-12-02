@@ -832,7 +832,18 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
         not preview_url and play_url and play_url.startswith('/play/fc-player/')
     )
 
+    # Site sources (YouTube TV) have no stream of their own: the browser preview
+    # plays what Built-in Capture records, which is ordinary HLS.
+    from .. import capture
+    capture_only = bool(ch.source and ch.source.name in capture.SITE_SOURCES)
+    if capture_only:
+        preview_url = play_url = f'/play/capture/{ch.id}.m3u8' if capture.is_active() else None
+        playback_mode = stream_type = 'hls'
+        license_url = None
+        needs_detection = is_fc_player_bridge = False
+
     return {
+        'capture_only': capture_only,
         'stream_type': stream_type,
         'preview_url': preview_url,
         'play_url': play_url,
@@ -924,6 +935,7 @@ def preview_channel(channel_id):
     epg_hours = round((last_end - now).total_seconds() / 3600, 1) if last_end else 0
 
     return jsonify({
+        'capture_only': info['capture_only'],
         'channel': {
             'id': ch.id,
             'name': ch.name,

@@ -1757,6 +1757,9 @@ def generate_prismcast_m3u(filters: dict = None, base_url: str = None, *,
     # with no overlap — meant to be imported alongside the regular feed M3U, not instead
     # of it. An earlier version unioned this in on top of the full standard selection,
     # which duplicated every non-DRM channel for anyone importing both.
+    if bridge_url_for is None:      # PrismCast itself, not a caller with its own URLs
+        from ..capture import SITE_SOURCES
+        exclude_sources = exclude_sources | SITE_SOURCES
     channels = []
     _seen = set()
     for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():

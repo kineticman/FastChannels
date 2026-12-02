@@ -1,0 +1,118 @@
+{# YouTube TV sign-in view for the source's card (renderYouTubeTVConfig in sources.html). #}
+  <div class="modal-overlay" id="capture-site-modal">
+    <div class="modal-box" style="max-width:900px;max-height:92vh;display:flex;flex-direction:column">
+      <h3 style="margin:0 0 0.25rem">Sign in to YouTube TV</h3>
+      <p style="color:var(--text-subtle);margin:0 0 0.75rem;font-size:0.85rem;line-height:1.5">This is the capture browser on your server. Click in the picture, then type; Ctrl+V pastes. If Google offers a passkey, choose "Try another way": passkey windows don't show here.</p>
+      <div style="overflow:auto;min-height:12rem">
+        <img id="capture-site-view" alt="Capture browser" tabindex="0" draggable="false" style="width:100%;display:block;cursor:default">
+      </div>
+      <div style="display:flex;gap:0.75rem;align-items:center;margin-top:0.75rem">
+        <button class="btn-cancel-modal" onclick="captureSiteClose()">Close</button>
+        <span class="help" id="capture-site-msg"></span>
+      </div>
+    </div>
+  </div>
+  <script>
+  (function () {
+    const $ = (id) => document.getElementById(id);
+    // ---- YouTube TV sign-in: a view of one tuner's browser. Nothing typed is stored here.
+    const SITE_API = '/api/capture/sites/youtubetv';
+    let siteOpen = false;
+    let siteSends = Promise.resolve();
+
+    // The card is drawn from a template string, so its parts are looked up each time.
+    async function siteState() {
+      const state = $('capture-yttv-state');
+      if (!state) return;
+      let st = null;
+      try {
+        const r = await fetch(SITE_API + '/signin', {cache: 'no-store'});
+        if (r.ok) st = await r.json();
+      } catch (e) { /* shown below */ }
+      if (!st) { state.textContent = 'The capture service isn\'t running.'; return; }
+      state.textContent = st.signed_in ? '✓ Signed in' : 'Not signed in';
+      state.style.color = st.signed_in ? 'var(--success-soft)' : '';
+      state.style.fontWeight = st.signed_in ? '600' : '';
+      $('capture-yttv-in').hidden = st.signed_in > 0;
+      $('capture-yttv-out').hidden = !st.signed_in;
+    }
+    window.siteState = siteState;
+
+    function siteSend(event) {
+      siteSends = siteSends.then(() => fetch(SITE_API + '/signin/input', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(event),
+      })).catch(() => null);
+    }
+
+    function sitePoint(e) {
+      const img = $('capture-site-view');
+      const r = img.getBoundingClientRect();
+      return {x: (e.clientX - r.left) * img.naturalWidth / r.width, y: (e.clientY - r.top) * img.naturalHeight / r.height};
+    }
+
+    async function sitePicture() {
+      if (!siteOpen) return;
+      const img = $('capture-site-view');
+      try {
+        const st = await (await fetch(SITE_API + '/signin', {cache: 'no-store'})).json();
+        if (st.view === 'signed_in') { captureSiteClose(); siteState(); return; }
+        if (st.view !== 'open') { $('capture-site-msg').textContent = st.error || 'Sign-in closed.'; return; }
+        const r = await fetch(SITE_API + '/signin/shot', {cache: 'no-store'});
+        if (r.ok) {
+          const old = img.src;
+          img.src = URL.createObjectURL(await r.blob());
+          if (old.startsWith('blob:')) URL.revokeObjectURL(old);
+          $('capture-site-msg').textContent = '';
+        }
+      } catch (e) { $('capture-site-msg').textContent = 'Could not reach FastChannels.'; }
+      setTimeout(sitePicture, 400);
+    }
+
+    window.captureSiteSignIn = async function () {
+      const btn = $('capture-yttv-in');
+      btn.disabled = true;
+      $('capture-yttv-state').textContent = 'Opening the sign-in page…';
+      const r = await fetch(SITE_API + '/signin', {method: 'POST'}).catch(() => null);
+      const body = r ? await r.json().catch(() => ({})) : {};
+      btn.disabled = false;
+      if (!r || !r.ok) { $('capture-yttv-state').textContent = body.error || 'Could not start sign-in.'; return; }
+      $('capture-site-view').removeAttribute('src');
+      $('capture-site-msg').textContent = 'Loading…';
+      $('capture-site-modal').classList.add('open');
+      siteOpen = true;
+      sitePicture();
+    };
+
+    window.captureSiteClose = function () {
+      if (!siteOpen) return;
+      siteOpen = false;
+      $('capture-site-modal').classList.remove('open');
+      $('capture-site-view').removeAttribute('src');
+      fetch(SITE_API + '/signin/stop', {method: 'POST'}).catch(() => null);
+    };
+
+    window.captureSiteSignOut = async function () {
+      if (!confirm('Sign the capture browser out of YouTube TV?')) return;
+      const r = await fetch(SITE_API + '/signout', {method: 'POST'}).catch(() => null);
+      const body = r ? await r.json().catch(() => ({})) : {};
+      if (!r || !r.ok) { $('capture-yttv-state').textContent = body.error || 'Sign out failed'; return; }
+      siteState();
+    };
+
+    const siteView = $('capture-site-view');
+    siteView.addEventListener('click', (e) => { siteView.focus(); siteSend({t: 'click', ...sitePoint(e)}); });
+    siteView.addEventListener('wheel', (e) => { e.preventDefault(); siteSend({t: 'wheel', dy: e.deltaY, ...sitePoint(e)}); }, {passive: false});
+    document.addEventListener('keydown', (e) => {
+      if (!siteOpen || ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') return;     // becomes a paste event
+      e.preventDefault();
+      siteSend({t: 'key', key: e.key, code: e.code, vk: e.keyCode,
+                mod: (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0)});
+    });
+    document.addEventListener('paste', (e) => {
+      if (!siteOpen) return;
+      e.preventDefault();
+      siteSend({t: 'paste', text: e.clipboardData.getData('text')});
+    });
+  })();
+  </script>

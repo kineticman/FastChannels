@@ -10,7 +10,10 @@ runs FFmpeg (x11grab + pulse -> H.264/AAC HLS) into SESSION_ROOT/<session>/.
 FastChannels serves that HLS itself (app/routes/capture.py), so this process
 only answers short control calls on 127.0.0.1:
     GET  /health             install state, config, tuners, sessions
-    POST /sessions           {"channel_id": N} -> start or keep alive a session
+    POST /sessions           {"channel_id": N[, "site", "key"]} -> start or keep alive a session
+    POST /sites/<site>/signin, .../signin/input, .../signin/stop, .../signout
+    GET  /sites/<site>/signin, .../signin/shot
+    POST /sites/<site>/guide channel list and guide from a signed-in tuner
     POST /install            install / reinstall the packages
     POST /update-chrome      re-download Chrome and reinstall
     POST /uninstall          stop everything and remove the add-on
@@ -22,6 +25,7 @@ CPU priority than FastChannels itself.
 """
 from __future__ import annotations
 
+import base64
 import glob
 import json
 import logging
@@ -45,9 +49,9 @@ from . import (CHROME_BIN, DAEMON_HOST, DAEMON_PORT, PROFILES_DIR, HOME_DIR,
                GPU_BITRATE_FACTOR, is_restricted_error, mark_restricted, read_config, read_status,
                render_node, gpu_choices, supported_platform, COLD_IDLE_SECONDS,
                deb_arch, docker_desktop_vm, no_gpu_reason,
-               STARTUP_PRESETS,
+               STARTUP_PRESETS, SITE_SOURCES, SITE_STREAM_LIMITS,
                WSL_MESA_MIN_MAJOR, WSL_VAAPI_ENV, wsl_gpu, wsl_libs_present)
-from . import installer
+from . import installer, sites
 
 logger = logging.getLogger('app.capture')
 
@@ -69,6 +73,10 @@ GPU_STALL_SECONDS = 15      # GPU ffmpeg alive but no frame out this long = driv
 FAILED_SESSION_TTL = 60
 NICE_CHROME = 5
 NICE_FFMPEG = 10
+SIGNIN_TIMEOUT_SECONDS = 600
+GUIDE_TIMEOUT_SECONDS = 90
+SITE_SWITCH_SECONDS = 6       # an in-page channel change slower than this: load the page
+SITE_PARK_SECONDS = 60        # a paused site page is closed after this, giving up its stream
 
 
 # ── DevTools protocol (just enough: navigate + evaluate) ──────────────────────
@@ -112,6 +120,41 @@ def _page_state(port: int) -> dict | None:
         return json.loads(value) if value else None
     except ValueError:
         return None
+
+
+def _evaluate(port: int, expression: str, timeout: float = 5):
+    res = _cdp_call(port, 'Runtime.evaluate', {
+        'expression': expression, 'returnByValue': True, 'awaitPromise': True}, timeout=timeout)
+    if res.get('exceptionDetails'):
+        why = (res['exceptionDetails'].get('exception') or {}).get('description') or 'script failed'
+        raise RuntimeError(why.splitlines()[0][:200])
+    return (res.get('result') or {}).get('value')
+
+
+def _fetch_guide(site: str, port: int) -> list[dict]:
+    """Run the site's guide call in the tuner's page, which must be on the site."""
+    deadline = time.monotonic() + 30
+    ready = ''
+    while time.monotonic() < deadline:
+        try:
+            ready = _evaluate(port, sites.READY_JS[site])
+        except Exception:
+            ready = ''      # mid-navigation
+        if ready in ('ready', sites.SIGNED_OUT):
+            break
+        time.sleep(1)
+    if ready == sites.SIGNED_OUT:
+        raise RuntimeError(sites.SIGNED_OUT)
+    if ready != 'ready':
+        raise RuntimeError(f'{sites.SITE_NAMES[site]} did not load')
+    result = _evaluate(port, sites.GUIDE_JS[site], timeout=GUIDE_TIMEOUT_SECONDS) or {}
+    if result.get('error'):
+        raise RuntimeError(result['error'])
+    stations = result.get('stations') or []
+    if not stations:
+        raise RuntimeError('the guide came back with no channels')
+    sites.remember_guide(site, stations)
+    return stations
 
 
 # ── process helpers ───────────────────────────────────────────────────────────
@@ -1308,9 +1351,10 @@ class Tuner:
         self.profile = os.path.join(PROFILES_DIR, f't{index}')
         self.xvfb: subprocess.Popen | None = None
         self.chrome: subprocess.Popen | None = None
-        self.state = 'stopped'      # stopped | starting | idle | busy | error | asleep
+        self.state = 'stopped'      # stopped | starting | idle | busy | signin | guide | error | asleep
         self.error = ''
         self.idle_since = time.monotonic()   # for cold mode (keep_warm off)
+        self.parked_at = 0.0                 # a site page left loaded since
         self.session: 'Session | None' = None
         self.retired = threading.Event()
         self.in_pool_start = False   # the pool logs one summary for these
@@ -1473,15 +1517,18 @@ class Tuner:
     def describe(self) -> dict:
         s = self.session
         return {'index': self.index, 'state': self.state, 'error': self.error,
+                'signed_in': sorted(x for x in SITE_SOURCES if self.index in sites.signed_in_tuners(x)),
                 'channel_id': s.channel_id if s else None, 'session': s.id if s else None}
 
 
 # ── sessions ──────────────────────────────────────────────────────────────────
 
 class Session:
-    def __init__(self, channel_id: int, tuner: Tuner):
+    def __init__(self, channel_id: int, tuner: Tuner, site: str = '', key: str = ''):
         self.id = secrets.token_hex(8)
         self.channel_id = channel_id
+        self.site = site              # '' = our /watch page
+        self.key = key                # the site's own id for the channel
         self.tuner = tuner
         self.dir = os.path.join(SESSION_ROOT, self.id)
         self.state = 'tuning'          # tuning | live | failed | ended
@@ -1510,11 +1557,13 @@ class Session:
 
     @property
     def watch_url(self) -> str:
+        if self.site:
+            return sites.watch_url(self.site, self.key) or sites.GUIDE_URLS[self.site]
         # h= caps the variant the page picks at what the capture keeps (see watch.html).
         return f'{WATCH_BASE}/watch/{self.channel_id}?capture=1&h={self.tuner.height}&_v=3'
 
     def describe(self) -> dict:
-        return {'session': self.id, 'channel_id': self.channel_id, 'state': self.state,
+        return {'session': self.id, 'channel_id': self.channel_id, 'state': self.state, 'site': self.site,
                 'error': self.error, 'tuner': self.tuner.index, 'dir': self.dir,
                 'video_size': self.video_size, 'reloads': self.reloads,
                 'encoder': self.encoder.get('kind', ''),
@@ -1621,12 +1670,20 @@ class Session:
     # run in its own thread
     def run(self) -> None:
         t = self.tuner
-        url = self.watch_url
         try:
             os.makedirs(self.dir, exist_ok=True)
             os.chown(self.dir, t.uid, t.gid)
-            _navigate(t.cdp_port, url)
-            state = self._wait_playing()
+            if self.site and not sites.watch_url(self.site, self.key):
+                # Nothing was on this channel last time we looked: look again.
+                _navigate(t.cdp_port, sites.GUIDE_URLS[self.site])
+                _fetch_guide(self.site, t.cdp_port)
+                if not sites.watch_url(self.site, self.key):
+                    raise RuntimeError('nothing is on this channel right now')
+            t.parked_at = 0.0
+            state = self._switch_in_page()
+            if state is None:
+                _navigate(t.cdp_port, self.watch_url)
+                state = self._wait_playing()
             self.video_size = state.get('video_size') or ''
             self._start_ffmpeg()
             self.state, self.live_at = 'live', time.time()
@@ -1636,6 +1693,10 @@ class Session:
         except Exception as e:
             if not self._stop.is_set():
                 self.state, self.error = 'failed', str(e)[:300]
+                if self.site and sites.SIGNED_OUT in str(e):
+                    sites.set_signed_in(self.site, t.index, False)
+                    self.error = (f'{sites.SITE_NAMES[self.site]} signed out. Sign in again on its card '
+                                  'on the Sources page.')
                 logger.warning('[capture] session %s channel %s failed: %s', self.id, self.channel_id, self.error)
                 if is_restricted_error(str(e)):
                     # Deterministic: the license server only lets hardware players show
@@ -1649,25 +1710,50 @@ class Session:
         finally:
             self._teardown()
 
-    def _wait_playing(self) -> dict:
-        deadline = time.monotonic() + TUNE_TIMEOUT_SECONDS
+    def _switch_in_page(self) -> dict | None:
+        """A site tuner already on the site changes channel without a page load.
+        None = could not (nothing loaded, or an old watch link): load the page."""
+        if not self.site:
+            return None
+        video = sites.video_id(self.watch_url)
+        try:
+            if not video or not _evaluate(self.tuner.cdp_port, sites.switch_js(self.site, video)):
+                return None
+            # Only this video's picture counts: the last channel's is still up at first.
+            return self._wait_playing(SITE_SWITCH_SECONDS, video)
+        except Exception as e:
+            if self._stop.is_set():
+                raise
+            logger.info('[capture] session %s: in-page channel change did not work (%s); loading the page',
+                        self.id, e)
+            return None
+
+    def _wait_playing(self, timeout: float = TUNE_TIMEOUT_SECONDS, video: str = '') -> dict:
+        deadline = time.monotonic() + timeout
         last = None
         while time.monotonic() < deadline and not self._stop.is_set():
             try:
-                st = _page_state(self.tuner.cdp_port)
+                st = self._page_state()
             except Exception:
                 st = None
             if st:
                 last = st
                 if st.get('state') == 'error':
                     raise RuntimeError(f"page error: {st.get('error') or 'unknown'}")
-                if st.get('state') == 'playing' and (st.get('decoded') or 0) > 0:
+                if (st.get('state') == 'playing' and (st.get('decoded') or 0) > 0
+                        and (not video or st.get('video_id') == video)):
                     return st
             time.sleep(0.5)
         if self._stop.is_set():
             raise RuntimeError('stopped')
-        raise RuntimeError(f'video did not start within {TUNE_TIMEOUT_SECONDS}s '
+        raise RuntimeError(f'video did not start within {timeout}s '
                            f'(last page state: {(last or {}).get("state", "none")})')
+
+    def _page_state(self) -> dict | None:
+        if not self.site:
+            return _page_state(self.tuner.cdp_port)
+        return sites.parse_state(_evaluate(self.tuner.cdp_port,
+                                           sites.player_state_js(self.site, self.tuner.height)))
 
     def _start_ffmpeg(self, enc: dict | None = None) -> None:
         t = self.tuner
@@ -1735,9 +1821,11 @@ class Session:
             if not self.tuner.alive():
                 raise RuntimeError('tuner browser exited')
             try:
-                st = _page_state(self.tuner.cdp_port) or {}
+                st = self._page_state() or {}
             except Exception:
                 st = {}
+            if self.site and st.get('error') == sites.SIGNED_OUT:
+                raise RuntimeError(sites.SIGNED_OUT)      # reloading cannot fix this
             self._note_page(st)
             ct = st.get('current_time')
             now = time.monotonic()
@@ -1802,10 +1890,22 @@ class Session:
     def stop(self) -> None:
         self._stop.set()
 
+    def _leave_page(self) -> None:
+        """Blank the tuner, except a working site page: that is paused and kept, so
+        the next channel on the site is quick."""
+        if self.site and self.state != 'failed':
+            try:
+                _evaluate(self.tuner.cdp_port, sites.PAUSE_JS[self.site])
+                self.tuner.parked_at = time.monotonic()
+                return
+            except Exception:
+                pass
+        self.tuner.blank()
+
     def _teardown(self) -> None:
         _kill(self.ffmpeg)
         self.ffmpeg = None
-        self.tuner.blank()
+        self._leave_page()
         if self.state != 'failed':
             self.state = 'ended'
         self.ended_at = time.monotonic()
@@ -1827,6 +1927,7 @@ class CaptureService:
         self.pool_retry_at = 0.0
         self.busy_action = ''          # 'install' | 'uninstall' | 'update-chrome' | 'reinstall'
         self.uid = self.gid = None
+        self.signin: dict | None = None   # the sign-in view, one at a time
 
     # ---- install actions ----
     def start_action(self, action: str) -> tuple[bool, str]:
@@ -2141,13 +2242,13 @@ class CaptureService:
             self.pool_key = None
 
     # ---- sessions ----
-    def open_session(self, channel_id: int) -> tuple[int, dict]:
+    def open_session(self, channel_id: int, site: str = '', key: str = '') -> tuple[int, dict]:
         """Start or keep alive this channel's session. With every tuner busy, a
         session nobody has polled for PREEMPT_IDLE_SECONDS gives up its tuner:
         that's a client that changed channel or stopped, and making the next tune
         wait out the full idle timeout would make channel surfing on one tuner
         impossible."""
-        code, body, victim = self._open_session_once(channel_id)
+        code, body, victim = self._open_session_once(channel_id, site, key)
         if victim is None:
             return code, body
         logger.info('[capture] channel %s takes tuner %d from abandoned session %s (channel %s, idle %ds)',
@@ -2157,10 +2258,20 @@ class CaptureService:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and victim.tuner.state != 'idle':
             time.sleep(0.2)
-        code, body, _ = self._open_session_once(channel_id, allow_preempt=False)
+        code, body, _ = self._open_session_once(channel_id, site, key, allow_preempt=False)
         return code, body
 
-    def _open_session_once(self, channel_id: int, allow_preempt: bool = True):
+    def _eligible(self, site: str) -> list:
+        """Tuners that can play this. A site channel needs one signed in to it;
+        everything else takes signed-in tuners last, leaving them free."""
+        if site:
+            signed_in = sites.signed_in_tuners(site)
+            return [t for t in self.tuners if t.index in signed_in]
+        reserved = set().union(*(sites.signed_in_tuners(x) for x in SITE_SOURCES))
+        return sorted(self.tuners, key=lambda t: t.index in reserved)
+
+    def _open_session_once(self, channel_id: int, site: str = '', key: str = '',
+                           allow_preempt: bool = True):
         with self.lock:
             for s in self.sessions.values():
                 if s.channel_id == channel_id and s.state in ('tuning', 'live'):
@@ -2175,24 +2286,37 @@ class CaptureService:
                 why = self.pool_error or ('add-on is not installed or not enabled'
                                           if self._desired_pool() is None else 'tuners are starting')
                 return 503, {'error': f'capture unavailable: {why}'}, None
-            idle = next((t for t in self.tuners if t.state == 'idle'), None)
+            eligible = self._eligible(site)
+            if not eligible:
+                return 503, {'error': f'not signed in to {sites.SITE_NAMES[site]}: sign in on its card on '
+                                      'the Sources page'}, None
+            now = time.monotonic()
+            same_site = [x for x in self.sessions.values() if site and x.site == site
+                         and x.state in ('tuning', 'live')]
+            if site and len(same_site) >= SITE_STREAM_LIMITS.get(site, 1):
+                abandoned = [x for x in same_site if now - x.last_touch > PREEMPT_IDLE_SECONDS]
+                if allow_preempt and abandoned:
+                    return 0, {}, max(abandoned, key=lambda x: now - x.last_touch)
+                return 503, {'error': f'{sites.SITE_NAMES[site]} is already playing on another stream',
+                             'retry_after': 10, 'reason': 'busy'}, None
+            idle = next((t for t in eligible if t.state == 'idle'), None)
             if idle is None:
-                asleep = next((t for t in self.tuners if t.state == 'asleep'), None)
-                if asleep is not None and not any(t.state == 'starting' for t in self.tuners):
+                asleep = next((t for t in eligible if t.state == 'asleep'), None)
+                if asleep is not None and not any(t.state == 'starting' for t in eligible):
                     logger.info('[capture] waking tuner %d for channel %s', asleep.index, channel_id)
                     asleep.state = 'starting'
                     threading.Thread(target=self._start_tuner, args=(asleep,), daemon=True).start()
-                if any(t.state == 'starting' for t in self.tuners):
+                if any(t.state == 'starting' for t in eligible):
                     return 503, {'error': 'capture tuners are still starting', 'retry_after': 5, 'reason': 'starting'}, None
-                if all(t.state == 'error' for t in self.tuners):
-                    return 503, {'error': 'capture tuner failed to start: ' + self.tuners[0].error}, None
-                now = time.monotonic()
+                if all(t.state == 'error' for t in eligible):
+                    return 503, {'error': 'capture tuner failed to start: ' + eligible[0].error}, None
                 abandoned = [x for x in self.sessions.values()
-                             if x.state in ('tuning', 'live') and now - x.last_touch > PREEMPT_IDLE_SECONDS]
+                             if x.state in ('tuning', 'live') and now - x.last_touch > PREEMPT_IDLE_SECONDS
+                             and x.tuner in eligible]
                 if allow_preempt and abandoned:
                     return 0, {}, max(abandoned, key=lambda x: now - x.last_touch)
                 return 503, {'error': f'all {len(self.tuners)} capture tuner(s) are busy', 'retry_after': 10, 'reason': 'busy'}, None
-            s = Session(channel_id, idle)
+            s = Session(channel_id, idle, site, key)
             idle.state, idle.session = 'busy', s
             self.sessions[s.id] = s
         threading.Thread(target=self._run_session, args=(s,), daemon=True).start()
@@ -2218,9 +2342,202 @@ class CaptureService:
         s.stop()
         return True
 
+    # ---- sites: sign-in view and guide ----
+    def _claim_tuner(self, candidates: list, state: str, wait: float = 60):
+        """Take an idle tuner (waking a sleeping one) out of the pool, or None."""
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            with self.lock:
+                for t in candidates:
+                    if t.state == 'idle' and not t.retired.is_set():
+                        t.state = state
+                        return t
+                if not any(t.state in ('starting', 'asleep') for t in candidates):
+                    return None
+                if not any(t.state == 'starting' for t in candidates):
+                    t = next(x for x in candidates if x.state == 'asleep')
+                    t.state = 'starting'
+                    threading.Thread(target=self._start_tuner, args=(t,), daemon=True).start()
+            time.sleep(1)
+        return None
+
+    def _release_tuner(self, t, state: str) -> None:
+        if not t.retired.is_set():
+            t.blank()
+        with self.lock:
+            if t.state == state:
+                t.state, t.idle_since = 'idle', time.monotonic()
+
+    def signin_start(self, site: str) -> tuple[int, dict]:
+        with self.lock:
+            if self.signin and self.signin['state'] == 'open':
+                self.signin['seen'] = time.monotonic()
+                return 200, self.signin_status(site)
+            signed_in = sites.signed_in_tuners(site)
+            # A tuner not signed in yet, so signing in again adds one.
+            candidates = sorted(self.tuners, key=lambda t: t.index in signed_in)
+        if not candidates:
+            return 503, {'error': 'Install and turn on Built-in Capture on the Bridge page first.'}
+        t = self._claim_tuner(candidates, 'signin')
+        if t is None:
+            return 503, {'error': 'No capture tuner is free. Stop what is playing and try again.'}
+        try:
+            _navigate(t.cdp_port, sites.HOME_URLS[site])
+        except Exception as e:
+            self._release_tuner(t, 'signin')
+            return 502, {'error': f'Could not open the sign-in page: {e}'}
+        view = {'site': site, 'tuner': t, 'state': 'open', 'error': '', 'stop': threading.Event(),
+                'started': time.monotonic(), 'seen': time.monotonic()}
+        with self.lock:
+            self.signin = view
+        threading.Thread(target=self._signin_watch, args=(view,), daemon=True).start()
+        logger.info('[capture] %s sign-in opened on tuner %d', sites.SITE_NAMES[site], t.index)
+        return 200, self.signin_status(site)
+
+    def _signin_watch(self, view: dict) -> None:
+        site, t = view['site'], view['tuner']
+        name = sites.SITE_NAMES[site]
+        try:
+            while not view['stop'].wait(3):
+                if t.retired.is_set() or not t.alive():
+                    view['error'] = 'The capture browser stopped.'
+                    return
+                if time.monotonic() - view['started'] > SIGNIN_TIMEOUT_SECONDS:
+                    view['error'] = 'Sign-in timed out. Start it again.'
+                    return
+                if time.monotonic() - view['seen'] > 60:
+                    return      # the page showing the view was closed
+                try:
+                    done = _evaluate(t.cdp_port, sites.SIGNED_IN_JS[site])
+                except Exception:
+                    continue    # mid-navigation
+                if done:
+                    sites.set_signed_in(site, t.index, True)
+                    view['state'] = 'signed_in'
+                    logger.info('[capture] signed in to %s on tuner %d', name, t.index)
+                    try:        # learn the watch links while we are on the site
+                        _navigate(t.cdp_port, sites.GUIDE_URLS[site])
+                        _fetch_guide(site, t.cdp_port)
+                    except Exception as e:
+                        logger.warning('[capture] %s guide after sign-in failed: %s', name, e)
+                    return
+        finally:
+            if view['state'] == 'open':
+                view['state'] = 'closed'
+            self._release_tuner(t, 'signin')
+
+    def signin_status(self, site: str) -> dict:
+        view = self.signin if self.signin and self.signin['site'] == site else None
+        return {'view': view['state'] if view else '', 'error': view['error'] if view else '',
+                'signed_in': len(sites.signed_in_tuners(site) & {t.index for t in self.tuners})}
+
+    def _open_view(self, site: str) -> dict | None:
+        view = self.signin
+        if view and view['site'] == site and view['state'] == 'open':
+            view['seen'] = time.monotonic()
+            return view
+        return None
+
+    def signin_shot(self, site: str) -> bytes | None:
+        view = self._open_view(site)
+        if not view:
+            return None
+        res = _cdp_call(view['tuner'].cdp_port, 'Page.captureScreenshot', {'format': 'jpeg', 'quality': 70})
+        return base64.b64decode(res.get('data') or '')
+
+    def signin_input(self, site: str, event: dict) -> bool:
+        """One click, scroll, key or paste from the sign-in view. Never logged:
+        this is where passwords pass through."""
+        view = self._open_view(site)
+        if not view:
+            return False
+        port = view['tuner'].cdp_port
+        kind = event.get('t')
+        if kind in ('click', 'wheel'):
+            at = {'x': float(event['x']), 'y': float(event['y'])}
+            if kind == 'wheel':
+                _cdp_call(port, 'Input.dispatchMouseEvent',
+                          {'type': 'mouseWheel', **at, 'deltaX': 0, 'deltaY': float(event['dy'])})
+            else:
+                _cdp_call(port, 'Input.dispatchMouseEvent', {'type': 'mouseMoved', **at})
+                for step in ('mousePressed', 'mouseReleased'):
+                    _cdp_call(port, 'Input.dispatchMouseEvent',
+                              {'type': step, **at, 'button': 'left', 'clickCount': 1})
+        elif kind == 'paste':
+            _cdp_call(port, 'Input.insertText', {'text': str(event['text'])[:500]})
+        elif kind == 'key':
+            name, mod = str(event['key'])[:20], int(event['mod'])
+            key = {'key': name, 'code': str(event['code'])[:30], 'modifiers': mod,
+                   'windowsVirtualKeyCode': int(event['vk'])}
+            text = '\r' if name == 'Enter' else (name if len(name) == 1 and not mod & 6 else '')
+            down = {**key, 'type': 'keyDown', 'text': text} if text else {**key, 'type': 'rawKeyDown'}
+            if mod & 6 and name.lower() == 'a':
+                down['commands'] = ['selectAll']
+            _cdp_call(port, 'Input.dispatchKeyEvent', down)
+            _cdp_call(port, 'Input.dispatchKeyEvent', {**key, 'type': 'keyUp'})
+        else:
+            return False
+        return True
+
+    def signin_stop(self, site: str) -> None:
+        view = self._open_view(site)
+        if view:
+            view['stop'].set()
+
+    def signout(self, site: str) -> tuple[int, dict]:
+        self.signin_stop(site)
+        signed_in = sites.signed_in_tuners(site)
+        for s in list(self.sessions.values()):
+            if s.site == site:
+                s.stop()
+        for t in [x for x in self.tuners if x.index in signed_in]:
+            claimed = self._claim_tuner([t], 'guide')
+            if claimed is None:
+                return 503, {'error': 'The signed-in tuner is busy. Try again in a moment.'}
+            try:
+                _cdp_call(claimed.cdp_port, 'Network.clearBrowserCookies')
+            finally:
+                self._release_tuner(claimed, 'guide')
+            sites.set_signed_in(site, t.index, False)
+        logger.info('[capture] signed out of %s', sites.SITE_NAMES[site])
+        return 200, {'ok': True}
+
+    def site_guide(self, site: str) -> tuple[int, dict]:
+        signed_in = sites.signed_in_tuners(site)
+        with self.lock:
+            candidates = [t for t in self.tuners if t.index in signed_in]
+            watching = next((s.tuner for s in self.sessions.values()
+                             if s.site == site and s.state == 'live'), None)
+        if not candidates:
+            starting = self._desired_pool() is not None and not self.tuners
+            return 503, {'error': 'capture tuners are starting' if starting else 'not signed in'}
+        claimed = None
+        if watching is None:      # a tuner already playing the site is on it, use that
+            claimed = self._claim_tuner(candidates, 'guide')
+            if claimed is None:
+                return 503, {'error': 'the signed-in tuner is busy'}
+        tuner = watching or claimed
+        try:
+            if claimed:
+                _navigate(tuner.cdp_port, sites.GUIDE_URLS[site])
+                time.sleep(2)
+            return 200, {'stations': _fetch_guide(site, tuner.cdp_port)}
+        except Exception as e:
+            if sites.SIGNED_OUT in str(e):
+                sites.set_signed_in(site, tuner.index, False)
+                return 503, {'error': 'not signed in'}
+            return 502, {'error': str(e)[:300]}
+        finally:
+            if claimed:
+                self._release_tuner(claimed, 'guide')
+
     def reap(self) -> None:
         now = time.monotonic()
         with self.lock:
+            for t in self.tuners:
+                if t.state == 'idle' and t.parked_at and now - t.parked_at > SITE_PARK_SECONDS:
+                    t.parked_at = 0.0
+                    t.blank()
             for sid, s in list(self.sessions.items()):
                 if s.state in ('tuning', 'live') and now - s.last_touch > SESSION_IDLE_SECONDS:
                     logger.info('[capture] session %s channel %s idle %ds — stopping',
@@ -2334,16 +2651,63 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/health':
             return self._json(200, SERVICE.health())
+        site, action = self._site()
+        if site and action == 'signin':
+            return self._json(200, SERVICE.signin_status(site))
+        if site and action == 'signin/shot':
+            try:
+                shot = SERVICE.signin_shot(site)
+            except Exception:
+                shot = None
+            if not shot:
+                return self._json(404, {'error': 'no sign-in view'})
+            try:
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/jpeg')
+                self.send_header('Content-Length', str(len(shot)))
+                self.end_headers()
+                self.wfile.write(shot)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return None
         return self._json(404, {'error': 'not found'})
+
+    def _site(self) -> tuple[str, str]:
+        """('youtubetv', 'signin/shot') for /sites/youtubetv/signin/shot, else ('', '')."""
+        parts = self.path.split('/', 3)
+        if len(parts) == 4 and parts[1] == 'sites' and parts[2] in SITE_SOURCES:
+            return parts[2], parts[3]
+        return '', ''
 
     def do_POST(self):
         if self.path == '/sessions':
+            data = self._body()
             try:
-                channel_id = int(self._body().get('channel_id'))
+                channel_id = int(data.get('channel_id'))
             except (TypeError, ValueError):
                 return self._json(400, {'error': 'channel_id required'})
-            code, body = SERVICE.open_session(channel_id)
+            site = data.get('site') or ''
+            if site and (site not in SITE_SOURCES or not data.get('key')):
+                return self._json(400, {'error': 'unknown site or channel'})
+            code, body = SERVICE.open_session(channel_id, site, str(data.get('key') or ''))
             return self._json(code, body)
+        site, action = self._site()
+        if site:
+            if action == 'signin':
+                return self._json(*SERVICE.signin_start(site))
+            if action == 'signin/input':
+                try:
+                    ok = SERVICE.signin_input(site, self._body())
+                except Exception:
+                    ok = False      # nothing to log: the event may hold a password
+                return self._json(200 if ok else 409, {'ok': ok})
+            if action == 'signin/stop':
+                SERVICE.signin_stop(site)
+                return self._json(200, {'ok': True})
+            if action == 'signout':
+                return self._json(*SERVICE.signout(site))
+            if action == 'guide':
+                return self._json(*SERVICE.site_guide(site))
         if self.path.startswith('/sessions/') and self.path.endswith('/stop'):
             sid = self.path[len('/sessions/'):-len('/stop')]
             ok = SERVICE.stop_session(sid)

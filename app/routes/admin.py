@@ -382,6 +382,12 @@ def _apply_admin_feed_membership_filters(query, feed: Feed):
     return query
 
 
+def _site_source(ch) -> bool:
+    """A channel only a signed-in provider website can play (not in PrismCast playlists)."""
+    from ..capture import SITE_SOURCES
+    return bool(ch.source and ch.source.name in SITE_SOURCES)
+
+
 def _feed_split_counts(feed: Feed) -> dict[str, int]:
     """Per-feed channel counts for the admin feeds page, split standard/Gracenote/
     bridged/trusted the same way the real M3U generators do.
@@ -433,8 +439,8 @@ def _feed_split_counts(feed: Feed) -> dict[str, int]:
         'gracenote_count': gn_count,
         'total_count': total,
         'bridged_count': bridged_count,
-        'prismcast_count': bridged_count - bridged_gn,
-        'prismcast_gracenote_count': bridged_gn,
+        'prismcast_count': sum(1 for ch in bridged_channels if not _site_source(ch) and not _has_gracenote_claim(ch)),
+        'prismcast_gracenote_count': sum(1 for ch in bridged_channels if not _site_source(ch) and _has_gracenote_claim(ch)),
         'drm_bridge_count': bridge_trusted_count - bridge_trusted_gn,
         'drm_bridge_gracenote_count': bridge_trusted_gn,
         'capture_count': len(capture_channels) - capture_gn,
@@ -577,6 +583,9 @@ def _source_channel_mix(sources, scrapers):
         # Player can play it is another: only sources tested decrypting through
         # it are on DRM_BRIDGE_TRUSTED_SOURCES. The rest are PrismCast only.
         m['fc_player'] = s.name in DRM_BRIDGE_TRUSTED_SOURCES
+        # Played on the provider's own website: neither of the above applies.
+        from ..capture import SITE_SOURCES
+        m['capture_only'] = s.name in SITE_SOURCES
         out[s.id] = m
     return out
 
@@ -2057,7 +2066,8 @@ def _bridge_coverage(methods: list[dict]) -> dict:
             # Built-in capture is PrismCast's approach inside FC, minus the sources
             # whose license servers refuse Linux Chrome; the Player methods need the
             # per-source verified list.
-            if key == 'capture' and name in _capture.INCOMPATIBLE_SOURCES:
+            if (key == 'capture' and name in _capture.INCOMPATIBLE_SOURCES) or (
+                    key != 'capture' and name in _capture.SITE_SOURCES):
                 cells[key] = 'na'
             elif key in ('hdmi', 'ah4c', 'external') and name not in DRM_BRIDGE_TRUSTED_SOURCES:
                 cells[key] = 'na'

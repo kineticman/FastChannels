@@ -13,6 +13,7 @@ Admin:
     POST /api/capture/install | uninstall | update-chrome
     POST /api/capture/config             {enabled, max_tuners, quality, encoder, keep_warm, startup, stream_format}
     POST /api/capture/sessions/<id>/stop end a capture (a client still watching retunes)
+    /api/capture/sites/<site>/signin[...], signout   sign a tuner in
 
 The playlist route is the session's keep-alive: the daemon stops a capture once
 nobody has fetched its playlist for ~45 s. Segments are served from SESSION_ROOT
@@ -26,6 +27,7 @@ import os
 import re
 import time
 
+import requests
 from flask import Blueprint, Response, abort, jsonify, request, send_file
 
 from .. import capture
@@ -222,8 +224,9 @@ def capture_playlist(channel_id: int):
     started = time.monotonic()
     busy_since = None
     logged = False
+    want = _session_request(channel)
     while True:
-        code, body = capture.daemon_request('POST', '/sessions', json={'channel_id': channel_id},
+        code, body = capture.daemon_request('POST', '/sessions', json=want,
                                               timeout=_SESSION_CALL_TIMEOUT)
         if code != 200:
             msg = body.get('error') or f'capture service returned HTTP {code}'
@@ -310,7 +313,16 @@ _TS_ABANDONED_IDLE = 3
 _SEGMENT_LINE_RE = re.compile(r'^(?:.*/)?(seg_(\d{6})\.ts)$', re.M)
 
 
-def _ts_stream(channel_id: int, name: str):
+def _session_request(channel) -> dict:
+    """What the daemon needs to start (or keep alive) this channel's capture."""
+    want = {'channel_id': channel.id}
+    if channel.source and channel.source.name in capture.SITE_SOURCES:
+        want.update(site=channel.source.name, key=channel.source_channel_id)
+    return want
+
+
+def _ts_stream(want: dict, name: str):
+    channel_id = want['channel_id']
     started = last_data = last_poll = time.monotonic()
     session_id, state, sent_upto, total, video_at = '', '', None, 0, None
     busy_since = None
@@ -320,7 +332,7 @@ def _ts_stream(channel_id: int, name: str):
             now = time.monotonic()
             if now - last_poll >= 1 or not session_id:
                 # Also the session's keep-alive.
-                code, body = capture.daemon_request('POST', '/sessions', json={'channel_id': channel_id},
+                code, body = capture.daemon_request('POST', '/sessions', json=want,
                                               timeout=_SESSION_CALL_TIMEOUT)
                 last_poll = now
                 if code == 200:
@@ -412,8 +424,9 @@ def capture_ts(channel_id: int):
     # is clearly gone, start the filler and wait inside the stream.
     started = time.monotonic()
     deadline = started + _BUSY_WAIT_SECONDS
+    want = _session_request(channel)
     while True:
-        code, body = capture.daemon_request('POST', '/sessions', json={'channel_id': channel_id},
+        code, body = capture.daemon_request('POST', '/sessions', json=want,
                                               timeout=_SESSION_CALL_TIMEOUT)
         if code == 200 and body.get('state') == 'failed':
             return _text(f"Capture failed: {body.get('error') or 'unknown error'}", 502)
@@ -427,7 +440,7 @@ def capture_ts(channel_id: int):
             _warn_limited(channel_id, '[capture-ts] channel %s (%s): %s', channel_id, name, msg)
             return _text(msg, 503, retry_after=body.get('retry_after') or 10)
         time.sleep(1)
-    return Response(_ts_stream(channel_id, name), mimetype='video/mp2t',
+    return Response(_ts_stream(want, name), mimetype='video/mp2t',
                     headers={**_HLS_HEADERS, 'X-Accel-Buffering': 'no'})
 
 
@@ -514,6 +527,52 @@ def capture_stop_session(session_id: str):
         abort(404)
     code, body = capture.daemon_request('POST', f'/sessions/{session_id}/stop', timeout=5)
     return jsonify(body), (200 if code == 200 else 404)
+
+
+def _site_call(site: str, method: str, action: str, **kwargs):
+    """Sign-in view calls. Behind the admin login when one is set, like every /api/ route."""
+    if site not in capture.SITE_SOURCES:
+        abort(404)
+    code, body = capture.daemon_request(method, f'/sites/{site}/{action}', **kwargs)
+    return jsonify(body), code or 503
+
+
+@capture_bp.get('/api/capture/sites/<site>/signin')
+def site_signin_status(site: str):
+    return _site_call(site, 'GET', 'signin', timeout=5)
+
+
+@capture_bp.post('/api/capture/sites/<site>/signin')
+def site_signin_start(site: str):
+    return _site_call(site, 'POST', 'signin', timeout=90)
+
+
+@capture_bp.get('/api/capture/sites/<site>/signin/shot')
+def site_signin_shot(site: str):
+    if site not in capture.SITE_SOURCES:
+        abort(404)
+    try:
+        r = requests.get(f'http://{capture.DAEMON_HOST}:{capture.DAEMON_PORT}/sites/{site}/signin/shot', timeout=15)
+    except requests.RequestException:
+        abort(503)
+    if r.status_code != 200:
+        abort(404)
+    return Response(r.content, mimetype='image/jpeg', headers={'Cache-Control': 'no-store'})
+
+
+@capture_bp.post('/api/capture/sites/<site>/signin/input')
+def site_signin_input(site: str):
+    return _site_call(site, 'POST', 'signin/input', json=request.get_json(silent=True) or {}, timeout=15)
+
+
+@capture_bp.post('/api/capture/sites/<site>/signin/stop')
+def site_signin_stop(site: str):
+    return _site_call(site, 'POST', 'signin/stop', timeout=5)
+
+
+@capture_bp.post('/api/capture/sites/<site>/signout')
+def site_signout(site: str):
+    return _site_call(site, 'POST', 'signout', timeout=90)
 
 
 def _source_names(names) -> list[str]:

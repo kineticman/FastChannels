@@ -191,7 +191,7 @@ environment:
       if (state === 'installed') {
         step = 'tuners';
         const tuners = s.tuners || [];
-        const ready = tuners.filter((t) => t.state === 'idle' || t.state === 'busy').length;
+        const ready = tuners.filter((t) => ['idle', 'busy', 'signin', 'guide'].includes(t.state)).length;
         if (!tunerWaitStart) tunerWaitStart = now;
         const settled = !(s.config || {}).enabled || (tuners.length && tuners.every((t) => t.state !== 'starting'))
           || now - tunerWaitStart > 90000;
