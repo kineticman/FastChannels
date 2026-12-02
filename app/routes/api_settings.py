@@ -1047,6 +1047,23 @@ def install_fc_player_on_device():
     return jsonify({'ok': ok, 'message': message})
 
 
+@settings_bp.route('/settings/fc-player/device-logs', methods=['GET'])
+def download_fc_player_device_logs():
+    """A device's crash report as a text file."""
+    from .. import bridge_devices, fc_player_bridge
+    address = bridge_devices.normalize_address(request.args.get('address'))
+    if not address or not bridge_devices.is_known(address):
+        return jsonify({'ok': False, 'message': 'Unknown device.'}), 404
+    ok, text = fc_player_bridge.device_log_report(address)
+    if not ok:
+        return jsonify({'ok': False, 'message': text}), 502
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M')
+    return Response(text, mimetype='text/plain', headers={
+        'Content-Disposition': f'attachment; filename="fc-device-logs-{stamp}.txt"',
+        'Cache-Control': 'no-store',
+    })
+
+
 def _device_controls_target():
     """The device a Device Controls call acts on: `address` from the query
     string or JSON body (any device the devices card lists), else the HDMI

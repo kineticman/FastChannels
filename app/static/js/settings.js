@@ -641,6 +641,25 @@ async function openFcPlayerDeviceControls(address, title) {
   await refreshFcPlayerDeviceControls();
 }
 
+async function downloadFcPlayerDeviceLogs() {
+  const btn = document.getElementById('fc-player-device-logs');
+  btn.disabled = true;
+  fcPlayerDeviceMessage('Collecting logs…');
+  try {
+    const resp = await fetch('/api/settings/fc-player/device-logs?address=' + encodeURIComponent(fcPlayerDeviceAddress));
+    if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).message || 'Could not collect logs.');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await resp.blob());
+    link.download = (resp.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'fc-device-logs.txt';
+    link.click();
+    URL.revokeObjectURL(link.href);
+    fcPlayerDeviceMessage('Logs downloaded. Attach the file to your support post.', true);
+  } catch (e) {
+    fcPlayerDeviceMessage(e.message || 'Could not collect logs.', false);
+  }
+  btn.disabled = false;
+}
+
 async function updateFcPlayerFromDeviceControls() {
   if (await _bdInstall(fcPlayerDeviceAddress)) await refreshFcPlayerDeviceControls();
 }

@@ -32,6 +32,7 @@ import redis
 import requests
 from flask import current_app
 
+from .logfile import redact
 from .models import AppSettings
 
 logger = logging.getLogger(__name__)
@@ -859,6 +860,63 @@ _PLAYER_SESSION_RE = re.compile(
     r'package=com\.fastchannels\.player(?:(?!\n\s*package=).){0,1200}?'
     r'state=PlaybackState \{state=(?:[A-Z_]+\()?(\d+)', re.S,
 )
+
+
+# Android's DropBox entries worth reading in full. Unlike logcat, which is wiped by
+# a reboot, DropBox is kept on disk, so it is what explains "the stick restarted
+# during a recording".
+_CRASH_DROPBOX_TAGS = (
+    'SYSTEM_LAST_KMSG', 'SYSTEM_RECOVERY_KMSG', 'SYSTEM_TOMBSTONE', 'SYSTEM_RESTART', 'SYSTEM_BOOT',
+    'system_server_crash', 'system_server_native_crash', 'system_server_watchdog',
+    'system_server_anr', 'system_app_crash', 'system_app_native_crash',
+    'data_app_crash', 'data_app_native_crash', 'data_app_anr',
+)
+_REPORT_SECTION_LIMIT = 150_000  # characters; keeps the newest end of long output
+
+
+def device_log_report(address: str) -> tuple[bool, str]:
+    """(ok, text): a crash report for one device, to attach to a support post.
+    Secrets, URL paths, account ids, serial, email, IP and MAC addresses are stripped. On failure, text is
+    the reason."""
+    ok, message, address = _device_connected(address)
+    if not ok:
+        return False, message
+
+    def _section(title: str, command: str, *, newest: bool = True) -> str:
+        _, output = _adb_shell(address, command, timeout=30)
+        if len(output) > _REPORT_SECTION_LIMIT:
+            output = (output[-_REPORT_SECTION_LIMIT:] if newest
+                      else output[:_REPORT_SECTION_LIMIT]) + '\n[trimmed]'
+        return f'===== {title} =====\n{output or "(nothing)"}\n'
+
+    sections = [
+        _section('Device', 'for p in ro.product.manufacturer ro.product.model '
+                           'ro.build.version.release ro.build.display.id; do '
+                           'echo "$p: $(getprop $p)"; done'),
+        _section('FastChannels Player', f'dumpsys package {_PACKAGE_NAME} | grep -E "version(Name|Code)"'),
+        _section('Last boot reason and history',
+                 'getprop sys.boot.reason; getprop persist.sys.boot.reason.history; date; uptime'),
+        _section('Storage', 'df -h /data'),
+        _section('Memory', 'head -n 8 /proc/meminfo'),
+        _section('Crash history (DropBox index)', 'dumpsys dropbox | tail -n 300'),
+        *(_section(f'DropBox: {tag}', f'dumpsys dropbox --print {tag}')
+          for tag in _CRASH_DROPBOX_TAGS),
+        _section('Logcat: crash buffer', 'logcat -d -b crash -v time'),
+        _section('Logcat: FastChannels Player',
+                 f'logcat -d -v time -s {_PLAYBACK_ERROR_LOG_TAG}:V {_APP_CRASH_LOG_TAG}:V '
+                 f'{_AUDIO_LOG_TAG}:V {_ANDROIDRUNTIME_LOG_TAG}:E "*:S"'),
+        _section('Logcat: recent errors', 'logcat -d -v time -t 2000 "*:E"'),
+    ]
+    text = redact('\n'.join(sections))
+    _, serial = _adb_shell(address, 'getprop', 'ro.serialno')
+    if len(serial) >= 6:
+        text = text.replace(serial, '[serial]')
+    # Fire OS logs the owner's Amazon account id in file paths and sync errors.
+    text = re.sub(r'\bamzn1\.[\w.-]+', '[amazon-id]', text)
+    text = re.sub(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b', '[email]', text, flags=re.IGNORECASE)
+    text = re.sub(r'\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b', '[mac]', text, flags=re.IGNORECASE)
+    text = re.sub(r'\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.\d+)(?:\.\d{1,3}){2,3}\b', '[ip]', text)
+    return True, text
 
 
 def device_controls_status(address: str | None = None) -> dict:
