@@ -143,11 +143,11 @@ _DEBUG_ONLY_RE = re.compile(
     r'|"POST /play/roku/license\?')
 
 
-# A tune the app already logs as [play] / [play-auto]: its access line is debug-only
+# A tune the app already logs as [play] / [play-auto] / [fc-player]: its access line is debug-only
 # too, unless it was slow. Not /play/custom/, which logs its own way, nor the
-# longer proxy and fc-player paths.
+# longer proxy paths.
 _PLAY_TUNE_RE = re.compile(
-    r'"(?:GET|HEAD) /play/(?:auto/|auto-capture/)?(?!custom/)[^/ ?]+/[^/ ?]+\.m3u8[ ?]')
+    r'"(?:GET|HEAD) /play/(?:auto/|auto-capture/|fc-player/)?(?!custom/)[^/ ?]+/[^/ ?]+\.m3u8[ ?]')
 _SLOW_TUNE_US = 2_000_000
 
 

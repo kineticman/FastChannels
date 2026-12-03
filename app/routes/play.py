@@ -24,6 +24,7 @@ from werkzeug.exceptions import HTTPException
 from flask import Blueprint, redirect, abort, request, Response, render_template, g, stream_with_context, current_app, jsonify
 from app.config_store import persist_source_config_updates, persist_source_cache_updates, load_source_cache
 from ..hls import inspect_hls_drm, parse_stream_info, rewrite_playlist
+from ..log_numbers import log_numbers
 from ..models import Channel, Source
 from ..url import public_base_url
 from ..scrapers import registry
@@ -3395,8 +3396,9 @@ def play(source_name: str, channel_id: str):
         _quiet = not _new_dash_tune(source_name, channel_id, client_ip)
     _log_play_req = logger.debug if _quiet else logger.info
     _log_play_req(
-        '[play] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s',
+        '[play] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s%s',
         getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name,
+        '' if _quiet else log_numbers(channel),
     )
 
     if source_name == 'samsung':
@@ -3922,8 +3924,9 @@ def play_fc_player_bridge(source_name: str, channel_id: str):
         reported = (request.args.get('scripts') or '').strip()
         note_ah4c_scripts_version(adb_override, reported if SCRIPTS_VERSION_RE.match(reported) else '')
     logger.info(
-        '[fc-player] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s adb=%s triggered=%s -> %s',
+        '[fc-player] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s%s adb=%s triggered=%s -> %s',
         getattr(g, 'request_id', '-'), _client_ip(), source_name, channel_id, channel.name,
+        log_numbers(channel),
         adb_override or 'default', triggered,
         'encoder' if encoder_url else 'ah4c (trigger-only)',
     )
@@ -3993,13 +3996,15 @@ def play_auto(source_name: str, channel_id: str):
     if settings.ah4c_capture_fallover and _capture_can_take(channel, source_name):
         from ..ah4c_routing import claim_tuner
         if not claim_tuner(ah4c_url, f'{source_name}:{channel_id}'):
-            logger.info('[play-auto] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s '
+            logger.info('[play-auto] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s%s '
                         '-> capture (every ah4c tuner is busy)',
-                        getattr(g, 'request_id', '-'), _client_ip(), source_name, channel_id, channel.name)
+                        getattr(g, 'request_id', '-'), _client_ip(), source_name, channel_id, channel.name,
+                        log_numbers(channel))
             return redirect(f'/play/capture/{channel.id}.m3u8', 302)
     target = _ah4c_play_url(channel, ah4c_url)
-    logger.info('[play-auto] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s -> ah4c',
-                getattr(g, 'request_id', '-'), _client_ip(), source_name, channel_id, channel.name)
+    logger.info('[play-auto] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s%s -> ah4c',
+                getattr(g, 'request_id', '-'), _client_ip(), source_name, channel_id, channel.name,
+                log_numbers(channel))
     return redirect(target, 302)
 
 
@@ -4035,8 +4040,9 @@ def play_auto_capture(source_name: str, channel_id: str):
                      source_name, channel_id)
         return Response('This channel needs a bridge, and Built-in Capture is not installed or is turned off.\n',
                         status=503, mimetype='text/plain')
-    logger.info('[play-auto-capture] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s -> capture',
-                getattr(g, 'request_id', '-'), _client_ip(), source_name, channel_id, channel.name)
+    logger.info('[play-auto-capture] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s%s -> capture',
+                getattr(g, 'request_id', '-'), _client_ip(), source_name, channel_id, channel.name,
+                log_numbers(channel))
     return redirect(f'/play/capture/{channel.id}.m3u8', 302)
 
 

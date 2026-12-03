@@ -31,6 +31,7 @@ import requests
 from flask import Blueprint, Response, abort, jsonify, request, send_file
 
 from .. import capture
+from ..log_numbers import log_numbers
 from ..models import AppSettings, Channel
 from ..url import public_base_url
 
@@ -77,42 +78,6 @@ def _warn_limited(channel_id: int, fmt: str, *args) -> None:
 def _text(msg: str, status: int, retry_after: int | None = None) -> Response:
     headers = {'Retry-After': str(retry_after)} if retry_after else {}
     return Response(msg.rstrip() + '\n', status=status, mimetype='text/plain', headers=headers)
-
-
-_LOGGED_FEEDS = 4
-
-
-def _log_numbers(channel) -> str:
-    """"; main #1234, My Feed #5263" for a tune's log line. The capture URL doesn't
-    say which playlist it came from, so list every number the channel goes by.
-    Never fails a tune."""
-    try:
-        from .. import chnum
-        from ..generators.m3u import shown_numbers
-        from ..models import ChannelNumber, Feed
-
-        def shown(scope, number):
-            return shown_numbers([channel], {channel.id: number}, scope)[channel.id]
-
-        rows = dict(ChannelNumber.query
-                    .with_entities(ChannelNumber.scope_id, ChannelNumber.number)
-                    .filter(ChannelNumber.channel_id == channel.id,
-                            ChannelNumber.released_at.is_(None)).all())
-        parts = []
-        if chnum.MASTER_SCOPE in rows:
-            parts.append(f'main #{shown(chnum.MASTER_SCOPE, rows[chnum.MASTER_SCOPE])}')
-        feeds = (Feed.query.with_entities(Feed.id, Feed.slug, Feed.name)
-                 .filter(Feed.id.in_([s for s in rows if s > 0]), Feed.is_enabled == True)
-                 .order_by(Feed.name).all())
-        # The Default feed shows the main numbers.
-        feeds = [f for f in feeds if f.slug != 'default']
-        parts += [f'{f.name} #{shown(f.id, rows[f.id])}' for f in feeds[:_LOGGED_FEEDS]]
-        if len(feeds) > _LOGGED_FEEDS:
-            parts.append(f'+{len(feeds) - _LOGGED_FEEDS} more feeds')
-        return '; ' + ', '.join(parts) if parts else ''
-    except Exception:  # noqa: BLE001
-        logger.debug('[capture] no numbers to log for channel id %s', channel.id, exc_info=True)
-        return ''
 
 
 # ── playlist output ───────────────────────────────────────────────────────────
@@ -284,7 +249,7 @@ def capture_playlist(channel_id: int):
         if not logged and body.get('state') == 'tuning':
             # Only new tunes: the playlist is re-polled every ~2s while someone watches.
             logger.info('[capture] %s (id %s%s) tuning, session %s', channel.name, channel_id,
-                        _log_numbers(channel), body.get('session'))
+                        log_numbers(channel), body.get('session'))
             logged = True
         if body.get('state') == 'failed':
             return _text(f"Capture failed: {body.get('error') or 'unknown error'}", 502)
@@ -476,7 +441,7 @@ def capture_ts(channel_id: int):
             _warn_limited(channel_id, '[capture-ts] %s (id %s): %s', name, channel_id, msg)
             return _text(msg, 503, retry_after=body.get('retry_after') or 10)
         time.sleep(1)
-    logger.info('[capture-ts] %s (id %s%s) tuning', name, channel_id, _log_numbers(channel))
+    logger.info('[capture-ts] %s (id %s%s) tuning', name, channel_id, log_numbers(channel))
     return Response(_ts_stream(want, name), mimetype='video/mp2t',
                     headers={**_HLS_HEADERS, 'X-Accel-Buffering': 'no'})
 
