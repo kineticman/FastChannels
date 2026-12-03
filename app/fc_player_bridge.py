@@ -906,6 +906,16 @@ def device_log_report(address: str) -> tuple[bool, str]:
                  f'logcat -d -v time -s {_PLAYBACK_ERROR_LOG_TAG}:V {_APP_CRASH_LOG_TAG}:V '
                  f'{_AUDIO_LOG_TAG}:V {_ANDROIDRUNTIME_LOG_TAG}:E "*:S"'),
         _section('Logcat: recent errors', 'logcat -d -v time -t 2000 "*:E"'),
+        # Their own sections, trimmed separately, so they can't push the playback
+        # errors above out. Fire OS drops debug lines, so EventLogger mostly shows
+        # up only on other Android TV devices.
+        _section('Logcat: player diagnostics',
+                 'logcat -d -v time -s FCPlayer.Diag:V FCPlayer.EventLogger:V "*:S"'),
+        # Everything the app's process logged, so Media3 and DRM warnings are caught
+        # whatever their tags. Needs the player running and Android 7+.
+        _section('Logcat: player process',
+                 f'p=$(pidof {_PACKAGE_NAME}); if [ -n "$p" ]; then logcat -d -v time --pid=${{p%% *}}; '
+                 'else echo "(player not running)"; fi'),
     ]
     text = redact('\n'.join(sections))
     _, serial = _adb_shell(address, 'getprop', 'ro.serialno')
@@ -913,6 +923,8 @@ def device_log_report(address: str) -> tuple[bool, str]:
         text = text.replace(serial, '[serial]')
     # Fire OS logs the owner's Amazon account id in file paths and sync errors.
     text = re.sub(r'\bamzn1\.[\w.-]+', '[amazon-id]', text)
+    # Amazon's session id, shaped like an order number.
+    text = re.sub(r'\b\d{3}-\d{7}-\d{7}\b', '[amazon-session]', text)
     text = re.sub(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b', '[email]', text, flags=re.IGNORECASE)
     text = re.sub(r'\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b', '[mac]', text, flags=re.IGNORECASE)
     text = re.sub(r'\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.\d+)(?:\.\d{1,3}){2,3}\b', '[ip]', text)
