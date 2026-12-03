@@ -86,6 +86,14 @@ class _DebugGate(logging.Filter):
 _DEBUG_GATE = _DebugGate()
 
 
+def _demote_retry(record):
+    """urllib3 warns on every retry, even one that then works. A request that
+    runs out of retries still raises, and its caller logs that."""
+    if str(record.msg).startswith('Retrying ('):
+        record.levelno, record.levelname = logging.DEBUG, 'DEBUG'
+    return True
+
+
 def setup():
     """Attach a FileHandler to the root logger (idempotent)."""
     root = logging.getLogger()
@@ -96,6 +104,9 @@ def setup():
     # operational value compared with our own scrape start/finish logs.
     logging.getLogger('rq.worker').setLevel(logging.WARNING)
     logging.getLogger('rq.registry').setLevel(logging.WARNING)
+
+    # A function, so a repeat setup() doesn't add it twice.
+    logging.getLogger('urllib3.connectionpool').addFilter(_demote_retry)
 
     has_stream = any(isinstance(h, logging.StreamHandler) for h in root.handlers)
     if not has_stream:
