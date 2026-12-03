@@ -50,7 +50,8 @@ from . import (CHROME_BIN, DAEMON_HOST, DAEMON_PORT, PROFILES_DIR, HOME_DIR,
                render_node, gpu_choices, supported_platform, COLD_IDLE_SECONDS,
                deb_arch, docker_desktop_vm, no_gpu_reason,
                STARTUP_PRESETS, SITE_SOURCES, SITE_STREAM_LIMITS,
-               WSL_MESA_MIN_MAJOR, WSL_VAAPI_ENV, wsl_gpu, wsl_libs_present)
+               WSL_MESA_MIN_MAJOR, WSL_VAAPI_ENV, wsl_gpu, wsl_libs_present,
+               nvidia_libs, nvidia_present)
 from . import installer, sites
 
 logger = logging.getLogger('app.capture')
@@ -211,14 +212,6 @@ def _base_env(uid_home: str) -> dict:
 # What FFmpeg encodes with; decided when the pool starts (detect_encoder) and read
 # by every session. 'vaapi' = GPU H.264 through the render node, else 'x264'.
 ENCODER: dict = {'kind': 'x264', 'reason': 'not checked yet'}
-
-
-def nvidia_present() -> bool:
-    """An NVIDIA GPU handed to the container by the NVIDIA Container Toolkit
-    (runtime: nvidia / --gpus), which creates /dev/nvidiactl and mounts the host
-    driver's libraries (libnvidia-encode needs NVIDIA_DRIVER_CAPABILITIES to
-    include 'video')."""
-    return os.path.exists('/dev/nvidiactl') or (os.environ.get('NVIDIA_VISIBLE_DEVICES') or 'void') not in ('void', 'none', '')
 
 
 def _nvidia_gids() -> list[int]:
@@ -875,7 +868,8 @@ def diagnose_gpu(uid: int, gid: int) -> dict:
         dri = sorted(os.listdir('/dev/dri'))
     except OSError:
         dri = []
-    facts.append(_fact('/dev/dri', 'ok' if node else ('fail' if not on_wsl else 'warn'),
+    nv = nvidia_present()
+    facts.append(_fact('/dev/dri', 'ok' if node else 'info' if nv else ('fail' if not on_wsl else 'warn'),
                        (', '.join(dri) if node else
                         ('not present: the container has no GPU render node' if not dri else
                          f'{", ".join(dri)}, but no render node'))))
@@ -889,23 +883,26 @@ def diagnose_gpu(uid: int, gid: int) -> dict:
                            f'{_node_gpu(n)} · {_node_info(n)} · capture user '
                            + ('can open it' if access else "can't open it (permissions, SELinux or the container's device rules)")
                            + (' · the old "radeon" kernel driver has no VA-API encoder; amdgpu is needed' if old else '')))
-    if on_wsl and not node:
+    # NVIDIA on Windows needs no render node, D3D12 libraries or Mesa: their
+    # absence isn't a problem and mustn't read as one.
+    nvidia_only = nv and not node
+    if on_wsl and not node and not nv:
         facts += _drm_kernel_facts()
-    if on_wsl or os.path.exists('/usr/lib/wsl'):
+    if on_wsl and nvidia_only:
+        facts.append(_fact('/dev/dxg', 'ok', _node_info('/dev/dxg')))
+    elif on_wsl or os.path.exists('/usr/lib/wsl'):
         facts.append(_fact('/dev/dxg', 'ok' if on_wsl else 'fail', _node_info('/dev/dxg')))
         facts.append(_fact('/usr/lib/wsl', 'ok' if wsl_libs_present() else 'fail',
                            'D3D12 libraries mounted' if wsl_libs_present() else 'libd3d12.so not found: mount /usr/lib/wsl:/usr/lib/wsl:ro'))
-    nv = nvidia_present()
     info = gpu_info()
-    if nv:
-        facts.append(_fact('NVIDIA', 'ok',
-                           f'/dev/nvidiactl {"present" if os.path.exists("/dev/nvidiactl") else "missing"}, '
-                           f'capabilities={os.environ.get("NVIDIA_DRIVER_CAPABILITIES") or "unset"}'))
+    facts += _nvidia_facts(nv, on_wsl)
     facts.append(_fact('GPU seen', 'ok' if info.get('vendor') else 'info',
                        f"{info.get('vendor') or 'none'}" + (f" via {info['via']}" if info.get('via') else '')))
     mesa = installer.mesa_va_major()
     drivers = installer.gpu_drivers_present()
-    if on_wsl and not node and not nv:
+    if nvidia_only:
+        facts.append(_fact('GPU drivers', 'info', 'not needed: NVIDIA brings its own'))
+    elif on_wsl and not node:
         # Without a render node the drivers are never installed, so Reinstall can't help:
         # don't present these as problems that bury the real cause.
         facts.append(_fact('GPU drivers', 'info', 'skipped: they are only installed once a /dev/dri render node exists'))
@@ -1025,6 +1022,26 @@ def diagnose_gpu(uid: int, gid: int) -> dict:
                      + _rate_control_help(enc, trace, node))}
 
 
+def _nvidia_facts(nv: bool, on_wsl: bool) -> list[dict]:
+    """What shows an NVIDIA GPU reached the container. Also reported on Windows
+    when none was detected, so a missed one can be seen from the report."""
+    if not nv and not on_wsl:
+        return []
+    libs = nvidia_libs()
+    env = os.environ.get
+    out = [_fact('NVIDIA', 'ok' if nv else 'info',
+                 ('detected' if nv else 'not detected')
+                 + f' · /dev/nvidiactl {"present" if os.path.exists("/dev/nvidiactl") else "missing"}'
+                 + f' · libraries: {", ".join(libs) or "none"}'
+                 + f' · NVIDIA_VISIBLE_DEVICES={env("NVIDIA_VISIBLE_DEVICES") or "unset"}'
+                 + f' · capabilities={env("NVIDIA_DRIVER_CAPABILITIES") or "unset"}')]
+    if nv:
+        name = _first_line(['nvidia-smi', '--query-gpu=name,driver_version', '--format=csv,noheader'])
+        if name:
+            out.append(_fact('NVIDIA card', 'info', name))
+    return out
+
+
 def _huc_may_help(enc: dict, trace: list[dict], node: str | None) -> bool:
     """An Intel GPU on the i915 driver that failed its encode test with the host
     not asked to load HuC. Not Panther Lake, which needs a newer driver instead."""
@@ -1102,7 +1119,7 @@ def _self_help(facts: list[dict], enc: dict, setting: str, on_wsl: bool, node: s
         add('NVIDIA card? Use its own setup',
             ['NVIDIA GPUs do not need /dev/dxg or /dev/dri. Remove those lines, add this to the FastChannels service '
              'and recreate the container:'], _NVIDIA_COMPOSE_WSL)
-    elif on_wsl and not wsl_libs_present():
+    elif on_wsl and not wsl_libs_present() and not (nvidia and not node):
         add('Mount the Windows GPU libraries', ['Add this under volumes: for the FastChannels service and recreate the container:'],
             '      - /usr/lib/wsl:/usr/lib/wsl:ro')
     elif not on_wsl and not node and not nvidia:
@@ -1130,7 +1147,7 @@ def _self_help(facts: list[dict], enc: dict, setting: str, on_wsl: bool, node: s
             add('NVIDIA: the video capability is missing',
                 ['The encoder is only available inside the container when NVIDIA_DRIVER_CAPABILITIES includes video. '
                  'Set it and recreate the container:'], '    environment:\n      - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility')
-        elif not os.path.exists('/dev/nvidiactl'):
+        elif not os.path.exists('/dev/nvidiactl') and not nvidia_libs():
             add('NVIDIA: the GPU was not passed in',
                 ['Install the NVIDIA Container Toolkit (Linux) or a current NVIDIA driver (Windows) and add the NVIDIA settings '
                  'to the service.'], _NVIDIA_COMPOSE_WSL if on_wsl else _NVIDIA_COMPOSE_LINUX)
@@ -1215,6 +1232,8 @@ def _gpu_hint(enc: dict, in_use: dict, setting: str, on_wsl: bool, node: str | N
             and 'nvidia' in _read('/proc/modules').lower():
         return ('An NVIDIA driver is in the Docker VM but the container did not get the GPU. Use the NVIDIA steps '
                 '(deploy reservation with driver nvidia, plus NVIDIA_DRIVER_CAPABILITIES=compute,video,utility).')
+    if nvidia and not node:
+        return 'The NVIDIA GPU reached the container but the test encode failed. Copy this report when asking for help; the FFmpeg output below shows why.'
     if on_wsl and not node:
         return ('Docker Desktop\'s VM has no /dev/dri render node. For Intel/AMD, first run "wsl --update" and restart '
                 'Docker Desktop. If it is still missing: remove the "/dev/dri" line (Docker refuses to start with it) and use the CPU. NVIDIA cards work on '

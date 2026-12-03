@@ -27,6 +27,8 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
+import subprocess
 import tempfile
 import time
 
@@ -179,6 +181,33 @@ def wsl_libs_present() -> bool:
 MAX_TUNERS_LIMIT = 8
 
 
+def nvidia_libs() -> list[str]:
+    """NVIDIA driver libraries the container runtime put into the container (the
+    image ships none): 'libnvidia-encode.so.1' needs the video capability,
+    'libnvidia-ml.so.1' comes with utility."""
+    try:
+        out = subprocess.run(['/sbin/ldconfig', '-p'], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return sorted(set(re.findall(r'\b(libnvidia-(?:encode|ml)\.so\.1)\b', out or '')))
+
+
+def nvidia_visible_devices() -> str:
+    """NVIDIA_VISIBLE_DEVICES when it names a GPU, else ''."""
+    value = os.environ.get('NVIDIA_VISIBLE_DEVICES') or ''
+    return '' if value in ('void', 'none') else value
+
+
+def nvidia_present() -> bool:
+    """An NVIDIA GPU handed to the container (runtime: nvidia, --gpus or a compose
+    device reservation). Linux creates /dev/nvidiactl. Docker Desktop on Windows
+    doesn't (the GPU comes through /dev/dxg) and may leave NVIDIA_VISIBLE_DEVICES
+    unset or 'void', so there the injected driver libraries are the sign."""
+    if os.path.exists('/dev/nvidiactl') or nvidia_visible_devices():
+        return True
+    return os.path.exists('/dev/dxg') and bool(nvidia_libs())
+
+
 _PCI_VENDORS = {'0x8086': 'Intel', '0x1002': 'AMD', '0x10de': 'NVIDIA'}
 
 
@@ -202,7 +231,7 @@ def gpu_info() -> dict:
             vendor = ''
         if vendor != 'NVIDIA':
             return {'vendor': vendor or 'GPU', 'via': 'dri'}
-    if os.path.exists('/dev/nvidiactl') or (os.environ.get('NVIDIA_VISIBLE_DEVICES') or 'void') not in ('void', 'none', ''):
+    if nvidia_present():
         return {'vendor': 'NVIDIA', 'via': 'nvidia'}
     return {'vendor': '', 'via': ''}
 
