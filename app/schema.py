@@ -606,6 +606,8 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
                     ))
             if "fc_player_bridge_ah4c_url" not in cols:
                 conn.execute(text("ALTER TABLE app_settings ADD COLUMN fc_player_bridge_ah4c_url TEXT"))
+            if "ah4c_capture_fallover" not in cols:
+                conn.execute(text("ALTER TABLE app_settings ADD COLUMN ah4c_capture_fallover BOOLEAN NOT NULL DEFAULT 1"))
             if "fc_player_device_settings_backup" not in cols:
                 conn.execute(text("ALTER TABLE app_settings ADD COLUMN fc_player_device_settings_backup TEXT"))
             if "debug_logging_enabled" not in cols:

@@ -2189,6 +2189,8 @@ def settings():
                            fc_player_audio_mode=app_settings.fc_player_bridge_audio_mode or 'auto',
                            fc_player_ah4c_enabled=bool(app_settings.fc_player_bridge_ah4c_enabled),
                            fc_player_ah4c_url=app_settings.fc_player_bridge_ah4c_url or '',
+                           ah4c_capture_fallover=bool(app_settings.ah4c_capture_fallover),
+                           capture_available=_capture_is_active(),
                            fc_player_configured=bool(
                                app_settings.fc_player_bridge_enabled
                                and app_settings.effective_fc_player_bridge_adb_address()
@@ -2247,6 +2249,8 @@ def bridge():
         fc_player_audio_mode=app_settings.fc_player_bridge_audio_mode or 'auto',
         fc_player_ah4c_enabled=bool(app_settings.fc_player_bridge_ah4c_enabled),
         fc_player_ah4c_url=app_settings.fc_player_bridge_ah4c_url or '',
+        ah4c_capture_fallover=bool(app_settings.ah4c_capture_fallover),
+        capture_available=_capture_is_active(),
         external_player_enabled=_fc_player_bridge.external_player_configured(app_settings),
         external_player_token=_fc_player_bridge.external_player_token(app_settings),
         external_player_token_from_env=bool(_fc_player_bridge.external_player_token_from_env()),

@@ -469,6 +469,24 @@ bridge playback.
 A busy-tuner response from ah4c (all tuners in use) is normal contention, not
 a failure — it just means try again once a tuner frees up.
 
+### Using Built-in Capture when every tuner is busy
+
+With [Built-in Capture](builtin-capture.md) also turned on, the next tune can
+go there instead of failing. This applies to the **Add whole feed as one
+source** playlist, where FastChannels decides where each tune goes. The
+ah4c-only (bridge outputs) playlists point straight at ah4c and don't fall over.
+
+- It is on by default: **Bridge → ah4c Capture → Use Built-in Capture when all
+  tuners are busy**.
+- Leave that source's stream limit unlimited. Channels DVR would count regular
+  channels against a limit too, and stop tuning before the fallover happens.
+- The tune stays with ah4c if Built-in Capture can't play the channel or
+  FastChannels can't read ah4c's tuner status. If Built-in Capture is full as
+  well, the tune fails.
+- ah4c counts a tuner as free even if its encoder is down or unconfigured, so
+  remove unused tuners from ah4c (`NUMBER_TUNERS`), or tunes will keep going to
+  them instead of falling over.
+
 ## 5. Add the feed to Channels DVR
 
 Open `/admin/feeds` in FastChannels. Under **Bridge outputs**, each feed

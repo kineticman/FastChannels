@@ -3936,6 +3936,16 @@ def play_fc_player_bridge(source_name: str, channel_id: str):
     return Response('', status=204)
 
 
+def _capture_can_take(channel, source_name: str) -> bool:
+    """Whether Built-in Capture is on and able to play this bridge channel."""
+    from .. import capture
+    from ..generators.m3u import _prismcast_capturable
+    return (capture.is_active()
+            and source_name not in capture.INCOMPATIBLE_SOURCES
+            and channel.id not in capture.restricted_channel_ids()
+            and _prismcast_capturable(channel))
+
+
 @play_bp.route('/play/auto/<source_name>/<channel_id>.m3u8')
 def play_auto(source_name: str, channel_id: str):
     """
@@ -3946,6 +3956,8 @@ def play_auto(source_name: str, channel_id: str):
       - bridge channel -> 302 to ah4c's /play/tuner/<source>:<id>. ah4c picks a
         free tuner and calls back /play/fc-player/... to start playback, or
         answers 500 itself when every tuner is busy.
+      - bridge channel, every ah4c tuner busy -> 302 to /play/capture/<id>.m3u8
+        when Built-in Capture can play it and the fallover is on (#115).
 
     Deciding here keeps a channel's URL the same when it starts or stops
     needing the bridge, and keeps ah4c's address out of the playlist. ah4c only
@@ -3977,7 +3989,15 @@ def play_auto(source_name: str, channel_id: str):
                      source_name, channel_id)
         return Response('This channel needs the bridge, and ah4c Capture is not enabled or configured.\n',
                         status=503, mimetype='text/plain')
-    target = _ah4c_play_url(channel, (settings.effective_fc_player_bridge_ah4c_url() or '').strip().rstrip('/'))
+    ah4c_url = (settings.effective_fc_player_bridge_ah4c_url() or '').strip().rstrip('/')
+    if settings.ah4c_capture_fallover and _capture_can_take(channel, source_name):
+        from ..ah4c_routing import claim_tuner
+        if not claim_tuner(ah4c_url, f'{source_name}:{channel_id}'):
+            logger.info('[play-auto] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s '
+                        '-> capture (every ah4c tuner is busy)',
+                        getattr(g, 'request_id', '-'), _client_ip(), source_name, channel_id, channel.name)
+            return redirect(f'/play/capture/{channel.id}.m3u8', 302)
+    target = _ah4c_play_url(channel, ah4c_url)
     logger.info('[play-auto] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s -> ah4c',
                 getattr(g, 'request_id', '-'), _client_ip(), source_name, channel_id, channel.name)
     return redirect(target, 302)

@@ -1,25 +1,31 @@
 <!-- ah4c Capture (multi-tuner) card -->
 <div class="source-card bridge-panel-card" id="bridge-card-ah4c">
   <div class="source-body open">
-    <div class="fields-grid" style="max-width:480px;margin-top:12px">
-      <div class="field field-full">
-        <label for="fc-player-ah4c-url">ah4c server URL</label>
+    <div class="field">
+      <label for="fc-player-ah4c-url">ah4c server URL</label>
+      <div class="ah4c-url-row">
         <input type="text" id="fc-player-ah4c-url" placeholder="http://192.168.1.30:7654" value="{{ fc_player_ah4c_url }}">
-        <div class="help">Where ah4c is running.</div>
+        <button class="btn btn-primary" onclick="saveFcPlayerAh4cSettings()">Save</button>
       </div>
-    </div>
-    <div id="ah4c-tuners-result" class="ah4c-tuners" hidden></div>
-    <div class="field-actions">
-      <button class="btn btn-secondary" onclick="openAh4cConnectModal()">Set up ah4c for me</button>
-      <button class="btn btn-secondary" style="margin-right:auto" onclick="checkAh4cTuners()">Check tuner authorization(s)</button>
+      <div class="help">Where ah4c is running.</div>
       <span class="save-status" id="fc-player-ah4c-status"></span>
-      <button class="btn btn-secondary" onclick="openAh4cScriptsModal()">Update ah4c scripts</button>
-      <button class="btn btn-primary" onclick="saveFcPlayerAh4cSettings()">Save</button>
     </div>
-    <div class="help" style="margin-top:8px">After updating FastChannels, click <strong>Update ah4c scripts</strong>.</div>
-    <div class="ah4c-activity">
+
+    <div class="ah4c-block">
+      <h3 class="bridge-subhead">Setup</h3>
+      <div class="help">After updating FastChannels, click <strong>Update ah4c scripts</strong>.</div>
+      <div class="ah4c-actions">
+        <button class="btn btn-secondary" onclick="openAh4cConnectModal()">Set up ah4c for me</button>
+        <button class="btn btn-secondary" onclick="openAh4cScriptsModal()">Update ah4c scripts</button>
+        <button class="btn btn-secondary" onclick="checkAh4cTuners()">Check tuner authorization(s)</button>
+      </div>
+      <span class="save-status" id="ah4c-check-status"></span>
+      <div id="ah4c-tuners-result" class="ah4c-tuners" hidden></div>
+    </div>
+
+    <div class="ah4c-block ah4c-activity">
       <div class="fc-devices-toolbar">
-        <div class="toggle-row-label">ah4c activity <span class="help" id="ah4c-activity-summary">Checking…</span></div>
+        <h3 class="bridge-subhead">Tuners <span class="help" id="ah4c-activity-summary">Checking…</span></h3>
         <div class="fc-devices-toolbar-actions">
           <a class="btn btn-secondary" id="ah4c-activity-link" target="_blank" rel="noopener noreferrer" hidden>Open ah4c dashboard</a>
           <button class="btn btn-secondary" onclick="loadAh4cActivity()">Refresh</button>
@@ -27,6 +33,20 @@
       </div>
       <div class="fc-devices-grid" id="ah4c-activity-list" aria-live="polite"></div>
     </div>
+
+    {% if capture_available %}
+    <div class="ah4c-block">
+      <div class="toggle-row">
+        <div class="toggle-row-text">
+          <div class="toggle-row-label">Use Built-in Capture when all tuners are busy</div>
+          <div class="toggle-row-help">The next tune goes to Built-in Capture instead of failing. Applies to <strong>Add whole feed as one source</strong>; leave that source's stream limit unlimited.</div>
+        </div>
+        <div class="toggle-row-control"><label class="toggle-switch"><input type="checkbox" id="ah4c-capture-fallover" {% if ah4c_capture_fallover %}checked{% endif %} onchange="saveAh4cCaptureFallover()"><span class="toggle-slider"></span></label></div>
+      </div>
+      <span class="save-status" id="ah4c-capture-fallover-status"></span>
+    </div>
+    {% endif %}
+
     <details class="bridge-fallback-details">
       <summary>Older ah4c scripts</summary>
       <div class="help">ah4c normally names the device for each tune (<code>TUNERn_IP</code>). Older scripts that don't fall back to the device IP set under <a href="#bridge-card-single-encoder">Single-port HDMI Capture</a>.</div>

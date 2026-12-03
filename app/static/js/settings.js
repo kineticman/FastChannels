@@ -459,6 +459,11 @@ async function saveFcPlayerAh4cSettings() {
   }
 }
 
+async function saveAh4cCaptureFallover() {
+  const enabled = document.getElementById('ah4c-capture-fallover').checked;
+  await saveSettings({ah4c_capture_fallover: enabled}, 'ah4c-capture-fallover-status');
+}
+
 function renderAh4cTuners(tuners) {
   const box = document.getElementById('ah4c-tuners-result');
   box.textContent = '';
@@ -562,7 +567,7 @@ function renderAh4cTuners(tuners) {
 }
 
 async function checkAh4cTuners() {
-  const statusEl = document.getElementById('fc-player-ah4c-status');
+  const statusEl = document.getElementById('ah4c-check-status');
   const box = document.getElementById('ah4c-tuners-result');
   statusEl.textContent = 'Checking tuners…';
   statusEl.className = 'save-status';

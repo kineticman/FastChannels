@@ -399,6 +399,8 @@ def app_settings():
             row.fc_player_bridge_ah4c_enabled = bool(data['fc_player_ah4c_enabled'])
         if 'fc_player_ah4c_url' in data:
             row.fc_player_bridge_ah4c_url = _normalize_server_url(data['fc_player_ah4c_url'], default_port=None)
+        if 'ah4c_capture_fallover' in data:
+            row.ah4c_capture_fallover = bool(data['ah4c_capture_fallover'])
         if 'external_player_enabled' in data:
             row.external_player_enabled = bool(data['external_player_enabled'])
             if row.external_player_enabled and not (row.external_player_token or '').strip():
@@ -468,6 +470,7 @@ def app_settings():
         'fc_player_audio_mode': row.fc_player_bridge_audio_mode or 'auto',
         'fc_player_ah4c_enabled': bool(row.fc_player_bridge_ah4c_enabled),
         'fc_player_ah4c_url': row.fc_player_bridge_ah4c_url or '',
+        'ah4c_capture_fallover': bool(row.ah4c_capture_fallover),
         **_external_player_state(row),
         'channels_dvr_url_source': 'db' if (row.channels_dvr_url or '').strip() else ('env' if row.env_channels_dvr_url() is not None else 'unset'),
         'public_base_url_source': 'db' if (row.public_base_url or '').strip() else ('env' if row.effective_public_base_url() else 'unset'),

@@ -392,7 +392,7 @@ async function loadAh4cActivity() {
 
   const tuners = data.tuners || [];
   const active = tuners.filter((t) => t.active).length;
-  summary.textContent = `${active} of ${tuners.length} tuners in use`;
+  summary.textContent = tuners.length ? `${active} of ${tuners.length} in use` : '';
   try {
     const url = new URL(data.status_url);
     if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Invalid dashboard URL');
