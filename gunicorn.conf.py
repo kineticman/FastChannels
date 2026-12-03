@@ -143,6 +143,22 @@ _DEBUG_ONLY_RE = re.compile(
     r'|"POST /play/roku/license\?')
 
 
+# A tune the app already logs as [play] / [play-auto]: its access line is debug-only
+# too, unless it was slow. Not /play/custom/, which logs its own way, nor the
+# longer proxy and fc-player paths.
+_PLAY_TUNE_RE = re.compile(
+    r'"(?:GET|HEAD) /play/(?:auto/|auto-capture/)?(?!custom/)[^/ ?]+/[^/ ?]+\.m3u8[ ?]')
+_SLOW_TUNE_US = 2_000_000
+
+
+def _quick_tune(record, msg) -> bool:
+    if not _PLAY_TUNE_RE.search(msg):
+        return False
+    atoms = record.args if isinstance(record.args, dict) else {}
+    # No duration to judge by: keep the line.
+    return 'D' in atoms and int(atoms['D']) < _SLOW_TUNE_US
+
+
 class _AccessFilter(logging.Filter):
     def filter(self, record):
         msg = record.getMessage()
@@ -155,7 +171,7 @@ class _AccessFilter(logging.Filter):
             return False
         if is_success and _LICENSE_RE.search(msg):
             return False
-        if is_success and _DEBUG_ONLY_RE.search(msg):
+        if is_success and (_DEBUG_ONLY_RE.search(msg) or _quick_tune(record, msg)):
             from app.debug_flag import debug_logging_cached
             if not debug_logging_cached():
                 return False
