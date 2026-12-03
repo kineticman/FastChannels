@@ -90,7 +90,6 @@ _BOARDS: tuple[tuple[str, str | None, tuple[str, ...]], ...] = (
     (r'liga mx|\bfmf\b', None, ('soccer/mex.1',)),
     (r'argentin', None, ('soccer/arg.1',)),
     (r'^primera a$', 'Soccer', ('soccer/col.1',)),
-    (r'ekstraklasa', None, ('soccer/pol.1',)),
     # Amazon's college leagues name no sport.
     (r'^ncaa division i \(w\)$', 'Basketball', _WCBB),
     (r'^ncaa division i$', 'Basketball', _MCBB),
@@ -103,7 +102,7 @@ _BOARD_PATTERNS = [(re.compile(pattern, re.I), sport, boards) for pattern, sport
 _SPORT_BOARDS = {
     'Soccer': ('soccer/uefa.champions', 'soccer/uefa.europa', 'soccer/eng.1', 'soccer/eng.2', 'soccer/esp.1',
                'soccer/ita.1', 'soccer/ger.1', 'soccer/fra.1', 'soccer/por.1', 'soccer/ned.1', 'soccer/sco.1',
-               'soccer/usa.1', 'soccer/mex.1', 'soccer/arg.1', 'soccer/pol.1'),
+               'soccer/usa.1', 'soccer/mex.1', 'soccer/arg.1'),
     'Basketball': ('basketball/nba', 'basketball/wnba', *_MCBB, *_WCBB),
     'Football': ('football/nfl', *_CFB),
     'Hockey': ('hockey/nhl',),
