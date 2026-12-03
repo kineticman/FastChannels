@@ -1706,7 +1706,7 @@ class Session:
             self.video_size = state.get('video_size') or ''
             self._start_ffmpeg()
             self.state, self.live_at = 'live', time.time()
-            logger.info('[capture] session %s channel %s live on tuner %d (source video %s)',
+            logger.info('[capture] session %s channel id %s live on tuner %d (source video %s)',
                         self.id, self.channel_id, t.index, self.video_size)
             self._watch()
         except Exception as e:
@@ -1716,16 +1716,16 @@ class Session:
                     sites.set_signed_in(self.site, t.index, False)
                     self.error = (f'{sites.SITE_NAMES[self.site]} signed out. Sign in again on its card '
                                   'on the Sources page.')
-                logger.warning('[capture] session %s channel %s failed: %s', self.id, self.channel_id, self.error)
+                logger.warning('[capture] session %s channel id %s failed: %s', self.id, self.channel_id, self.error)
                 if is_restricted_error(str(e)):
                     # Deterministic: the license server only lets hardware players show
                     # this channel. Remember it so the capture playlists skip it.
                     try:
                         mark_restricted(self.channel_id, 'license keys restricted to hardware players')
-                        logger.info('[capture] channel %s marked restricted (hardware players only)',
+                        logger.info('[capture] channel id %s marked restricted (hardware players only)',
                                     self.channel_id)
                     except Exception:
-                        logger.exception('[capture] could not record restricted channel %s', self.channel_id)
+                        logger.exception('[capture] could not record restricted channel id %s', self.channel_id)
         finally:
             self._teardown()
 
@@ -1868,7 +1868,7 @@ class Session:
                 self.reloads += 1
                 last_reload = last_progress = last_frame_at = self._last_reload_at = now
                 self._page_samples.clear()
-                logger.warning('[capture] session %s channel %s %s — reloading page (reload #%d)',
+                logger.warning('[capture] session %s channel id %s %s — reloading page (reload #%d)',
                                self.id, self.channel_id, problem, self.reloads)
                 logger.warning('[capture] session %s page state before reload: %s', self.id,
                                ' '.join(f'{k}={st.get(k)}' for k in _STALL_STATE_KEYS) if st else 'no answer')
@@ -2270,7 +2270,7 @@ class CaptureService:
         code, body, victim = self._open_session_once(channel_id, site, key)
         if victim is None:
             return code, body
-        logger.info('[capture] channel %s takes tuner %d from abandoned session %s (channel %s, idle %ds)',
+        logger.info('[capture] channel id %s takes tuner %d from abandoned session %s (channel id %s, idle %ds)',
                     channel_id, victim.tuner.index, victim.id, victim.channel_id,
                     int(time.monotonic() - victim.last_touch))
         victim.stop()
@@ -2322,7 +2322,7 @@ class CaptureService:
             if idle is None:
                 asleep = next((t for t in eligible if t.state == 'asleep'), None)
                 if asleep is not None and not any(t.state == 'starting' for t in eligible):
-                    logger.info('[capture] waking tuner %d for channel %s', asleep.index, channel_id)
+                    logger.info('[capture] waking tuner %d for channel id %s', asleep.index, channel_id)
                     asleep.state = 'starting'
                     threading.Thread(target=self._start_tuner, args=(asleep,), daemon=True).start()
                 if any(t.state == 'starting' for t in eligible):
@@ -2357,7 +2357,7 @@ class CaptureService:
             s = self.sessions.get(session_id)
         if not s or s.state not in ('tuning', 'live'):
             return False
-        logger.info('[capture] session %s channel %s stopped from the Bridge page', s.id, s.channel_id)
+        logger.info('[capture] session %s channel id %s stopped from the Bridge page', s.id, s.channel_id)
         s.stop()
         return True
 
@@ -2559,7 +2559,7 @@ class CaptureService:
                     t.blank()
             for sid, s in list(self.sessions.items()):
                 if s.state in ('tuning', 'live') and now - s.last_touch > SESSION_IDLE_SECONDS:
-                    logger.info('[capture] session %s channel %s idle %ds — stopping',
+                    logger.info('[capture] session %s channel id %s idle %ds — stopping',
                                 s.id, s.channel_id, int(now - s.last_touch))
                     s.stop()
                 elif s.state in ('ended', 'failed') and s.ended_at and now - s.ended_at > FAILED_SESSION_TTL:

@@ -79,6 +79,42 @@ def _text(msg: str, status: int, retry_after: int | None = None) -> Response:
     return Response(msg.rstrip() + '\n', status=status, mimetype='text/plain', headers=headers)
 
 
+_LOGGED_FEEDS = 4
+
+
+def _log_numbers(channel) -> str:
+    """"; main #1234, My Feed #5263" for a tune's log line. The capture URL doesn't
+    say which playlist it came from, so list every number the channel goes by.
+    Never fails a tune."""
+    try:
+        from .. import chnum
+        from ..generators.m3u import shown_numbers
+        from ..models import ChannelNumber, Feed
+
+        def shown(scope, number):
+            return shown_numbers([channel], {channel.id: number}, scope)[channel.id]
+
+        rows = dict(ChannelNumber.query
+                    .with_entities(ChannelNumber.scope_id, ChannelNumber.number)
+                    .filter(ChannelNumber.channel_id == channel.id,
+                            ChannelNumber.released_at.is_(None)).all())
+        parts = []
+        if chnum.MASTER_SCOPE in rows:
+            parts.append(f'main #{shown(chnum.MASTER_SCOPE, rows[chnum.MASTER_SCOPE])}')
+        feeds = (Feed.query.with_entities(Feed.id, Feed.slug, Feed.name)
+                 .filter(Feed.id.in_([s for s in rows if s > 0]), Feed.is_enabled == True)
+                 .order_by(Feed.name).all())
+        # The Default feed shows the main numbers.
+        feeds = [f for f in feeds if f.slug != 'default']
+        parts += [f'{f.name} #{shown(f.id, rows[f.id])}' for f in feeds[:_LOGGED_FEEDS]]
+        if len(feeds) > _LOGGED_FEEDS:
+            parts.append(f'+{len(feeds) - _LOGGED_FEEDS} more feeds')
+        return '; ' + ', '.join(parts) if parts else ''
+    except Exception:  # noqa: BLE001
+        logger.debug('[capture] no numbers to log for channel id %s', channel.id, exc_info=True)
+        return ''
+
+
 # ── playlist output ───────────────────────────────────────────────────────────
 
 def _not_ready() -> Response | None:
@@ -243,12 +279,12 @@ def capture_playlist(channel_id: int):
             if body.get('retry_after') and now + 1 < wait_until:
                 time.sleep(1)
                 continue
-            _warn_limited(channel_id, '[capture] channel %s (%s): %s', channel_id, channel.name, msg)
+            _warn_limited(channel_id, '[capture] %s (id %s): %s', channel.name, channel_id, msg)
             return _text(msg, 503, retry_after=body.get('retry_after') or 10)
         if not logged and body.get('state') == 'tuning':
             # Only new tunes: the playlist is re-polled every ~2s while someone watches.
-            logger.info('[capture] channel %s (%s) tuning, session %s', channel_id, channel.name,
-                        body.get('session'))
+            logger.info('[capture] %s (id %s%s) tuning, session %s', channel.name, channel_id,
+                        _log_numbers(channel), body.get('session'))
             logged = True
         if body.get('state') == 'failed':
             return _text(f"Capture failed: {body.get('error') or 'unknown error'}", 502)
@@ -267,8 +303,8 @@ def capture_playlist(channel_id: int):
             short = 0 < count < _MIN_SEGMENTS and (waited >= _SERVE_BY_SECONDS or os.path.exists(mark))
             if count >= _MIN_SEGMENTS or short:
                 if waited > 1:
-                    logger.info('[capture] channel %s ready after %.1fs (source video %s)%s',
-                                channel_id, waited, body.get('video_size'),
+                    logger.info('[capture] %s (id %s) ready after %.1fs (source video %s)%s',
+                                channel.name, channel_id, waited, body.get('video_size'),
                                 f', starting with {count} segment(s)' if short else '')
                 if short:
                     try:
@@ -338,8 +374,8 @@ def _ts_stream(want: dict, name: str):
                 if code == 200:
                     state = body.get('state')
                     if state == 'failed':
-                        logger.warning('[capture-ts] channel %s (%s): capture failed: %s',
-                                       channel_id, name, body.get('error'))
+                        logger.warning('[capture-ts] %s (id %s): capture failed: %s',
+                                       name, channel_id, body.get('error'))
                         return
                     new_id = body.get('session') or ''
                     if new_id != session_id and _SESSION_RE.match(new_id):
@@ -350,10 +386,10 @@ def _ts_stream(want: dict, name: str):
                     session_id, state = '', ''
                     busy_since = busy_since or now
                     if now - busy_since > _BUSY_WAIT_SECONDS:
-                        logger.warning('[capture-ts] channel %s (%s): %s', channel_id, name, body.get('error'))
+                        logger.warning('[capture-ts] %s (id %s): %s', name, channel_id, body.get('error'))
                         return
                 elif code and not body.get('retry_after'):
-                    logger.warning('[capture-ts] channel %s (%s): %s', channel_id, name, body.get('error'))
+                    logger.warning('[capture-ts] %s (id %s): %s', name, channel_id, body.get('error'))
                     return
             wrote = False
             if state == 'live' and session_id:
@@ -381,13 +417,13 @@ def _ts_stream(want: dict, name: str):
                         continue
                     if video_at is None:
                         video_at = time.monotonic()
-                        logger.info('[capture-ts] channel %s (%s): video after %.1fs',
-                                    channel_id, name, video_at - started)
+                        logger.info('[capture-ts] %s (id %s): video after %.1fs',
+                                    name, channel_id, video_at - started)
                     yield data
                     total += len(data)
                     last_data, wrote = time.monotonic(), True
             if time.monotonic() - last_data > _TS_STALL_SECONDS:
-                logger.warning('[capture-ts] channel %s (%s): no video for %ds', channel_id, name,
+                logger.warning('[capture-ts] %s (id %s): no video for %ds', name, channel_id,
                                _TS_STALL_SECONDS)
                 return
             if not wrote:
@@ -396,8 +432,8 @@ def _ts_stream(want: dict, name: str):
                 time.sleep(0.25)
     finally:
         # Also reached when the client goes away, which only a write notices.
-        logger.info('[capture-ts] channel %s (%s): stream closed after %.0fs, %.1f MB',
-                    channel_id, name, time.monotonic() - started, total / 1e6)
+        logger.info('[capture-ts] %s (id %s): stream closed after %.0fs, %.1f MB',
+                    name, channel_id, time.monotonic() - started, total / 1e6)
 
 
 def _tuner_being_freed() -> bool:
@@ -437,9 +473,10 @@ def capture_ts(channel_id: int):
             break
         if body.get('reason') != 'busy' or time.monotonic() + 1 >= deadline:
             msg = body.get('error') or f'capture service returned HTTP {code}'
-            _warn_limited(channel_id, '[capture-ts] channel %s (%s): %s', channel_id, name, msg)
+            _warn_limited(channel_id, '[capture-ts] %s (id %s): %s', name, channel_id, msg)
             return _text(msg, 503, retry_after=body.get('retry_after') or 10)
         time.sleep(1)
+    logger.info('[capture-ts] %s (id %s%s) tuning', name, channel_id, _log_numbers(channel))
     return Response(_ts_stream(want, name), mimetype='video/mp2t',
                     headers={**_HLS_HEADERS, 'X-Accel-Buffering': 'no'})
 
