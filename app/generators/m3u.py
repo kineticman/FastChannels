@@ -1,18 +1,24 @@
 import logging
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from urllib.parse import quote as _url_quote
 from sqlalchemy import func
 from sqlalchemy.orm import contains_eager
 from ..extensions import db
 from ..models import Channel, Source, Feed, AppSettings
-from ..channel_tags import event_filter_clause, event_sport_clause
+from ..channel_tags import (event_filter_clause, event_sport_clause, event_channel_clause,
+                            EVENT_RETIRED_REASON, EVENT_MISSING_REASON,
+                            EVENT_SCHEDULE_MISSING_REASON)
 from ..url import proxy_logo_url
 from ..scrapers import registry as _scraper_registry
 from ..drm_bridge import DRM_BRIDGE_TRUSTED_SOURCES
 from .. import folded_sources
 
 log = logging.getLogger(__name__)
+
+# How long the XMLTV keeps listing an event channel after the app hid it.
+ENDED_EVENT_GUIDE_HOLD = timedelta(hours=24)
 
 # Windows-1252 codepoints that arrived as Unicode scalars (sources that decoded
 # bytes as Latin-1 instead of UTF-8).  Map them to the proper Unicode characters
@@ -299,6 +305,7 @@ def _build_channel_query(filters: dict, *, activity: str = 'active'):
     activity='active'      -> the standard set: active + enabled, EXCLUDING bridge-only.
     activity='drm_bridge'  -> active + enabled, ONLY the bridge-only channels. The
                               PrismCast feed and shared EPG union these back in.
+    activity='ended_events' -> recently hidden event channels, for the XMLTV only.
     activity='any'         -> active + enabled, WITHOUT the bridge split (standard +
                               bridge-only together). Use for membership/count checks
                               that ask "does this feed carry the channel at all?".
@@ -311,7 +318,17 @@ def _build_channel_query(filters: dict, *, activity: str = 'active'):
     ) if _capable else None
     _intrinsic_all_drm = Source.name.in_(_all_drm) if _all_drm else None
 
-    if activity == 'any':
+    if activity == 'ended_events':
+        # Events the app itself hid in the last day. A client that has not
+        # reloaded its playlist still lists them, so the XMLTV keeps them.
+        activity_predicates = (
+            Channel.is_active  == False,
+            Channel.disable_reason.in_((EVENT_RETIRED_REASON, EVENT_MISSING_REASON,
+                                        EVENT_SCHEDULE_MISSING_REASON)),
+            Channel.went_inactive_at > datetime.utcnow() - ENDED_EVENT_GUIDE_HOLD,
+            event_channel_clause(),
+        )
+    elif activity == 'any':
         activity_predicates = (
             Channel.is_active  == True,
             Channel.is_enabled == True,

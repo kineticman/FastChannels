@@ -24,7 +24,7 @@ from ..timezone_utils import current_zoneinfo
 from ..url import proxy_logo_url
 from .m3u import (_selected_channels, _tvg_id, _channel_display_name, _source_multi_country_map,
                   _sanitize, _build_channel_query, _prismcast_capturable, _drm_bridge_query_filters,
-                  feed_to_query_filters)
+                  feed_to_query_filters, _apply_guide_partition, ENDED_EVENT_GUIDE_HOLD)
 
 log = logging.getLogger(__name__)
 
@@ -125,6 +125,16 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
             channels.append(ch)
             _seen.add(ch.id)
 
+    # Recently ended events: gone from the playlist, but a client that has not
+    # reloaded it would otherwise show an empty row or invent its own airings.
+    ended = []
+    if _event_filler_on:
+        ended_query = _build_channel_query(filters, activity='ended_events')
+        ended = _apply_guide_partition(
+            [ch for ch in ended_query.all() if ch.id not in _seen], gracenote_filter, None)
+        channels.extend(ended)
+    ended_ids = {ch.id for ch in ended}
+
     multi_country_map = _source_multi_country_map(channels)
 
     tvg_map      = {ch.id: _tvg_id(ch) for ch in channels}
@@ -139,7 +149,8 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
     channel_ids = set(tvg_map.keys())
     # Pre-sorted list for use in SQL IN() — matches exactly the non-gracenote
     # channel set so program fetching is bounded to XMLTV-visible channels only.
-    channel_id_list = sorted(channel_ids)
+    # Ended events get filler only, never whatever programmes they still hold.
+    channel_id_list = sorted(channel_ids - ended_ids)
 
     # Rolling 5-day window: include currently-airing programs (up to 2h ago)
     # through 5 days from now. Naive UTC matches how SQLite stores the values.
@@ -298,6 +309,13 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
                 tvg_map[ch_id], ch_lang_map.get(ch_id, 'en'), last.end_time,
                 min(last.end_time + timedelta(hours=24), epg_end),
                 'Event Ended', f'{last.title} ended {_local_short(last.end_time)}.')
+
+    for ch in ended:
+        hidden_at = ch.went_inactive_at.replace(second=0, microsecond=0, tzinfo=None)
+        yield from _event_filler(
+            tvg_map[ch.id], ch_lang_map.get(ch.id, 'en'), max(hidden_at, filler_start),
+            min(hidden_at + ENDED_EVENT_GUIDE_HOLD, epg_end),
+            'Event Ended', 'This event has ended.')
 
     # ── Synthetic hourly blocks for custom channels ───────────────────────
     # Custom channels have no scraped Program rows.  Emit repeating 1-hour
