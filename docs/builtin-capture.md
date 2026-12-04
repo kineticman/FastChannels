@@ -487,9 +487,11 @@ Capture needs.
 
 **ARM support is experimental.** Built-in Capture has been tried on a 64-bit ARM
 Linux server, where it installed and played a clear channel and a DRM channel
-(The Roku Channel). **It hasn't been tried on an Apple Silicon Mac**, a
-Raspberry Pi or an ARM NAS, or with sources that need a sign-in. If you try it,
-please report how it goes.
+(The Roku Channel). It has also been reported working on an Apple Silicon Mac
+(M2 Max, Docker Desktop, 8 CPUs): Philo and Roku DRM channels played, two at
+once, and an overnight recording passed, at about one CPU core per channel
+(720p60). That is one user's Mac, and it hasn't been tried on a Raspberry Pi or
+an ARM NAS. If you try it, please report how it goes.
 
 What to expect:
 
