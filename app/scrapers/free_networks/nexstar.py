@@ -1,88 +1,98 @@
-"""Nexstar-owned local stations with public Anvato/Lura live streams and guides.
+"""Nexstar Plus streams and program guides.
 
-The station pages expose their live-player configuration in WordPress REST
-metadata, even when the pages themselves are behind PerimeterX. The player ID
-and access key are read at playback time, then Lura returns a fresh signed HLS
-URL. Keep only the station key in the channel URL; signed URLs expire.
-
-The official program-schedule pages embed TitanTV. Its public data API provides
-the local broadcast lineup and a seven-day schedule for each station.
+The live players come from the stations' public WordPress pages. PIX11+ has a
+Lura schedule feed; WGN+ and KTLA+ publish recurring schedules on their sites.
 """
 from __future__ import annotations
 
 import html
 import json
 import re
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from ._common import Network, NetChannel, logger, parse_iso, program
+import requests
+
+from ._common import Network, NetChannel, from_epoch, logger, program
 
 _LURA_API = 'https://tkx.mp.lura.live/rest/v2/mcp/video/{}'
-_TITAN_API = 'https://www.titantvguide.com/data'
+_LURA_FEED = 'https://feed.mp.lura.live/v3/feed/{}'
+_FEED_PAGE_SIZE = 100
 _GUIDE_DAYS = 7
 _PLAYER_RE = re.compile(r'data-nexstar-video="([^"]+)"')
 _JSONP_RE = re.compile(r'^[^(]*\((.*)\)\s*;?\s*$', re.S)
 _ID_RE = re.compile(r'[A-Za-z0-9_-]+')
 _KEY_RE = re.compile(r'[A-Za-z0-9]+')
+_FEED_ID_RE = re.compile(r'\bfeedid=([A-Za-z0-9_-]+)', re.I)
+_LI_RE = re.compile(r'<li\b[^>]*>(.*?)</li>', re.I | re.S)
+_TIME_RANGE_RE = re.compile(
+    r'(?P<sh>\d{1,2})(?::(?P<sm>\d{2}))?\s*(?P<sa>[ap])?\s*[-–]\s*'
+    r'(?P<eh>\d{1,2})(?::(?P<em>\d{2}))?\s*(?P<ea>[ap])\b', re.I)
+_KTLA_RANGE_RE = re.compile(
+    r'(?P<sh>\d{1,2})(?::(?P<sm>\d{2}))?\s*(?P<sa>AM|PM)\s*[–-]\s*'
+    r'(?P<eh>\d{1,2})(?::(?P<em>\d{2}))?\s*(?P<ea>AM|PM)\b', re.I)
+_KTLA_ROW_RE = re.compile(
+    r'<div\b[^>]*class=["\'][^"\']*\bktla-flex-row\b[^"\']*["\'][^>]*>\s*'
+    r'<div\b[^>]*>(?P<time>.*?)</div>\s*'
+    r'<div\b[^>]*>(?P<title>.*?)</div>\s*</div>', re.I | re.S)
+_DAY_RE = re.compile(r'\b(mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b', re.I)
+_DAY_RANGE_RE = re.compile(
+    r'\b(mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\s*[-–]\s*'
+    r'(mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b', re.I)
+_DATE_RE = re.compile(
+    r'\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+'
+    r'(\d{1,2})(?:st|nd|rd|th)?\b', re.I)
+_WEEKDAY_RE = re.compile(
+    r'\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+', re.I)
+_MONTHS = {name.lower(): number for number, name in enumerate(
+    ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+     'September', 'October', 'November', 'December'), 1)}
+_DAY_NUM = {'mon': 0, 'tue': 1, 'wed': 2, 'thu': 3, 'fri': 4, 'sat': 5, 'sun': 6}
 
-
+# Station ID -> Plus branding, site pages and local time zone.
 _STATIONS = {
     'wgn': {
         'name': 'WGN+', 'host': 'wgntv.com', 'live_slug': 'live-streaming',
+        'guide_slug': 'wgn-news-live-stream-schedule',
         'logo': 'https://wgntv.com/wp-content/uploads/sites/5/2018/11/wgn_splash_1280x720.png?strip=1',
-        'titan_site': '77961', 'titan_lineup': 'WGN', 'call_sign': 'WGN-DT1',
         'timezone': ZoneInfo('America/Chicago'),
     },
     'ktla': {
         'name': 'KTLA+', 'host': 'ktla.com', 'live_slug': 'live-streaming',
+        'guide_slug': 'watch-ktla-on-roku-apple-tv-amazon-fire-tv',
         'logo': 'https://ktla.com/wp-content/uploads/sites/4/2026/01/KTLA-5-SOCIA-BAN_KTLA-5-SOCIAL-BAN_SET_2056x1440.png?strip=1',
-        'titan_site': '77958', 'titan_lineup': 'KTLA', 'call_sign': 'KTLA-DT1',
         'timezone': ZoneInfo('America/Los_Angeles'),
     },
     'wpix': {
         'name': 'PIX11+', 'host': 'pix11.com', 'live_slug': 'live',
+        'guide_slug': 'live',
         'logo': 'https://pix11.com/wp-content/uploads/sites/25/2023/08/pix11logo.png?strip=1',
-        'titan_site': '77726', 'titan_lineup': 'WPIX', 'call_sign': 'WPIX-DT1',
         'timezone': ZoneInfo('America/New_York'),
     },
 }
 
 
-def _text(values) -> str | None:
-    """English text from TitanTV's localized {Text, Lang} list."""
-    entries = [entry for entry in values or [] if isinstance(entry, dict)]
-    english = next((entry for entry in entries if entry.get('Lang') == 'eng'), None)
-    entry = english or (entries[0] if entries else None)
-    return entry.get('Text') if entry else None
+def _plain_text(value):
+    return re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', value or ''))).strip()
 
 
-def _anvacks(player: dict) -> list[str]:
-    streams = (player.get('livestreams') or {}).values()
-    return list(dict.fromkeys(
-        stream['anvack'] for stream in streams
-        if isinstance(stream, dict) and _KEY_RE.fullmatch(stream.get('anvack') or '')
-    ))
-
-
-def _positive_int(value) -> int | None:
+def _wordpress_page(s, host, slug):
+    response = s.get(f'https://{host}/wp-json/wp/v2/pages', params={'slug': slug})
+    if not response:
+        return None
     try:
-        number = int(value)
+        pages = response.json()
     except (TypeError, ValueError):
         return None
-    return number if number > 0 else None
-
-
-def _air_date(value):
-    try:
-        return datetime.strptime(value, '%m/%d/%Y').date()
-    except (TypeError, ValueError):
+    if not isinstance(pages, list) or not pages or not isinstance(pages[0], dict):
         return None
+    content = pages[0].get('content') or {}
+    return content.get('rendered') if isinstance(content, dict) else None
 
 
-def _find_player(rendered: str, station_id: str) -> dict | None:
-    for match in _PLAYER_RE.finditer(rendered):
+def _find_player(rendered, station_id):
+    for match in _PLAYER_RE.finditer(rendered or ''):
         try:
             player = json.loads(html.unescape(match.group(1)))
         except (TypeError, ValueError):
@@ -93,12 +103,21 @@ def _find_player(rendered: str, station_id: str) -> dict | None:
         if attributes.get('type') != 'live':
             continue
         player_station = attributes.get('station')
-        if not player_station or str(player_station).lower() == station_id:
-            return player
+        if player_station and str(player_station).lower() != station_id:
+            continue
+        return player
     return None
 
 
-def _parse_jsonp(body: str) -> dict:
+def _anvacks(player):
+    streams = (player.get('livestreams') or {}).values()
+    return list(dict.fromkeys(
+        stream['anvack'] for stream in streams
+        if isinstance(stream, dict) and _KEY_RE.fullmatch(stream.get('anvack') or '')
+    ))
+
+
+def _parse_jsonp(body):
     match = _JSONP_RE.search(body.strip())
     try:
         data = json.loads(match.group(1) if match else body)
@@ -108,6 +127,235 @@ def _parse_jsonp(body: str) -> dict:
         raise RuntimeError('unexpected Lura response')
     return data
 
+
+def _day_numbers(text):
+    text = (text or '').lower()
+    if 'biweekly' in text:
+        return set()
+    if 'weekdays' in text or 'weeknights' in text:
+        return set(range(5))
+    if 'weekends' in text:
+        return {5, 6}
+
+    days = set()
+    ranges = list(_DAY_RANGE_RE.finditer(text))
+    for match in ranges:
+        first = _DAY_NUM[match.group(1)[:3]]
+        last = _DAY_NUM[match.group(2)[:3]]
+        day = first
+        while True:
+            days.add(day)
+            if day == last:
+                break
+            day = (day + 1) % 7
+    for match in _DAY_RE.finditer(text):
+        if any(start <= match.start() < end for start, end in (m.span() for m in ranges)):
+            continue
+        days.add(_DAY_NUM[match.group(1)[:3]])
+    return days
+
+
+def _clock_minutes(hour, minute, suffix):
+    hour = int(hour) % 12
+    if suffix[:1].lower() == 'p':
+        hour += 12
+    return hour * 60 + int(minute or 0)
+
+
+def _time_ranges(text, pattern=_TIME_RANGE_RE):
+    out = []
+    for match in pattern.finditer(text):
+        suffix = match.group('ea')[:1].lower()
+        start = _clock_minutes(match.group('sh'), match.group('sm'), match.group('sa') or suffix)
+        end = _clock_minutes(match.group('eh'), match.group('em'), suffix)
+        if end <= start:
+            end += 24 * 60
+        out.append((start, end))
+    return out
+
+
+def _recurring_slots(text):
+    slots, days, previous = [], set(), 0
+    for match in _TIME_RANGE_RE.finditer(text):
+        found_days = _day_numbers(text[previous:match.start()])
+        if found_days:
+            days = found_days
+        if days:
+            suffix = match.group('ea')[:1].lower()
+            start = _clock_minutes(match.group('sh'), match.group('sm'), match.group('sa') or suffix)
+            end = _clock_minutes(match.group('eh'), match.group('em'), suffix)
+            if end <= start:
+                end += 24 * 60
+            slots.append((set(days), start, end))
+        previous = match.end()
+    return slots
+
+
+def _schedule_date(text, today):
+    match = _DATE_RE.search(text or '')
+    if not match:
+        return None
+    try:
+        result = datetime(today.year, _MONTHS[match.group(1).lower()], int(match.group(2))).date()
+    except ValueError:
+        return None
+    if result < today - timedelta(days=30):
+        try:
+            result = result.replace(year=result.year + 1)
+        except ValueError:
+            return None
+    weekday = _WEEKDAY_RE.search(text)
+    if weekday and result.weekday() != _DAY_NUM[weekday.group(1)[:3].lower()]:
+        return None
+    return result
+
+
+def _append_program(out, seen, channel_id, title, day, start_minute, end_minute, zone, description=None):
+    start = datetime.combine(day, time(start_minute // 60 % 24, start_minute % 60), tzinfo=zone)
+    end_day = day + timedelta(days=end_minute // (24 * 60))
+    end = datetime.combine(end_day, time(end_minute // 60 % 24, end_minute % 60), tzinfo=zone)
+    identity = (title, start)
+    if identity in seen:
+        return
+    item = program(channel_id, title, start, end, description=description)
+    if item:
+        seen.add(identity)
+        out.append(item)
+
+
+def _within_guide(day, today):
+    return 0 <= (day - today).days < _GUIDE_DAYS
+
+
+def _wgn_programs(s):
+    station = _STATIONS['wgn']
+    body = _wordpress_page(s, station['host'], station['guide_slug'])
+    if not body:
+        return None
+    zone = station['timezone']
+    today = datetime.now(zone).date()
+    recurring, exclusions, overrides, dated = [], {}, set(), []
+
+    for raw in _LI_RE.findall(body):
+        line = _plain_text(raw)
+        title, separator, schedule = line.partition('|')
+        if not separator:
+            continue
+        title, schedule = title.strip(), schedule.strip()
+        main = re.split(r'\s*\(', schedule, maxsplit=1)[0].strip()
+        main_date = _schedule_date(main, today)
+        if main_date:
+            for start, end in _time_ranges(main):
+                dated.append((title, main_date, start, end))
+        else:
+            recurring.extend((title, days, start, end)
+                             for days, start, end in _recurring_slots(main))
+
+        for note in re.findall(r'\(([^)]*)\)', schedule):
+            if note.lower().startswith('encores:'):
+                encore = note.split(':', 1)[1]
+                recurring.extend((title, days, start, end)
+                                 for days, start, end in _recurring_slots(encore))
+                continue
+            note_date = _schedule_date(note, today)
+            if 'preempted' in note.lower():
+                if 'thru' in note.lower() or 'through' in note.lower():
+                    end_date = note_date
+                    weekdays = _day_numbers(re.split(r'\b(?:thru|through)\b', note, flags=re.I)[0])
+                    if end_date and weekdays:
+                        for offset in range(max(0, (end_date - today).days + 1)):
+                            day = today + timedelta(days=offset)
+                            if day.weekday() in weekdays:
+                                exclusions.setdefault(title, set()).add(day)
+                elif note_date:
+                    exclusions.setdefault(title, set()).add(note_date)
+                continue
+            if note_date:
+                ranges = _time_ranges(note)
+                for start, end in ranges:
+                    overrides.add((title, note_date))
+                    dated.append((title, note_date, start, end))
+
+    out, seen = [], set()
+    for offset in range(_GUIDE_DAYS):
+        day = today + timedelta(days=offset)
+        for title, weekdays, start, end in recurring:
+            if day.weekday() in weekdays and day not in exclusions.get(title, set()) \
+                    and (title, day) not in overrides:
+                _append_program(out, seen, 'wgn', title, day, start, end, zone)
+    for title, day, start, end in dated:
+        if _within_guide(day, today):
+            _append_program(out, seen, 'wgn', title, day, start, end, zone)
+    return sorted(out, key=lambda item: item.start_time) or None
+
+
+def _ktla_programs(s):
+    station = _STATIONS['ktla']
+    body = _wordpress_page(s, station['host'], station['guide_slug'])
+    if not body:
+        return None
+    today = datetime.now(station['timezone']).date()
+    out, seen = [], set()
+    for row in _KTLA_ROW_RE.finditer(body):
+        time_text = _plain_text(row.group('time'))
+        title = _plain_text(row.group('title'))
+        ranges = _time_ranges(time_text, _KTLA_RANGE_RE)
+        if not title or not ranges:
+            continue
+        for offset in range(_GUIDE_DAYS):
+            day = today + timedelta(days=offset)
+            if day.weekday() < 5:
+                for start, end in ranges:
+                    _append_program(out, seen, 'ktla', title, day, start, end, station['timezone'])
+    # The weekend original-show cards state start times but no durations.
+    return sorted(out, key=lambda item: item.start_time) or None
+
+
+def _pix11_programs(s):
+    station = _STATIONS['wpix']
+    body = _wordpress_page(s, station['host'], station['guide_slug'])
+    match = _FEED_ID_RE.search(html.unescape(body or ''))
+    if not match:
+        return None
+    feed_id = match.group(1)
+    docs, offset, total = [], 0, None
+    while total is None or offset < total:
+        response = s.get(_LURA_FEED.format(feed_id),
+                         params={'count': _FEED_PAGE_SIZE, 'start': offset})
+        if not response:
+            return None
+        try:
+            payload = response.json()
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(payload, dict) or not isinstance(payload.get('docs'), list):
+            return None
+        page = payload['docs']
+        try:
+            total = int(payload.get('numFound') or offset + len(page))
+        except (TypeError, ValueError):
+            total = offset + len(page)
+        docs.extend(page)
+        if not page or len(page) < _FEED_PAGE_SIZE:
+            break
+        offset += len(page)
+        if offset > 5000:
+            return None
+
+    out, seen = [], set()
+    for row in docs:
+        if not isinstance(row, dict):
+            continue
+        title = row.get('c_title_s')
+        start, end = from_epoch(row.get('c_ts_begin_l')), from_epoch(row.get('c_ts_end_l'))
+        identity = (title, start, end)
+        if identity in seen:
+            continue
+        item = program('wpix', title, start, end, description=row.get('c_description_s'))
+        if item:
+            seen.add(identity)
+            out.append(item)
+    return sorted(out, key=lambda item: item.start_time) or None
 
 class Nexstar(Network):
     key = 'nexstar'
@@ -149,7 +397,6 @@ class Nexstar(Network):
         if not keys:
             raise RuntimeError(f'Nexstar: no live-player access key found for {name}')
 
-        last_error = ''
         for key in keys:
             try:
                 result = s.session.get(
@@ -159,13 +406,13 @@ class Nexstar(Network):
                 )
                 result.raise_for_status()
                 data = _parse_jsonp(result.text)
-            except Exception as exc:
-                last_error = str(exc)
+            except (requests.RequestException, RuntimeError) as exc:
+                # The request URL contains an Anvack; don't log or report the
+                # exception text, which may include the full URL.
+                logger.debug('[free_networks] Nexstar Lura lookup failed for %s (%s)',
+                             name, type(exc).__name__)
                 continue
 
-            exception = data.get('exception')
-            if isinstance(exception, dict):
-                last_error = str(exception.get('desc') or exception.get('code') or '')
             for published in data.get('published_urls') or []:
                 if not isinstance(published, dict):
                     continue
@@ -176,102 +423,21 @@ class Nexstar(Network):
                         and parts.path.endswith('.m3u8')):
                     return url
 
-        detail = f': {last_error}' if last_error else ''
-        raise RuntimeError(f'Nexstar: Lura returned no playable stream for {name}{detail}')
+        raise RuntimeError(f'Nexstar: Lura returned no playable stream for {name}')
 
     def programs(self, s, channels):
+        if not channels:
+            return []
+        guides = {'wgn': _wgn_programs, 'ktla': _ktla_programs, 'wpix': _pix11_programs}
         out = []
         for channel in channels:
-            station = _STATIONS.get(channel.id)
-            if not station:
+            fetch = guides.get(channel.id)
+            if not fetch:
                 continue
-            guide = self._station_programs(s, channel.id, station)
-            if guide is None:
-                # Keep the stored guide rather than treating a failed fetch as
-                # an empty schedule.
-                logger.warning('[free_networks] Nexstar guide unavailable for %s', station['name'])
+            rows = fetch(s)
+            if rows is None:
+                logger.warning('[free_networks] Nexstar guide unavailable for %s; keeping stored guide',
+                               _STATIONS[channel.id]['name'])
                 return None
-            out.extend(guide)
-        return out
-
-    def _station_programs(self, s, channel_id, station):
-        site = station['titan_site']
-        lineups = self._titan_json(s, f'lineups/{site}')
-        if not isinstance(lineups, list):
-            return None
-        lineup = next((row for row in lineups
-                       if isinstance(row, dict) and row.get('LineupName') == station['titan_lineup']), None)
-        lineup_id = lineup.get('LineupId') if lineup else None
-        if not isinstance(lineup_id, str) or not lineup_id:
-            return None
-
-        data = self._titan_json(s, f'channels/{site}/{lineup_id}')
-        lineup_channels = data.get('Channels') if isinstance(data, dict) else None
-        if not isinstance(lineup_channels, list):
-            return None
-        guide_channel = next((row for row in lineup_channels
-                              if isinstance(row, dict) and row.get('CallSign') == station['call_sign']), None)
-        channel_index = guide_channel.get('ChannelIndex') if guide_channel else None
-        if not isinstance(channel_index, int):
-            return None
-
-        today = datetime.now(station['timezone']).replace(hour=0, minute=0, second=0, microsecond=0)
-        date_arg = today.strftime('%Y%m%d%H%M')
-        data = self._titan_json(
-            s, f'events/{site}/{lineup_id}/{date_arg}/1440/{channel_index}/{_GUIDE_DAYS}',
-        )
-        event_channels = data.get('Channels') if isinstance(data, dict) else None
-        if not isinstance(event_channels, list):
-            return None
-        events = next((row for row in event_channels
-                       if isinstance(row, dict) and row.get('ChannelIndex') == channel_index), None)
-        days = events.get('Days') if events else None
-        if not isinstance(days, list):
-            return None
-        return self._parse_programs(channel_id, days)
-
-    @staticmethod
-    def _parse_programs(channel_id: str, days: list) -> list:
-        out, seen = [], set()
-        for day in days:
-            if not isinstance(day, dict):
-                continue
-            for row in day.get('Shows') or []:
-                if not isinstance(row, dict):
-                    continue
-                title = _text(row.get('Title'))
-                start = parse_iso(row.get('StartTime'))
-                end = parse_iso(row.get('EndTime'))
-                event_id = row.get('EventId')
-                identity = event_id if event_id is not None else (start, end, title)
-                if identity in seen:
-                    continue
-                seen.add(identity)
-
-                rating = row.get('Rating') or {}
-                p = program(
-                    channel_id, title, start, end,
-                    episode_title=_text(row.get('EpisodeTitle')),
-                    description=_text(row.get('Description')),
-                    category='; '.join(filter(None, (_text(item) for item in row.get('Category') or []))),
-                    rating=rating.get('TV') if isinstance(rating, dict) else None,
-                    season=_positive_int(row.get('SeasonNumber')),
-                    episode=_positive_int(row.get('SeasonEpisodeNumber')),
-                    original_air_date=_air_date(row.get('OriginalAirDate')),
-                )
-                if p:
-                    out.append(p)
-        return out
-
-    @staticmethod
-    def _titan_json(s, path: str):
-        response = s.get(f'{_TITAN_API}/{path}')
-        if not response:
-            return None
-        try:
-            envelope = response.json()
-        except ValueError:
-            return None
-        if not isinstance(envelope, dict) or envelope.get('Status') != 'SUCCESS':
-            return None
-        return envelope.get('Json')
+            out.extend(rows)
+        return sorted(out, key=lambda item: item.start_time)
