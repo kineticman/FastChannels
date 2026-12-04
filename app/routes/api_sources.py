@@ -731,6 +731,8 @@ def _fox_one_signin_info(saved: dict) -> dict:
         'last_signed_in_at': saved.get('access_token_captured_at'),
         'signin_error': saved.get('signin_error') or '',
         'signin_error_at': saved.get('signin_error_at') or 0,
+        'direct_signed_in_at': saved.get('direct_signed_in_at') or 0,
+        'direct_email': saved.get('direct_email') or '',
     }
 
 
@@ -901,7 +903,8 @@ def save_source_config(source_id):
     # remembered session can't carry over.
     if source.name == 'fox_one':
         def _method(cfg):
-            return 'own' if (cfg.get('signin_method') or '').strip() == 'own' else 'shared'
+            method = (cfg.get('signin_method') or '').strip()
+            return method if method in ('own', 'direct') else 'shared'
         own_login_changed = any(
             _norm_cred(k, old.get(k)) != _norm_cred(k, current.get(k))
             for k in ('mvpd_provider_id', 'mvpd_username', 'mvpd_password')
@@ -1610,6 +1613,73 @@ def clear_fox_one_auth(source_id):
     source.config = cfg
     db.session.commit()
     logger.info('[fox-one-auth] cleared saved sign-in for source_id=%s', source_id)
+    return jsonify({'status': 'cleared'})
+
+
+# TV-code sign-in for a direct FOX One subscription: the user enters the code
+# at go.fox.com; a sign-in queue job waits — see app.scrapers.fox_one.
+
+@sources_bp.route('/sources/<int:source_id>/fox-one-direct-link/start', methods=['POST'])
+def fox_one_direct_link_start(source_id):
+    import redis as _redis
+    import requests as _requests
+    from ..scrapers.fox_one import LINK_STATUS_KEY, link_status, start_link
+    from ..tve.adobe_pass import TVEAuthError
+    from .tasks import get_signin_queue
+
+    _, err = _fox_one_source_or_400(source_id)
+    if err:
+        return err
+    try:
+        ctx = start_link()
+    except (TVEAuthError, _requests.RequestException, ValueError) as e:
+        return jsonify({'error': str(e)}), 502
+    status = link_status(ctx, 'waiting')
+    _redis.from_url(current_app.config['REDIS_URL']).setex(LINK_STATUS_KEY, 720, json.dumps(status))
+    get_signin_queue().enqueue('app.scrapers.fox_one.run_link', ctx, job_timeout=660)
+    return jsonify(status)
+
+
+@sources_bp.route('/sources/<int:source_id>/fox-one-direct-link/state')
+def fox_one_direct_link_state(source_id):
+    import redis as _redis
+    from ..scrapers.fox_one import LINK_STATUS_KEY
+
+    _, err = _fox_one_source_or_400(source_id)
+    if err:
+        return err
+    raw = _redis.from_url(current_app.config['REDIS_URL']).get(LINK_STATUS_KEY)
+    return jsonify(_with_code_queue_notice(json.loads(raw) if raw else {'state': 'idle'},
+                                           'app.scrapers.fox_one.run_link'))
+
+
+@sources_bp.route('/sources/<int:source_id>/fox-one-direct-link/stop', methods=['POST'])
+def fox_one_direct_link_stop(source_id):
+    import redis as _redis
+    from ..scrapers.fox_one import LINK_STATUS_KEY
+
+    _, err = _fox_one_source_or_400(source_id)
+    if err:
+        return err
+    _redis.from_url(current_app.config['REDIS_URL']).delete(LINK_STATUS_KEY)
+    return jsonify({'status': 'stopped'})
+
+
+@sources_bp.route('/sources/<int:source_id>/fox-one-direct-auth/<kind>', methods=['DELETE'])
+def clear_fox_one_direct_auth(source_id, kind):
+    from ..config_store import persist_source_cache_updates
+    from ..scrapers.fox_one import DIRECT_CACHE_KEY
+
+    source, err = _fox_one_source_or_400(source_id)
+    if err:
+        return err
+    cfg = dict(source.config or {})
+    for key in ('direct_signed_in_at', 'direct_email', 'platform_location',
+                'platform_location_cached_at', 'signin_error', 'signin_error_at'):
+        cfg.pop(key, None)
+    source.config = cfg
+    db.session.commit()
+    persist_source_cache_updates(source.id, {DIRECT_CACHE_KEY: None, 'entitlements': None})
     return jsonify({'status': 'cleared'})
 
 

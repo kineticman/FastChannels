@@ -265,7 +265,7 @@ def tve_reset():
     for s in sources:
         s.config = {}
     fox_one = Source.query.filter_by(name='fox_one').first()
-    if fox_one and (fox_one.config or {}).get('signin_method') != 'own':
+    if fox_one and (fox_one.config or {}).get('signin_method') not in ('own', 'direct'):
         fox_one.config = {k: v for k, v in (fox_one.config or {}).items() if k not in _FOX_ONE_SIGNIN_KEYS}
 
     if source_ids:

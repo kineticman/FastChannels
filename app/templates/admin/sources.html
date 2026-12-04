@@ -5949,6 +5949,7 @@
       const byKey = Object.fromEntries(schema.map(f => [f.key, f]));
       const val = (k) => values[k] ?? (byKey[k] && byKey[k].default) ?? '';
       const own = val('signin_method') === 'own';
+      const direct = val('signin_method') === 'direct';
       const input = (k, type = 'text') => {
         const f = byKey[k] || {};
         const placeholder = f.placeholder ? `placeholder="${escapeHtml(f.placeholder)}"` : '';
@@ -5985,13 +5986,13 @@
 
       return `
         <div class="config-title">FOX One Settings</div>
-        <div class="config-note">FOX One signs in with a TV provider account (cable, satellite or live-TV streaming), not a FOX One subscription email.</div>
+        <div class="config-note">FOX One signs in with a TV provider account (cable, satellite or live-TV streaming) or with your own FOX One subscription.</div>
         <div class="fields-grid">
           <div class="field">
             <label for="cfg-${sourceId}-signin_method">${escapeHtml(byKey.signin_method?.label || 'Sign in with')}</label>
             <select id="cfg-${sourceId}-signin_method" data-key="signin_method"
                     onchange="foxOneMethodChanged(${sourceId}, this.value)">${methodOpts}</select>
-            <div class="help" id="foxone-shared-note-${sourceId}" ${own ? 'style="display:none"' : ''}>${sharedNote}</div>
+            <div class="help" id="foxone-shared-note-${sourceId}" ${own || direct ? 'style="display:none"' : ''}>${sharedNote}</div>
           </div>
           ${input('home_zip_code')}
         </div>
@@ -6006,7 +6007,13 @@
           </div>
           <div class="config-note" style="margin:0.45rem 0 0">Used only for FOX One, in its own browser profile, so it never mixes with Settings → TV Everywhere. The username and password fill in the provider's page for "Sign in for me"; you can also leave them blank and type there.</div>
         </div>
-        <div class="signin-box">
+        <div class="espn-auth-options" id="foxone-direct-${sourceId}" ${direct ? '' : 'style="display:none"'}>
+          ${codeLinkOption(sourceId, 'fox-one-direct', 'fox_one', 'account', 'FOX One', 'FOX One subscription',
+                   !!info.direct_signed_in_at,
+                   info.direct_signed_in_at ? `Signed in${info.direct_email ? ' as ' + info.direct_email : ''}` : (info.signin_error || ''),
+                   'Get a code, then go to go.fox.com on your phone or computer, enter it and sign in to your FOX One account. Codes last a few minutes.')}
+        </div>
+        <div class="signin-box" id="foxone-tve-box-${sourceId}" ${direct ? 'style="display:none"' : ''}>
           ${statusHtml}
           ${blocked}
           <div class="signin-box-row">
@@ -6026,7 +6033,9 @@
 
     function foxOneMethodChanged(sourceId, method) {
       document.getElementById(`foxone-own-${sourceId}`).style.display = method === 'own' ? '' : 'none';
-      document.getElementById(`foxone-shared-note-${sourceId}`).style.display = method === 'own' ? 'none' : '';
+      document.getElementById(`foxone-shared-note-${sourceId}`).style.display = method === 'shared' ? '' : 'none';
+      document.getElementById(`foxone-direct-${sourceId}`).style.display = method === 'direct' ? '' : 'none';
+      document.getElementById(`foxone-tve-box-${sourceId}`).style.display = method === 'direct' ? 'none' : '';
     }
 
     async function foxOneClearSignin(sourceId) {

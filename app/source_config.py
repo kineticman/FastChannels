@@ -117,6 +117,8 @@ def is_source_config_complete(source_name: str, scraper_cls, values: dict | None
     # FOX One — "configured" means it has signed in at least once (through
     # either sign-in method, or the hidden refresh_token fallback).
     if source_name == 'fox_one':
+        if saved.get('signin_method') == 'direct':
+            return bool(saved.get('direct_signed_in_at'))
         return bool(saved.get('access_token_captured_at') or saved.get('refresh_token'))
 
     # Pluto works fully anonymously — only "incomplete" if the user opted

@@ -15,6 +15,7 @@ import requests
 
 from .base import BaseScraper, ChannelData, ConfigField, ProgramData
 from .fox_tve import FoxTVEScraper, CHANNELS as FOX_TVE_CHANNELS, _jwt_exp, _jwt_payload
+from ..config_store import load_source_cache, persist_source_cache_updates
 from ..gracenote_map import resolve_gracenote
 from ..tve.adobe_pass import MvpdCooldownMixin, TVEAuthError, TVENotAuthorizedError
 
@@ -36,6 +37,15 @@ _ADOBE_AUTHENTICATE_HOST = 'api.auth.adobe.com'
 _TOKEN_REFRESH_SKEW = 300
 _LOCATION_TTL = 6 * 60 * 60
 _ENTITLEMENTS_TTL = 6 * 60 * 60
+# Direct (FOX One subscription) sign-in: FOX's own TV-code flow, then its own
+# token refresh. These tokens are not accepted by identityhydra above.
+_REGCODE_API = f'{_ID_BASE}/accountregcode/v2/accountregcode'
+_ACCOUNT_TOKEN_API = f'{_ID_BASE}/account/token/v2'
+LINK_STATUS_KEY = 'fox_one:link:status'
+DIRECT_CACHE_KEY = 'fox_one_direct'
+_DIRECT_LOCK_KEY = 'fox_one:direct_refresh_lock'
+_DIRECT_SIGNIN_LOST = 'FOX no longer accepts the saved sign-in. Get a new code.'
+_LINK_TIMEOUT = 600
 _UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36'
 
 
@@ -197,6 +207,119 @@ def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _direct_headers(extra: dict | None = None) -> dict[str, str]:
+    return {'User-Agent': _UA, 'Accept': 'application/json', 'Origin': 'https://www.fox.com',
+            'Referer': 'https://www.fox.com/', 'x-api-key': _API_KEY, **(extra or {})}
+
+
+def _direct_session(data: dict, device_id: str, previous: dict | None = None) -> dict:
+    access = (data.get('accessToken') or '').strip()
+    return {'access': access,
+            'access_exp': float(_jwt_exp(access) or (time.time() + 3600)),
+            'refresh': data.get('refreshToken') or (previous or {}).get('refresh'),
+            'device_id': device_id}
+
+
+def start_link() -> dict:
+    """A new TV code for the user to enter at go.fox.com."""
+    device_id = str(uuid.uuid4())
+    r = requests.post(_REGCODE_API, headers=_direct_headers(), timeout=20,
+                      json={'deviceId': device_id, 'isRegister': False, 'isMvpd': False})
+    data = (r.json() or {}) if r.ok else {}
+    if not data.get('code'):
+        raise TVEAuthError(f'FOX One: no sign-in code (HTTP {r.status_code})')
+    host = (data.get('activationURL') or 'go.fox.com').strip()
+    return {'code': data['code'], 'device_id': device_id,
+            'url': host if host.startswith('http') else f'https://{host}',
+            'expires_at': float(data.get('expires') or (time.time() + 300))}
+
+
+def link_status(ctx: dict, state: str, message: str = '') -> dict:
+    return {'state': state, 'message': message, 'code': ctx['code'], 'url': ctx['url']}
+
+
+def poll_link(ctx: dict) -> dict | None:
+    """None while the code hasn't been entered; the signed-in response after."""
+    body = {'deviceId': ctx['device_id'], 'regCode': ctx['code']}
+    r = requests.post(f'{_REGCODE_API}/poll', headers=_direct_headers(), timeout=20,
+                      json={'deviceID': ctx['device_id'], 'regcode': ctx['code'], **body})
+    if r.status_code == 429 or r.status_code >= 500:
+        return None
+    if not r.ok:
+        raise TVEAuthError(f'FOX One sign-in: HTTP {r.status_code}')
+    if not str((r.json() or {}).get('status') or '').startswith('DONE'):
+        return None
+    r = requests.post(f'{_REGCODE_API}/jwt', timeout=20,
+                      headers=_direct_headers({'X-Delegated-Auth-Flow': 'true'}), json=body)
+    data = (r.json() or {}) if r.ok else {}
+    if not data.get('accessToken') or not data.get('refreshToken'):
+        raise TVEAuthError(f'FOX One signed in but returned no lasting token (HTTP {r.status_code})')
+    return data
+
+
+def run_link(ctx: dict) -> None:
+    """RQ job: wait for the code to be entered, then save the session on the
+    fox_one source and rescrape. Quits quietly once LINK_STATUS_KEY names a
+    different code or is gone (cancelled)."""
+    import redis
+
+    from app.worker import flask_app
+    from ..extensions import db
+    from ..models import Source
+
+    with flask_app.app_context():
+        r = redis.from_url(flask_app.config['REDIS_URL'])
+
+        def superseded() -> bool:
+            raw = r.get(LINK_STATUS_KEY)
+            return not raw or json.loads(raw).get('code') != ctx['code']
+
+        def set_status(state: str, message: str = '') -> None:
+            if not superseded():
+                r.setex(LINK_STATUS_KEY, 720, json.dumps(link_status(ctx, state, message)))
+
+        deadline = min(ctx['expires_at'], time.time() + _LINK_TIMEOUT)
+        data = None
+        try:
+            while time.time() < deadline and not superseded():
+                try:
+                    data = poll_link(ctx)
+                except requests.RequestException as exc:
+                    logger.info('[fox-one] sign-in poll failed, retrying: %s', type(exc).__name__)
+                if data:
+                    break
+                time.sleep(5)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('[fox-one] direct sign-in failed: %s', exc)
+            set_status('error', str(exc)[:300])
+            return
+        if not data:
+            if not superseded():
+                set_status('expired', 'The code expired before it was entered.')
+            return
+
+        src = Source.query.filter_by(name='fox_one').first()
+        if not src:
+            set_status('error', 'FOX One source no longer exists.')
+            return
+        cfg = dict(src.config or {})
+        for key in ('signin_error', 'signin_error_at', 'platform_location', 'platform_location_cached_at'):
+            cfg.pop(key, None)
+        cfg.update({'signin_method': 'direct', 'direct_signed_in_at': int(time.time()),
+                    'direct_email': data.get('email') or ''})
+        persist_source_cache_updates(src.id, {
+            DIRECT_CACHE_KEY: _direct_session(data, data.get('deviceId') or ctx['device_id']),
+            'entitlements': None,
+        })
+        src.config = cfg
+        db.session.commit()
+        logger.info('[fox-one] signed in with a FOX One account')
+        set_status('success')
+        if src.is_enabled:
+            from ..routes.tasks import trigger_scrape
+            trigger_scrape('fox_one', force_full=True)
+
+
 class FoxOneScraper(MvpdCooldownMixin, BaseScraper):
     source_name = 'fox_one'
     added_in = '5.0.0'
@@ -220,6 +343,7 @@ class FoxOneScraper(MvpdCooldownMixin, BaseScraper):
             options=[
                 {'value': 'shared', 'label': 'My TV provider from Settings > TV Everywhere'},
                 {'value': 'own', 'label': 'A different TV provider account, just for FOX One'},
+                {'value': 'direct', 'label': 'My own FOX One subscription (TV code)'},
             ],
         ),
         ConfigField('mvpd_provider_id', 'TV provider'),
@@ -523,6 +647,11 @@ class FoxOneScraper(MvpdCooldownMixin, BaseScraper):
         return token
 
     def _ensure_device_id(self) -> str:
+        if self._signin_method() == 'direct':
+            # The direct session is tied to the device that asked for its code.
+            device_id = self._direct_stored().get('device_id')
+            if device_id:
+                return device_id
         device_id = (self.config.get('device_id') or '').strip()
         if not device_id:
             device_id = str(uuid.uuid4())
@@ -542,11 +671,89 @@ class FoxOneScraper(MvpdCooldownMixin, BaseScraper):
         return 0
 
     def _signin_method(self) -> str:
-        return 'own' if (self.config.get('signin_method') or '').strip() == 'own' else 'shared'
+        method = (self.config.get('signin_method') or '').strip()
+        return method if method in ('own', 'direct') else 'shared'
+
+    def _source_id(self) -> int | None:
+        from ..models import Source
+
+        row = Source.query.with_entities(Source.id).filter_by(name='fox_one').first()
+        return row[0] if row else None
+
+    def _direct_stored(self, *, reload: bool = False) -> dict:
+        if reload:
+            source_id = self._source_id()
+            if source_id:
+                sess = load_source_cache(source_id).get(DIRECT_CACHE_KEY) or {}
+                self.cache[DIRECT_CACHE_KEY] = sess
+        return self.cache.get(DIRECT_CACHE_KEY) or {}
+
+    def _direct_access_token(self) -> str:
+        """The direct subscription's access token, renewed when due. FOX hands
+        out a new refresh token on renewal, so only one process renews at a time
+        and the result is saved at once."""
+        def usable(s):
+            return s.get('access') and float(s.get('access_exp') or 0) > time.time() + _TOKEN_REFRESH_SKEW
+
+        sess = self._direct_stored()
+        if usable(sess):
+            return sess['access']
+        lock = None
+        try:
+            import redis
+            from flask import current_app
+
+            lock = redis.from_url(current_app.config['REDIS_URL']).lock(
+                _DIRECT_LOCK_KEY, timeout=40, blocking_timeout=15)
+            if not lock.acquire():
+                lock = None
+        except Exception:  # noqa: BLE001 — renewing unlocked beats not playing
+            lock = None
+        try:
+            sess = self._direct_stored(reload=True)
+            if usable(sess):
+                return sess['access']
+            if not sess.get('refresh'):
+                raise TVEAuthError('FOX One: sign in with a code on the Sources page.')
+            # The refresh token is part of the URL: never log it or the response URL.
+            try:
+                r = self.session.post(
+                    f'{_ACCOUNT_TOKEN_API}/{sess["refresh"]}', timeout=20,
+                    headers=_direct_headers({'Authorization': f'Bearer {sess.get("access")}'}),
+                    json={'deviceId': sess.get('device_id')})
+            except requests.RequestException as exc:
+                raise TVEAuthError(f'FOX One: could not renew the sign-in ({type(exc).__name__}); will retry.') from None
+            if r.status_code in (400, 401, 403, 404):
+                self._direct_signin_lost(r.status_code)
+                raise TVEAuthError(f'FOX One: {_DIRECT_SIGNIN_LOST}')
+            data = r.json() if r.ok else {}
+            if not data.get('accessToken'):
+                raise TVEAuthError(f'FOX One: renewing the sign-in returned HTTP {r.status_code}; will retry.')
+            sess = _direct_session(data, sess.get('device_id'), sess)
+            self.cache[DIRECT_CACHE_KEY] = sess
+            source_id = self._source_id()
+            if source_id:
+                persist_source_cache_updates(source_id, {DIRECT_CACHE_KEY: sess})
+            logger.info('[fox-one] renewed the direct sign-in')
+            return sess['access']
+        finally:
+            if lock is not None:
+                try:
+                    lock.release()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _direct_signin_lost(self, status: int) -> None:
+        logger.warning('[fox-one] %s (HTTP %s)', _DIRECT_SIGNIN_LOST, status)
+        self._update_config('direct_signed_in_at', 0)
+        self._update_config('signin_error', _DIRECT_SIGNIN_LOST)
+        self._update_config('signin_error_at', int(time.time()))
 
     def _mvpd_login(self) -> FoxOneMvpdLogin | None:
         """The TV-provider login FOX One is set up to use, or None if it has
         none (then only the hidden refresh_token fallback can sign in)."""
+        if self._signin_method() == 'direct':
+            return None
         if self._signin_method() == 'own':
             mso_id = (self.config.get('mvpd_provider_id') or '').strip()
             if not mso_id:
@@ -784,6 +991,8 @@ class FoxOneScraper(MvpdCooldownMixin, BaseScraper):
         return token, float(claims.get('exp') or (time.time() + 3600))
 
     def _ensure_access_token(self) -> str:
+        if self._signin_method() == 'direct':
+            return self._direct_access_token()
         access_token = self._clean_token(self.config.get('access_token'))
         if access_token and self._token_expires_at() > time.time() + _TOKEN_REFRESH_SKEW:
             return access_token
@@ -901,7 +1110,8 @@ class FoxOneScraper(MvpdCooldownMixin, BaseScraper):
             cached_at = float(self.config.get('platform_location_cached_at') or 0)
         except (TypeError, ValueError):
             cached_at = 0
-        has_dynamic_auth = bool(self.config.get('refresh_token')) or self._mvpd_login() is not None
+        has_dynamic_auth = (self._signin_method() == 'direct' or bool(self.config.get('refresh_token'))
+                            or self._mvpd_login() is not None)
         if configured and (not has_dynamic_auth or cached_at > time.time() - _LOCATION_TTL):
             return configured
 
@@ -993,7 +1203,8 @@ class FoxOneScraper(MvpdCooldownMixin, BaseScraper):
 
     def _has_native_playback_config(self) -> bool:
         return bool(
-            self.config.get('refresh_token')
+            self._signin_method() == 'direct'
+            or self.config.get('refresh_token')
             or (self.config.get('access_token') and self.config.get('platform_location'))
             or self._mvpd_login() is not None
         )
