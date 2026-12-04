@@ -17,7 +17,7 @@ from ._common import UA, EmptyPlaylistError, NetChannel
 from . import (
     adultswim, aetn, aljazeera, arirang, ballysports, beond, bloomberg, cbn, cbsnews, cgtn, cineverse, cowboyplus, cw, dw, ewtn,
     freetv, fstv, gameandfish, gizmott, hallmark, heartland, hsn,
-    i24news, jtv, ksl, mansa, newsmax, newsnation, nhk, nwsl, og_network, olympics, outside, positiv, qvc, redbull, scripps, shift, simple,
+    i24news, jtv, ksl, mansa, newsmax, newsnation, nexstar, nhk, nwsl, og_network, olympics, outside, positiv, qvc, redbull, scripps, shift, simple,
     sinclair, shout, sotal_partners, sportstv, tastemade, tbn, triller, trt, vsin, yahoo,
 )
 
@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 NETWORKS = [
     sinclair.Sinclair(), dw.DW(), aljazeera.AlJazeera(), i24news.I24News(), trt.TRT(), nhk.NHK(),
     arirang.Arirang(), bloomberg.Bloomberg(), cbsnews.CBSNews(), scripps.Scripps(),
-    newsmax.Newsmax(), newsnation.NewsNation(), fstv.FreeSpeechTV(), ewtn.EWTN(), positiv.PosiTV(), tbn.TBN(),
+    newsmax.Newsmax(), newsnation.NewsNation(), nexstar.Nexstar(), fstv.FreeSpeechTV(), ewtn.EWTN(), positiv.PosiTV(), tbn.TBN(),
     hsn.HSN(), qvc.QVC(), tastemade.Tastemade(), aetn.AETN(), ksl.KSL(), cbn.CBN(),
     gameandfish.GameAndFish(), outside.OutsideTV(), cw.CW(), cineverse.Cineverse(), og_network.OGNetwork(),
     *sotal_partners.NETWORKS, beond.BeOND(), mansa.Mansa(), freetv.FreeTV(), nwsl.NWSL(), triller.Triller(), heartland.Heartland(), shout.Shout(),
