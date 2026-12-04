@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 _SCHEME = 'fox-one://'
 _API_BASE = 'https://api.fox.com/dtc'
-_LIVE_PAGE = '/product/page/v1/landing/653897111489?page=1&size=25'
+_LIVE_PAGE = '/product/page/v1/landing/653897111489?page={page}&size=25'
 _API_KEY = 'sVMTVogE67faKqBLOlZBVoYuay2FquzW'
 _PLAYBACK_API = 'https://prod.api.digitalvideoplatform.com/foxdtc/v3.0/watchlive'
 _ID_BASE = 'https://id.fox.com'
@@ -341,11 +341,17 @@ class FoxOneScraper(MvpdCooldownMixin, BaseScraper):
             time.sleep(1 + attempt)
 
     def _discover_channels(self) -> list[FoxOneChannel]:
-        page = self._get_json(_LIVE_PAGE)
+        # Empty event slots fill the list, pushing real channels past page 1.
+        containers: list = []
+        for number in range(1, 9):
+            batch = self._get_json(_LIVE_PAGE.format(page=number)).get('containers') or []
+            containers.extend(batch)
+            if len(batch) < 25:
+                break
         channels: list[FoxOneChannel] = []
         seen: set[str] = set()
 
-        for container in page.get('containers') or []:
+        for container in containers:
             if not isinstance(container, dict):
                 continue
             uri = container.get('uri')
