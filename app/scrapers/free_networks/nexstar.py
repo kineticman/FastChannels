@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from ._common import Network, NetChannel, from_epoch, logger, program
+from .newsnation import _ACCESS_KEY
 
 _LURA_API = 'https://tkx.mp.lura.live/rest/v2/mcp/video/{}'
 _LURA_FEED = 'https://feed.mp.lura.live/v3/feed/{}'
@@ -23,7 +24,6 @@ _GUIDE_DAYS = 7
 _PLAYER_RE = re.compile(r'data-nexstar-video="([^"]+)"')
 _JSONP_RE = re.compile(r'^[^(]*\((.*)\)\s*;?\s*$', re.S)
 _ID_RE = re.compile(r'[A-Za-z0-9_-]+')
-_KEY_RE = re.compile(r'[A-Za-z0-9]+')
 _FEED_ID_RE = re.compile(r'\bfeedid=([A-Za-z0-9_-]+)', re.I)
 _LI_RE = re.compile(r'<li\b[^>]*>(.*?)</li>', re.I | re.S)
 _TIME_RANGE_RE = re.compile(
@@ -107,14 +107,6 @@ def _find_player(rendered, station_id):
             continue
         return player
     return None
-
-
-def _anvacks(player):
-    streams = (player.get('livestreams') or {}).values()
-    return list(dict.fromkeys(
-        stream['anvack'] for stream in streams
-        if isinstance(stream, dict) and _KEY_RE.fullmatch(stream.get('anvack') or '')
-    ))
 
 
 def _parse_jsonp(body):
@@ -393,51 +385,49 @@ class Nexstar(Network):
         if not isinstance(video_id, str) or not _ID_RE.fullmatch(video_id):
             raise RuntimeError(f'Nexstar: invalid live-player ID for {name}')
 
-        keys = _anvacks(player)
-        if not keys:
-            raise RuntimeError(f'Nexstar: no live-player access key found for {name}')
+        try:
+            result = s.session.get(
+                _LURA_API.format(video_id), params={'anvack': _ACCESS_KEY},
+                headers={'Referer': live_url, 'Origin': f'https://{host}'},
+                timeout=15,
+            )
+            data = _parse_jsonp(result.text)
+        except (requests.RequestException, RuntimeError) as exc:
+            # The request URL contains the access key; report only the type.
+            raise RuntimeError(f'Nexstar: Lura lookup failed for {name} ({type(exc).__name__})') from None
 
-        for key in keys:
-            try:
-                result = s.session.get(
-                    _LURA_API.format(video_id), params={'anvack': key},
-                    headers={'Referer': live_url, 'Origin': f'https://{host}'},
-                    timeout=15,
-                )
-                result.raise_for_status()
-                data = _parse_jsonp(result.text)
-            except (requests.RequestException, RuntimeError) as exc:
-                # The request URL contains an Anvack; don't log or report the
-                # exception text, which may include the full URL.
-                logger.debug('[free_networks] Nexstar Lura lookup failed for %s (%s)',
-                             name, type(exc).__name__)
+        for published in data.get('published_urls') or []:
+            if not isinstance(published, dict):
                 continue
+            url = published.get('embed_url') or ''
+            parts = urlsplit(url)
+            if (parts.scheme == 'https'
+                    and (parts.hostname or '').endswith('.mp.lura.live')
+                    and parts.path.endswith('.m3u8')):
+                return url
 
-            for published in data.get('published_urls') or []:
-                if not isinstance(published, dict):
-                    continue
-                url = published.get('embed_url') or ''
-                parts = urlsplit(url)
-                if (parts.scheme == 'https'
-                        and (parts.hostname or '').endswith('.mp.lura.live')
-                        and parts.path.endswith('.m3u8')):
-                    return url
-
-        raise RuntimeError(f'Nexstar: Lura returned no playable stream for {name}')
+        exception = data.get('exception')
+        code = exception.get('code') if isinstance(exception, dict) else None
+        raise RuntimeError(f'Nexstar: Lura returned no playable stream for {name} '
+                           f'(HTTP {result.status_code}, Lura code {code})')
 
     def programs(self, s, channels):
         if not channels:
             return []
         guides = {'wgn': _wgn_programs, 'ktla': _ktla_programs, 'wpix': _pix11_programs}
-        out = []
+        out, failed = [], False
         for channel in channels:
             fetch = guides.get(channel.id)
             if not fetch:
                 continue
             rows = fetch(s)
             if rows is None:
+                # No rows for this channel leaves its stored guide in place.
                 logger.warning('[free_networks] Nexstar guide unavailable for %s; keeping stored guide',
                                _STATIONS[channel.id]['name'])
-                return None
+                failed = True
+                continue
             out.extend(rows)
+        if failed and not out:
+            return None
         return sorted(out, key=lambda item: item.start_time)

@@ -179,7 +179,7 @@ def _reraise_if_phase_timeout(exc: Exception) -> None:
 class FreeNetworksScraper(BaseScraper):
     """
     Free networks that stream on their own websites: news (DW, Al Jazeera, i24NEWS, TRT,
-    NHK, Arirang, CGTN, Bloomberg, CBS News, Scripps, Newsmax2 + World at War, NewsNation, Free Speech TV, Sky
+    NHK, Arirang, CGTN, Bloomberg, CBS News, Scripps, Newsmax2 + World at War, NewsNation, WGN+, KTLA+, PIX11+, Free Speech TV, Sky
     News, Global News, KSL, Yahoo Finance), sports (Yahoo Sports Network, SportsGrid, SPEED SPORT 1, VSiN,
     SHIFT TV, Red Bull TV's nine channels), faith (EWTN, PosiTV, TBN, CBN, NRB, theDove, 3ABN's ten networks), shopping
     (HSN, QVC, JTV, Shop LC), BEATMAG's music channels, Sinclair's diginets (Comet, Charge!, TheNest), Tastemade, A+E's
