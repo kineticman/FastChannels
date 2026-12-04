@@ -61,7 +61,9 @@ LAUNCH_CONFIG = f'https://config-service-cdn.api-cms.prd.univisionnow.com/launch
 EPG_URL = 'https://data-store-cdn.api-cms.prd.univisionnow.com/content/epg'
 CHANNEL_URL = 'https://data-store-cdn.api-cms.prd.univisionnow.com/content/urn/resource/catalog/channel/{cid}'
 # Channel keys the site asks the guide for (the geo lookup's list in the US).
-EPG_CHANNELS = 'une,ume,tudn,gae,notc,ztudn,cavix'
+# unw/umw/gaw are the Pacific feeds. A TV-provider sign-in is entitled to one
+# side only (the other answers 40050158), and the audit switches that side off.
+EPG_CHANNELS = 'une,ume,tudn,gae,notc,ztudn,cavix,unw,umw,gaw'
 # Fallbacks for when the launch config / bundle can't be read.
 _DEFAULTS = {
     'oAuthURL': 'https://auth-platform.api.prd.univisionnow.com/oauth2/token',
@@ -81,9 +83,11 @@ _PACKAGE_RESOURCE = {
     'urn:package:tve:free': None,
 }
 _CATEGORY = {'unieast': 'Entertainment', 'umaeast': 'Entertainment', 'galaeast': 'Entertainment',
-             'tudn': 'Sports', 'zona': 'Sports', 'n247': 'News', 'vix': 'Entertainment'}
+             'tudn': 'Sports', 'zona': 'Sports', 'n247': 'News', 'vix': 'Entertainment',
+             'uniwest': 'Entertainment', 'umawest': 'Entertainment', 'galawest': 'Entertainment'}
 _NAMES = {'unieast': 'Univision', 'umaeast': 'UniMás', 'galaeast': 'Galavisión', 'tudn': 'TUDN',
-          'n247': 'N+ Univision 24/7', 'zona': 'Zona TUDN', 'vix': 'Canal ViX'}
+          'n247': 'N+ Univision 24/7', 'zona': 'Zona TUDN', 'vix': 'Canal ViX',
+          'uniwest': 'Univision West', 'umawest': 'UniMás West', 'galawest': 'Galavisión West'}
 
 _CONFIG_TTL = 12 * 3600
 _GUIDE_DAYS = 3
@@ -91,7 +95,7 @@ _TOKEN_MARGIN = 300
 
 
 class UnivisionTVEScraper(MvpdCooldownMixin, BaseScraper):
-    """Univision, UniMás, Galavisión, TUDN (+ free N+ 24/7, Zona TUDN, Canal ViX)."""
+    """Univision, UniMás, Galavisión (East and West), TUDN (+ free N+ 24/7, Zona TUDN, Canal ViX)."""
 
     source_name = 'univision_tve'
     added_in = '5.7.0'
