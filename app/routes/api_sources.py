@@ -576,6 +576,12 @@ def get_source_config(source_id):
     if source.name in SEPARATE_SIGNIN_SOURCES:
         from .api_tve import _source_signin_payload
         extra['tve_signin'] = _source_signin_payload(source.name)
+    if source.name == 'versant_tve':
+        from ..scrapers import versant_msnow
+        session = versant_msnow.saved_session(saved)
+        extra['msnow'] = {'signed_in_at': (session or {}).get('signed_in_at'),
+                          'email': (session or {}).get('email'),
+                          'signin_error': saved.get('msnow_signin_error')}
     if source.name == 'dazn_tve':
         extra['dazn'] = _dazn_card_info(source)
     if source.name == 'directv':
@@ -1883,6 +1889,48 @@ def viewlift_login_verify(source_id):
     _save_viewlift_login(source, cls, login)
     r.delete(f'{cls.key}:login:ctx:{source_id}')
     return jsonify({'status': 'signed_in'})
+
+
+# ── MS NOW Membership sign-in (Versant TVE) ───────────────────────────────────
+# A sign-in queue job drives ms.now's page — see app.scrapers.versant_msnow.
+
+@sources_bp.route('/sources/<int:source_id>/msnow-login/start', methods=['POST'])
+def msnow_login_start(source_id):
+    import redis as _redis
+    from ..config_store import persist_source_config_updates
+    from ..scrapers import versant_msnow
+
+    source = Source.query.get_or_404(source_id)
+    if source.name != 'versant_tve':
+        return jsonify({'error': 'not the Versant source'}), 400
+    if not versant_msnow.configured(source.config or {}):
+        return jsonify({'error': 'Add your MS NOW email and password first.'}), 400
+    persist_source_config_updates(source.id, {'msnow_signin_error': None})
+    status = versant_msnow.login_status('signing-in', 'Starting the MS NOW sign-in…')
+    _redis.from_url(current_app.config['REDIS_URL']).setex(
+        versant_msnow.STATUS_KEY, versant_msnow.STATUS_TTL, json.dumps(status))
+    versant_msnow.enqueue_login(source.id)
+    return jsonify(status)
+
+
+@sources_bp.route('/sources/<int:source_id>/msnow-login/state')
+def msnow_login_state(source_id):
+    import redis as _redis
+    from ..scrapers import versant_msnow
+
+    raw = _redis.from_url(current_app.config['REDIS_URL']).get(versant_msnow.STATUS_KEY)
+    return jsonify(json.loads(raw) if raw else {'state': 'idle'})
+
+
+@sources_bp.route('/sources/<int:source_id>/msnow-login/signout', methods=['POST'])
+def msnow_signout(source_id):
+    from ..scrapers import versant_msnow
+
+    source = Source.query.get_or_404(source_id)
+    if source.name != 'versant_tve':
+        return jsonify({'error': 'not the Versant source'}), 400
+    versant_msnow.sign_out(source.id)
+    return jsonify({'ok': True})
 
 
 def _dazn_card_info(source) -> dict:

@@ -7,6 +7,9 @@ from usanetwork.com, a ViewLift ("AppCMS") site; syfy.com/oxygen.com/
 eonline.com are aliases of the same ViewLift tenant and cnbc.com embeds its
 player. Scoped 2026-10-17 — dev/versant/SCOPED.md has the full trace.
 
+MS NOW can also be had with ms.now's own paid MS NOW Membership instead of a
+TV provider; that sign-in is in versant_msnow.py and covers that one channel.
+
 Key facts established by probing:
 
 - usanetwork.com/live is server-rendered. `window.app_data` carries the
@@ -56,7 +59,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import requests
 
-from .base import BaseScraper, ChannelData, ProgramData, null_placeholder_season_episode
+from . import versant_msnow as msnow
+from .base import BaseScraper, ChannelData, ConfigField, ProgramData, null_placeholder_season_episode
 from ..gracenote_map import resolve_gracenote
 from ..tve.accounts import tve_account_for
 from ..tve.adobe_pass import MvpdCooldownMixin, TVEAuthError, TVENotAuthorizedError, commit_token_cache
@@ -158,6 +162,13 @@ class VersantTVEScraper(MvpdCooldownMixin, BaseScraper):
     license_url = WIDEVINE_LICENSE_URL
     # Every channel is Widevine/PlayReady CENC DASH — see module docstring.
     all_channels_require_drm_bridge = True
+    config_schema = [
+        ConfigField('sign_in_method', 'How do you get MS NOW?', field_type='select', default='tve',
+                    options=[{'value': 'tve', 'label': 'Through my TV provider'},
+                             {'value': 'subscription', 'label': 'MS NOW Membership'}]),
+        ConfigField('msnow_email', 'MS NOW email', placeholder='you@example.com'),
+        ConfigField('msnow_password', 'MS NOW password', field_type='password', secret=True),
+    ]
 
     # ── page config / channel discovery ──────────────────────────────────────
 
@@ -457,11 +468,19 @@ class VersantTVEScraper(MvpdCooldownMixin, BaseScraper):
             raise RuntimeError(f'Versant TVE: channel {cid} is not on usanetwork.com/live any more.')
         resource = key[1][2]
 
-        playback = self.cache.get('versant_playback') or {}
-        cached = playback.get(cid) or {}
+        cached = (self.cache.get('versant_playback') or {}).get(cid) or {}
         if (cached.get('url') and time.time() - float(cached.get('cached_at', 0)) < _PLAYBACK_TTL
                 and float(cached.get('license_exp') or 0) - time.time() > 2 * 3600):
             return cached['url']
+
+        if cid == msnow.CHANNEL_ID and msnow.configured(self.config):
+            try:
+                return self._save_playback(cid, self._membership_asset())
+            except TVEAuthError as exc:
+                # A TV provider that also has MS NOW still plays it.
+                if not self._has_provider_signin():
+                    raise
+                logger.warning('[versant_tve] %s; using the TV provider sign-in for MS NOW', exc)
 
         session = self._viewlift_session()
         if session.get('decisions', {}).get(resource) is False:
@@ -485,8 +504,31 @@ class VersantTVEScraper(MvpdCooldownMixin, BaseScraper):
         widevine = assets.get('widevine') or {}
         if not widevine.get('url') or not widevine.get('licenseToken'):
             raise RuntimeError(f'Versant TVE: no Widevine stream returned for {cid}.')
+        return self._save_playback(cid, widevine)
+
+    def _has_provider_signin(self) -> bool:
+        account = tve_account_for(self.source_name)
+        return bool(account and ((account.config or {}).get('versant_mvpd_auth') or {}).get('client_id'))
+
+    def _membership_asset(self) -> dict:
+        """The live stream from the MS NOW Membership sign-in. A missing or dead
+        session queues a new sign-in (a browser job, too slow for a tune)."""
+        from ..models import Source
+        session = msnow.saved_session(self.config)
+        try:
+            if not session:
+                raise msnow.SessionExpired('MS NOW: not signed in with the membership yet.')
+            return msnow.widevine_asset(session)
+        except msnow.SessionExpired:
+            source = Source.query.filter_by(name=self.source_name).first()
+            if source:
+                msnow.request_relogin(source.id, self.config)
+            raise
+
+    def _save_playback(self, cid: str, widevine: dict) -> str:
+        """Cache a channel's manifest URL and license token."""
         token = widevine['licenseToken']
-        playback = dict(playback)
+        playback = dict(self.cache.get('versant_playback') or {})
         playback[cid] = {
             'url': widevine['url'],
             'license_token': token,

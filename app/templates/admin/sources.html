@@ -1375,7 +1375,7 @@
                 <div class="drm-note">⚠ All streams from this source are DRM-protected and will not play on most clients.</div>
                 {% endif %}
 
-                {% if this_cat == 'tve' %}
+                {% if this_cat == 'tve' and source.name != 'versant_tve' %}
                 <div class="config-note">This source authenticates with your TV-provider account under <a href="/admin/settings#settings-card-tve">Settings → Credentials</a> — nothing to configure here.</div>
                 {% endif %}
                 {% if source.name == 'fox_tve' %}
@@ -6990,6 +6990,20 @@
         el.style.display = method === 'subscription' ? '' : 'none');
     }
 
+    // Two-card "how do you get it?" picker (DAZN, Versant).
+    const DZ_CHOICE_CSS = `
+        <style>
+          .dz-choice { display:grid; grid-template-columns:1fr 1fr; gap:.6rem; margin:.7rem 0 1rem; }
+          @media (max-width:640px) { .dz-choice { grid-template-columns:1fr; } }
+          .dz-choice-card { display:flex; gap:.7rem; align-items:flex-start; text-align:left; padding:.75rem .85rem;
+            border:1px solid var(--border); border-radius:10px; background:var(--surface-2); color:var(--text); cursor:pointer;
+            transition:border-color .15s, box-shadow .15s; font:inherit; }
+          .dz-choice-card:hover { border-color:var(--focus-accent); }
+          .dz-choice-card.on { border-color:var(--focus-accent); box-shadow:0 0 0 1px var(--focus-accent) inset; }
+          .dz-choice-card b { display:block; font-size:.9rem; }
+          .dz-sub { display:block; color:var(--text-muted); font-size:.78rem; margin-top:.15rem; font-weight:400; }
+        </style>`;
+
     // ── DAZN: pick how you get it, then sign in that way ─────────────────────
     function renderDaznConfig(sourceId, schema, values, cfg) {
       const info = (cfg && cfg.dazn) || {};
@@ -7009,16 +7023,8 @@
           <span><b>${title}</b><span class="dz-sub">${text}</span></span>
         </button>`;
       return `
+        ${DZ_CHOICE_CSS}
         <style>
-          .dz-choice { display:grid; grid-template-columns:1fr 1fr; gap:.6rem; margin:.7rem 0 1rem; }
-          @media (max-width:640px) { .dz-choice { grid-template-columns:1fr; } }
-          .dz-choice-card { display:flex; gap:.7rem; align-items:flex-start; text-align:left; padding:.75rem .85rem;
-            border:1px solid var(--border); border-radius:10px; background:var(--surface-2); color:var(--text); cursor:pointer;
-            transition:border-color .15s, box-shadow .15s; font:inherit; }
-          .dz-choice-card:hover { border-color:var(--focus-accent); }
-          .dz-choice-card.on { border-color:var(--focus-accent); box-shadow:0 0 0 1px var(--focus-accent) inset; }
-          .dz-choice-card b { display:block; font-size:.9rem; }
-          .dz-sub { display:block; color:var(--text-muted); font-size:.78rem; margin-top:.15rem; font-weight:400; }
           .dz-status { display:flex; gap:.7rem; align-items:center; padding:.6rem .75rem; border-radius:8px;
             background:var(--bg); border:1px solid var(--border); }
           .dz-status b { font-size:.88rem; }
@@ -7129,6 +7135,116 @@
       } catch (e) { _daznMsg(sourceId, 'Could not reach DAZN.'); }
     }
 
+    // ── Versant: TV provider for every channel, or MS NOW Membership for one ──
+    function renderVersantConfig(sourceId, values, cfg) {
+      const info = (cfg && cfg.msnow) || {};
+      const tveSignin = cfg && cfg.tve_signin ? renderTveSigninSection(sourceId, cfg.tve_signin) : '';
+      const signedIn = !!info.signed_in_at;
+      let state = signedIn
+        ? `<div style="color:var(--success-soft);font-size:0.84rem;">✓ Signed in${info.email ? ` as ${escapeHtml(info.email)}` : ''} ${_epochAgo(info.signed_in_at)}</div>`
+        : `<div style="color:var(--text-muted);font-size:0.84rem;">Not signed in.</div>`;
+      if (info.signin_error) state += `<div class="help" style="color:var(--danger);">${escapeHtml(info.signin_error)}</div>`;
+      const direct = values.sign_in_method === 'subscription';
+      const choice = (value, title, text) => `
+        <button type="button" class="dz-choice-card${(direct ? 'subscription' : 'tve') === value ? ' on' : ''}"
+                data-method="${value}" onclick="msnowSetMethod(${sourceId}, '${value}')">
+          <span><b>${title}</b><span class="dz-sub">${text}</span></span>
+        </button>`;
+      return `
+        ${DZ_CHOICE_CSS}
+        <div class="config-title">Versant Settings</div>
+        <div class="config-note">How do you get these channels?</div>
+        <div class="dz-choice">
+          ${choice('tve', 'My TV provider', 'Every channel here that your cable, satellite or streaming TV plan includes.')}
+          ${choice('subscription', 'MS NOW Membership', 'Sign in directly with your ms.now account. MS NOW only.')}
+        </div>
+        <input type="hidden" id="cfg-${sourceId}-sign_in_method" data-key="sign_in_method" value="${direct ? 'subscription' : 'tve'}">
+
+        <div id="msnow-direct-${sourceId}" style="${direct ? '' : 'display:none'}">
+          <div class="signin-box" style="margin-top:0">
+            ${state}
+            <div class="fields-grid" style="margin-top:.8rem">
+              <div class="field">
+                <label for="cfg-${sourceId}-msnow_email">MS NOW email</label>
+                <input type="text" id="cfg-${sourceId}-msnow_email" data-key="msnow_email" data-secret="false"
+                       value="${escapeHtml(String(values.msnow_email || ''))}" placeholder="you@example.com" autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="cfg-${sourceId}-msnow_password">MS NOW password</label>
+                <input type="password" id="cfg-${sourceId}-msnow_password" data-key="msnow_password" data-secret="true"
+                       value="${escapeHtml(String(values.msnow_password || ''))}" autocomplete="off">
+              </div>
+            </div>
+            <div class="signin-box-row">
+              <button class="btn btn-run" type="button" id="msnow-signin-btn-${sourceId}" onclick="msnowSignIn(${sourceId})">Sign in</button>
+              <span class="spacer"></span>
+              <button class="btn btn-cancel" type="button" onclick="msnowSignOut(${sourceId})" ${signedIn || values.msnow_email ? '' : 'disabled'}>Sign out</button>
+            </div>
+            <div id="msnow-status-${sourceId}" class="help"></div>
+          </div>
+          <div class="config-note">The other Versant channels still need a TV provider. A TV provider sign-in you've already saved keeps working for them.</div>
+        </div>
+        <div id="msnow-tve-${sourceId}" style="${direct ? 'display:none' : ''}">${tveSignin}</div>
+        <span class="config-status" id="config-status-${sourceId}"></span>`;
+    }
+
+    async function msnowSetMethod(sourceId, method) {
+      document.getElementById(`cfg-${sourceId}-sign_in_method`).value = method;
+      document.querySelectorAll(`#source-config-${sourceId} .dz-choice-card`).forEach(c =>
+        c.classList.toggle('on', c.dataset.method === method));
+      document.getElementById(`msnow-direct-${sourceId}`).style.display = method === 'subscription' ? '' : 'none';
+      document.getElementById(`msnow-tve-${sourceId}`).style.display = method === 'subscription' ? 'none' : '';
+      try { await saveSourceConfig(sourceId); } catch (e) { /* the status line shows it */ }
+    }
+
+    async function msnowSignIn(sourceId) {
+      const btn = document.getElementById(`msnow-signin-btn-${sourceId}`);
+      const statusEl = document.getElementById(`msnow-status-${sourceId}`);
+      // Save the email and password first so the background job has them.
+      await saveSourceConfig(sourceId);
+      btn.disabled = true;
+      statusEl.textContent = 'Starting sign-in…';
+      try {
+        const r = await fetch(`/api/sources/${sourceId}/msnow-login/start`, {method: 'POST'});
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          statusEl.textContent = d.error || 'Could not start sign-in.';
+          btn.disabled = false;
+          return;
+        }
+        msnowPollState(sourceId, Date.now() + 180000);
+      } catch (e) {
+        statusEl.textContent = 'Network error starting sign-in.';
+        btn.disabled = false;
+      }
+    }
+
+    async function msnowPollState(sourceId, deadline) {
+      const statusEl = document.getElementById(`msnow-status-${sourceId}`);
+      const btn = document.getElementById(`msnow-signin-btn-${sourceId}`);
+      if (!statusEl) return;
+      let d = {};
+      try {
+        d = await (await fetch(`/api/sources/${sourceId}/msnow-login/state`)).json();
+      } catch (e) { /* try again below */ }
+      if (d.state === 'success') { loadSourceConfig(sourceId, 'versant_tve'); return; }
+      if (d.state !== 'error' && Date.now() < deadline) {
+        statusEl.textContent = d.message || 'Signing in…';
+        setTimeout(() => msnowPollState(sourceId, deadline), 3000);
+        return;
+      }
+      statusEl.textContent = d.state === 'error' ? (d.message || 'Sign-in failed.')
+        : 'Sign-in is taking longer than expected. Check back shortly.';
+      if (btn) btn.disabled = false;
+    }
+
+    async function msnowSignOut(sourceId) {
+      if (!confirm('Sign out of MS NOW? The saved email, password and sign-in are removed.')) return;
+      const r = await fetch(`/api/sources/${sourceId}/msnow-login/signout`, {method: 'POST'}).catch(() => null);
+      if (!r || !r.ok) { alert('Could not sign out.'); return; }
+      loadSourceConfig(sourceId, 'versant_tve');
+    }
+
     function renderConfigFields(sourceId, sourceName, schema, values, cfg) {
       // TVE sources: the sign-in choice is the whole section, or follows the
       // source's own settings when it has any (NBC).
@@ -7189,6 +7305,8 @@
         return renderSpectrumConfig(sourceId, schema, values, cfg);
       } else if (sourceName === 'fox_one') {
         return renderFoxOneConfig(sourceId, schema, values, cfg);
+      } else if (sourceName === 'versant_tve') {
+        return renderVersantConfig(sourceId, values, cfg);
       } else if (sourceName === 'dazn_tve') {
         return renderDaznConfig(sourceId, schema, values, cfg);
       } else if (sourceName === 'pbs') {
