@@ -38,9 +38,9 @@ import json
 import logging
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from .base import BaseScraper, ChannelData, ConfigField, ProgramData
+from .base import BaseScraper, ChannelData, ConfigField, EVENT_CHANNEL_TAG, ProgramData
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,16 @@ BASE_SKYOTT = {
 
 _TOKEN_REFRESH_MARGIN = 3600  # re-mint the userToken an hour before tokenExpiryTime
 _DASH_TTL = 60 * 60  # licenceToken lives for the one playout session; don't reuse stale entries
+
+EVENT_CHANNEL_PREFIX = 'event:'
+# Catalog object ids, not session- or account-scoped — confirmed live 2026-12-05
+# with a fresh account that both still resolve (structured validation errors,
+# not 404s, when query params are missing). The "Home" page and its "Live &
+# Upcoming" rail are a fixed CMS scaffold.
+HOME_PAGE_ID = '32849634-d3d3-11e9-bbc6-d7a405d0af9d'
+LIVE_UPCOMING_RAIL_ID = '6152c818-45b4-11ed-bfab-eb5db787c42d'
+EVENT_END_GRACE_SECONDS = 2 * 3600  # matches ESPN's event-channel retirement grace
+EVENT_LOOKAHEAD_DAYS = 14  # how far out "Live & Upcoming" becomes a channel
 
 
 def _md5hex(s) -> str:
@@ -266,10 +276,27 @@ class PeacockScraper(BaseScraper):
         r.raise_for_status()
         return r.json()
 
+    def _fetch_live_events(self) -> list[dict]:
+        """Raw tiles from the Home page's "Live & Upcoming" rail — scheduled and
+        currently-live sports/specials (SLE), not in channel_guide. Confirmed live
+        2026-12-05: a single GET with mode=GRID returns full tileInfo per item
+        (title, providerVariantId, displayStartTime, duration, genre), no separate
+        tile-resolve call needed."""
+        r = self.session.get(f'{BFF}/bff/browse/v2/rails/{LIVE_UPCOMING_RAIL_ID}', params={
+            'page_id': HOME_PAGE_ID,
+            'mode': 'GRID',
+            'discovery_content_segments': 'ESSENTIALS,D2C,FREE,APPLETV',
+            'playout_content_segments': 'ESSENTIALS,D2C,FREE,APPLETV',
+            'account_segments': 'UHD,PREMIUM,DOLBY,HD',
+        }, headers={**BASE_SKYOTT, 'User-Agent': UA}, timeout=20)
+        r.raise_for_status()
+        return r.json().get('data', {}).get('tiles') or []
+
     def fetch_channels(self) -> list[ChannelData]:
         guide = self._fetch_guide()
         channels = []
         self.excluded_channel_ids = set()
+        self.hide_missing_event_channels = True
         for c in guide.get('channels') or []:
             service_key = c.get('serviceKey')
             if not service_key:
@@ -300,6 +327,52 @@ class PeacockScraper(BaseScraper):
                 category='Entertainment',
                 gracenote_id=c.get('gracenoteId') or None,
             ))
+
+        self._live_event_tiles = []
+        now = datetime.now(timezone.utc)
+        grace = timedelta(seconds=EVENT_END_GRACE_SECONDS)
+        try:
+            tiles = self._fetch_live_events()
+        except Exception as e:
+            logger.warning('[peacock] live events fetch failed: %s', e)
+            tiles = []
+        for t in tiles:
+            ti = t.get('tileInfo') or {}
+            event_id, pvid = ti.get('id'), ti.get('providerVariantId')
+            start_ms, dur = ti.get('displayStartTime'), (ti.get('duration') or {}).get('durationSeconds')
+            title = ti.get('title')
+            if not event_id or not pvid or not start_ms or not dur or not title:
+                continue
+            start_dt = datetime.fromtimestamp(start_ms / 1000, tz=timezone.utc)
+            end_dt = start_dt + timedelta(seconds=dur)
+            if end_dt + grace <= now:
+                continue
+            if start_dt > now + timedelta(days=EVENT_LOOKAHEAD_DAYS):
+                # The rail includes a full season's schedule (NBA games 3+
+                # months out, confirmed live 2026-12-05) — far past what
+                # "Live & Upcoming" should mean as a channel, and past the
+                # generic EPG bogus-timestamp guard's 90-day window, which
+                # would otherwise create a channel with no guide data at all.
+                continue
+            self._live_event_tiles.append(t)
+            genre = (ti.get('genreList') or [{}])[0]
+            sport = ((genre.get('genre') or [{}])[0]).get('title')
+            league = ((genre.get('subgenre') or [{}])[0]).get('title')
+            logo = next((img.get('url') for img in ti.get('images') or [] if img.get('type') == 'landscape'), None)
+            channels.append(ChannelData(
+                source_channel_id=f'{EVENT_CHANNEL_PREFIX}{event_id}:{pvid}',
+                name=title[:256],
+                stream_url=f'{SCHEME}{EVENT_CHANNEL_PREFIX}{event_id}:{pvid}',
+                logo_url=logo,
+                stream_type='dash',
+                category='Sports' if ti.get('classification') == 'SPORTS' else 'Entertainment',
+                tags=[EVENT_CHANNEL_TAG],
+                sport=sport,
+                league=league,
+                gracenote_mode='off',
+                retire_at=end_dt + grace,
+                delete_at=end_dt + grace + timedelta(hours=24),
+            ))
         return channels
 
     def fetch_epg(self, channels: list[ChannelData], **kwargs) -> list[ProgramData]:
@@ -329,6 +402,23 @@ class PeacockScraper(BaseScraper):
                     episode=data.get('episodeNumber'),
                     rating=rating,
                 ))
+        wanted = {c.source_channel_id for c in channels if c.source_channel_id.startswith(EVENT_CHANNEL_PREFIX)}
+        for t in getattr(self, '_live_event_tiles', []):
+            ti = t.get('tileInfo') or {}
+            event_id, pvid = ti.get('id'), ti.get('providerVariantId')
+            cid = f'{EVENT_CHANNEL_PREFIX}{event_id}:{pvid}'
+            if cid not in wanted:
+                continue
+            start_ms, dur = ti.get('displayStartTime'), (ti.get('duration') or {}).get('durationSeconds')
+            start_dt = datetime.fromtimestamp(start_ms / 1000, tz=timezone.utc)
+            end_dt = start_dt + timedelta(seconds=dur)
+            programs.append(ProgramData(
+                source_channel_id=cid,
+                title=ti.get('title') or 'Peacock Event',
+                start_time=start_dt,
+                end_time=end_dt,
+                description=ti.get('synopsisLong') or ti.get('synopsisShort'),
+            ))
         return programs
 
     # ── Playback / DRM ───────────────────────────────────────────────────────
@@ -338,27 +428,36 @@ class PeacockScraper(BaseScraper):
         user_token = self.config.get('user_token')
         if not user_token:
             raise RuntimeError('Peacock: not signed in — add the account email and verify the emailed code.')
-        body = json.dumps({
-            'serviceKey': channel_id,
-            'device': {
-                'capabilities': [
-                    {'protection': 'WIDEVINE', 'transport': 'DASH', 'vcodec': 'H264', 'container': 'ISOBMFF', 'acodec': 'AAC'},
-                    {'protection': 'NONE', 'transport': 'DASH', 'vcodec': 'H264', 'container': 'ISOBMFF', 'acodec': 'AAC'},
-                ],
-                'type': 'TABLET', 'platform': 'ANDROID', 'model': 'SM-T550', 'hdcpEnabled': False,
-                'drmDeviceId': 'UNKNOWN', 'maxVideoFormat': 'HD', 'supportedColourSpaces': ['SDR'],
-            },
-            'client': {'thirdParties': [], 'variantCapable': True},
-            'parentalControlPin': '',
-            'personaParentalControlRating': '9',
-            'concurrencyVersion': '1',
-        }, separators=(',', ':'))
+        if channel_id.startswith(EVENT_CHANNEL_PREFIX):
+            event_id, _, pvid = channel_id.removeprefix(EVENT_CHANNEL_PREFIX).partition(':')
+            body = json.dumps({
+                'contentId': f'PCKSLE:{event_id}:{pvid}',
+                'providerVariantId': pvid,
+                'device': self._playout_device(),
+                'client': {'thirdParties': [], 'variantCapable': True},
+                'parentalControlPin': '',
+                'personaParentalControlRating': '9',
+                'concurrencyVersion': '1',
+            }, separators=(',', ':'))
+            path = '/video/playouts/event'
+            content_type = 'application/vnd.playevent.v1+json'
+        else:
+            body = json.dumps({
+                'serviceKey': channel_id,
+                'device': self._playout_device(),
+                'client': {'thirdParties': [], 'variantCapable': True},
+                'parentalControlPin': '',
+                'personaParentalControlRating': '9',
+                'concurrencyVersion': '1',
+            }, separators=(',', ':'))
+            path = '/video/playouts/live'
+            content_type = 'application/vnd.playlive.v1+json'
         headers = {
             **BASE_SKYOTT, 'User-Agent': UA, 'X-SkyOTT-UserToken': user_token,
-            'Content-Type': 'application/vnd.playlive.v1+json', 'Accept': 'application/vnd.playlive.v1+json',
+            'Content-Type': content_type, 'Accept': content_type,
         }
-        headers['x-sky-signature'] = sky_signature('POST', '/video/playouts/live', '', headers, body)
-        r = self.session.post(f'{OVP}/video/playouts/live', data=body, headers=headers, timeout=15)
+        headers['x-sky-signature'] = sky_signature('POST', path, '', headers, body)
+        r = self.session.post(f'{OVP}{path}', data=body, headers=headers, timeout=15)
         r.raise_for_status()
         j = r.json()
         asset = j.get('asset') or {}
@@ -388,6 +487,17 @@ class PeacockScraper(BaseScraper):
             self._update_cache('dash_cache', dash_cache)
         logger.info('[peacock] resolved channel=%s protection=%s', channel_id, protection.get('type'))
         return mpd_url
+
+    @staticmethod
+    def _playout_device() -> dict:
+        return {
+            'capabilities': [
+                {'protection': 'WIDEVINE', 'transport': 'DASH', 'vcodec': 'H264', 'container': 'ISOBMFF', 'acodec': 'AAC'},
+                {'protection': 'NONE', 'transport': 'DASH', 'vcodec': 'H264', 'container': 'ISOBMFF', 'acodec': 'AAC'},
+            ],
+            'type': 'TABLET', 'platform': 'ANDROID', 'model': 'SM-T550', 'hdcpEnabled': False,
+            'drmDeviceId': 'UNKNOWN', 'maxVideoFormat': 'HD', 'supportedColourSpaces': ['SDR'],
+        }
 
     @classmethod
     def get_license_url(cls, config: dict, channel_id: str | None = None) -> str | None:
