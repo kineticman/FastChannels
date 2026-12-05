@@ -2129,6 +2129,14 @@ def vix_dash(channel_id: str):
     return play('vix', _unquote(channel_id))
 
 
+@play_bp.route('/play/peacock/<channel_id>/dash.mpd')
+def peacock_dash(channel_id: str):
+    """Widevine DASH, absolute BaseURL — ordinary resolve + 302, same as the
+    other native-DRM sources' dedicated dash.mpd routes."""
+    from urllib.parse import unquote as _unquote
+    return play('peacock', _unquote(channel_id))
+
+
 @play_bp.route('/play/hulu_live/<channel_id>/dash.mpd')
 def hulu_live_dash(channel_id: str):
     """Hulu + Live TV's manifest, served (not redirected) for FastChannels

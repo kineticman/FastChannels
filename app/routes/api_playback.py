@@ -593,6 +593,14 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
                 # resolved and cached the per-channel token, which happens after
                 # this preview info is built. Advertise the proxy URL up front.
                 license_url = f'{_base}/play/fubo/license?channel_id={ch.source_channel_id}'
+            elif ch.source.name == 'peacock':
+                # Same reasoning as Roku/Fubo: get_license_url() only has the
+                # real bt= URL once /play/peacock/<id>/dash.mpd has resolved and
+                # cached the licenceToken, which happens after this preview info
+                # is built (confirmed live 2026-12-05: Shaka 6012
+                # NO_LICENSE_SERVER_GIVEN without this). Advertise the proxy
+                # URL up front.
+                license_url = f'{_base}/play/peacock/license?channel_id={ch.source_channel_id}'
             else:
                 _lu = _scraper_cls.get_license_url(
                     ch.source.config or {},
@@ -788,6 +796,13 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
     if ch.source and ch.source.name == 'vidaa' and ch.source_channel_id and (ch.stream_type or '').lower() == 'dash':
         from urllib.parse import quote as _quote
         preview_url = f'/play/vidaa/{_quote(ch.source_channel_id, safe="")}/dash.mpd'
+        playback_mode = 'dash'
+        stream_type = 'dash'
+
+    # Peacock — DASH+Widevine, same bridge pattern as the other native-DRM sources.
+    if ch.source and ch.source.name == 'peacock' and ch.source_channel_id:
+        from urllib.parse import quote as _quote
+        preview_url = f'/play/peacock/{_quote(ch.source_channel_id, safe="")}/dash.mpd'
         playback_mode = 'dash'
         stream_type = 'dash'
 

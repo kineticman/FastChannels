@@ -92,6 +92,11 @@ def is_source_config_complete(source_name: str, scraper_cls, values: dict | None
     if source_name == 'philo':
         return bool(saved.get('session_cookies'))
 
+    # Peacock is passwordless too — "configured" means the OTP sign-in
+    # actually completed (user_token saved), not just an email typed in.
+    if source_name == 'peacock':
+        return bool(saved.get('user_token'))
+
     # ESPN signs in with a TV activation code (ESPN account) and/or a TV
     # provider link — "configured" means either left a session behind.
     if source_name == 'espn':

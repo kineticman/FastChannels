@@ -1891,6 +1891,52 @@ def viewlift_login_verify(source_id):
     return jsonify({'status': 'signed_in'})
 
 
+# ── Peacock sign-in (email -> emailed code, no password) ─────────────────────
+
+@sources_bp.route('/sources/<int:source_id>/peacock-login/send-code', methods=['POST'])
+def peacock_login_send_code(source_id):
+    import redis as _redis
+    from ..scrapers.peacock import PeacockScraper, PeacockLoginError
+
+    source = Source.query.get_or_404(source_id)
+    if source.name != 'peacock':
+        return jsonify({'error': 'not the Peacock source'}), 400
+    data = request.get_json() or {}
+    email = (data.get('email') or '').strip() or ((source.config or {}).get('email') or '').strip()
+    try:
+        ctx = PeacockScraper.request_login_code(email)
+    except PeacockLoginError as e:
+        return jsonify({'error': str(e)}), 400
+    _redis.from_url(current_app.config['REDIS_URL']).setex(
+        f'peacock:login:ctx:{source_id}', 900, json.dumps(ctx))
+    return jsonify({'status': 'sent', 'email': email})
+
+
+@sources_bp.route('/sources/<int:source_id>/peacock-login/verify', methods=['POST'])
+def peacock_login_verify(source_id):
+    import redis as _redis
+    from ..scrapers.peacock import PeacockScraper, PeacockLoginError
+
+    source = Source.query.get_or_404(source_id)
+    if source.name != 'peacock':
+        return jsonify({'error': 'not the Peacock source'}), 400
+    code = ((request.get_json() or {}).get('code') or '').strip()
+    r = _redis.from_url(current_app.config['REDIS_URL'])
+    raw = r.get(f'peacock:login:ctx:{source_id}')
+    if not raw:
+        return jsonify({'error': 'Sign-in session expired — request a new code.'}), 400
+    try:
+        login = PeacockScraper.verify_login_code(json.loads(raw), code)
+    except PeacockLoginError as e:
+        return jsonify({'error': str(e)}), 400
+    cfg = dict(source.config or {})
+    cfg.update(login)
+    source.config = cfg
+    db.session.commit()
+    r.delete(f'peacock:login:ctx:{source_id}')
+    return jsonify({'status': 'signed_in'})
+
+
 # ── MS NOW Membership sign-in (Versant TVE) ───────────────────────────────────
 # A sign-in queue job drives ms.now's page — see app.scrapers.versant_msnow.
 

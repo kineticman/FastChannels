@@ -37,6 +37,10 @@ DRM_BRIDGE_TRUSTED_SOURCES = frozenset({
     'fubo', 'spectrum', 'espn', 'versant_tve', 'vix', 'disney_tve', 'tennis_tve', 'dazn_tve', 'cnn_tve', 'nesn_tve',
     'monumental_tve', 'altitude_tve', 'myoutdoortv_tve', 'sportsnet_pittsburgh_tve',
     'paramount', 'hbomax', 'hulu_live',
+    # Peacock confirmed 2026-12-05: real Widevine license acceptance and sustained
+    # PlaybackState=PLAYING on FastChannels Player across two devices, driven the
+    # same adb-trigger way as the sources above.
+    'peacock',
 })
 
 

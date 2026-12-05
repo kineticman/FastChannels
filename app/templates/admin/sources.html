@@ -4134,6 +4134,81 @@
     }
     // ── end ViewLift sign-in ──────────────────────────────────────────────────
 
+    // ── Peacock sign-in (email -> emailed code, no password) ───────────────
+    function renderPeacockConfig(sourceId, values) {
+      const email = String(values.email || '');
+      const signedIn = !!values.user_token;
+      return `
+        <div class="config-title">Peacock Settings</div>
+        <div class="config-note">
+          ${signedIn ? `Signed in as ${escapeHtml(email)}. The sign-in renews itself for about 24h; sign in again if it lapses.`
+                      : 'Enter the Peacock account email. Peacock emails a one-time code — there is no password.'}
+          Live channels only for now; on-demand (FAST) channels and live events aren't supported yet.
+        </div>
+        <div class="amazon-autologin-panel" id="peacock-login-${sourceId}">
+          <div class="amazon-autologin-header">
+            <input type="text" id="peacock-email-${sourceId}" class="philo-ident-input"
+                   value="${escapeHtml(email)}" placeholder="Peacock account email" autocomplete="username"
+                   onkeydown="if(event.key==='Enter') peacockSendCode(${sourceId})">
+            <button class="btn btn-run" type="button" id="peacock-send-btn-${sourceId}"
+                    onclick="peacockSendCode(${sourceId})">${signedIn ? 'Sign in again' : 'Send code'}</button>
+          </div>
+          <span class="amazon-status-text" id="peacock-status-${sourceId}">
+            ${signedIn ? '<span style="color:var(--success-soft)">&#10003; Signed in</span>' : ''}
+          </span>
+          <div class="amazon-otp-row" id="peacock-code-${sourceId}" style="display:none">
+            <label for="peacock-code-input-${sourceId}">Code:</label>
+            <input type="text" id="peacock-code-input-${sourceId}" placeholder="123456"
+                   maxlength="8" autocomplete="one-time-code" inputmode="numeric"
+                   onkeydown="if(event.key==='Enter') peacockVerifyCode(${sourceId})">
+            <button class="btn btn-run btn-sm" type="button" onclick="peacockVerifyCode(${sourceId})">Verify</button>
+            <button class="btn btn-cancel btn-sm" type="button" onclick="peacockSendCode(${sourceId})">Resend</button>
+          </div>
+        </div>`;
+    }
+
+    async function peacockSendCode(sourceId) {
+      const btn      = document.getElementById(`peacock-send-btn-${sourceId}`);
+      const statusEl = document.getElementById(`peacock-status-${sourceId}`);
+      const email = (document.getElementById(`peacock-email-${sourceId}`)?.value || '').trim();
+      if (!email) { statusEl.innerHTML = '<span style="color:var(--warning-soft)">Enter an email address.</span>'; return; }
+      btn.disabled = true;
+      statusEl.innerHTML = '<span style="color:var(--text-muted)">Signing in…</span>';
+      try {
+        const r = await fetch(`/api/sources/${sourceId}/peacock-login/send-code`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email}),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) { statusEl.innerHTML = `<span style="color:var(--danger-soft)">${escapeHtml(d.error || 'Could not sign in.')}</span>`; return; }
+        statusEl.innerHTML = `<span style="color:var(--success-soft)">Code sent to ${escapeHtml(d.email || email)}. Enter it below.</span>`;
+        document.getElementById(`peacock-code-${sourceId}`).style.display = 'flex';
+        document.getElementById(`peacock-code-input-${sourceId}`)?.focus();
+      } catch (e) {
+        statusEl.innerHTML = '<span style="color:var(--danger-soft)">Network error signing in.</span>';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function peacockVerifyCode(sourceId) {
+      const statusEl = document.getElementById(`peacock-status-${sourceId}`);
+      const code = (document.getElementById(`peacock-code-input-${sourceId}`)?.value || '').trim();
+      if (!code) return;
+      statusEl.innerHTML = '<span style="color:var(--text-muted)">Verifying…</span>';
+      try {
+        const r = await fetch(`/api/sources/${sourceId}/peacock-login/verify`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({code}),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) { statusEl.innerHTML = `<span style="color:var(--danger-soft)">${escapeHtml(d.error || 'Verification failed.')}</span>`; return; }
+        statusEl.innerHTML = '<span style="color:var(--success-soft)">&#10003; Signed in</span>';
+        setTimeout(() => loadSourceConfig(sourceId, 'peacock'), 600);
+      } catch (e) {
+        statusEl.innerHTML = '<span style="color:var(--danger-soft)">Network error verifying code.</span>';
+      }
+    }
+    // ── end Peacock sign-in ───────────────────────────────────────────────────
+
     // ── ESPN activation-code sign-in (same flow as ESPN's TV apps) ───────────
     const _espnPollTimers = {};
 
@@ -7275,6 +7350,8 @@
         return renderPhiloConfig(sourceId, schema, values);
       } else if (['nesn_tve', 'monumental_tve', 'altitude_tve', 'myoutdoortv_tve'].includes(sourceName)) {
         return renderViewLiftConfig(sourceId, sourceName, schema, values, cfg);
+      } else if (sourceName === 'peacock') {
+        return renderPeacockConfig(sourceId, values);
       } else if (sourceName === 'espn') {
         return renderEspnConfig(sourceId, schema, values, cfg);
       } else if (sourceName === 'amazon_sports') {
