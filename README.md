@@ -14,7 +14,7 @@ Sources are grouped the same way as on the **Sources** page. A handful of free s
 | **Direct from Networks** (free) | **Free Networks** (over 60 networks that stream on their own sites: DW, NHK, Al Jazeera, Bloomberg, CBS News, NewsNation, CGTN, Yahoo, The CW's FAST lineup, OG Network, Cineverse, Heartland+, Shout! TV, Red Bull TV, sports.tv, the Olympic Channel, TrillerTV, TNA, HSN, QVC, Adult Swim, Bally Sports Live, Hallmark and more), Gray Local News, NCAA, Northeast Sports Network, PBS, C-SPAN |
 | **Free with an account** | Tubi, Amazon Prime Free Channels, FreeCast |
 | **Subscription** | DirecTV Stream, Spectrum, Hulu + Live TV, Fubo, Philo, Frndly TV, ESPN, NFL, CBS, MLB, FOX One, Paramount+, HBO Max, Amazon Sports, B1G+ |
-| **TV provider** (TV Everywhere) | Sign in with your cable or streaming provider: A+E Networks, AMC Networks, SundanceTV, CNN, C-SPAN, DAZN (YES, MSG), Discovery, Disney (ABC, FX, Nat Geo, Disney Channel), FOX, NBCUniversal, Versant (USA, E!, Syfy, CNBC, MS NOW, Golf), Warner Bros. Discovery (TBS, TNT, truTV, TCM), Univision, Tennis Channel, Newsmax, NESN, SportsNet Pittsburgh, Monumental Sports, Altitude, MyOutdoorTV, REELZ (NESN, SportsNet Pittsburgh, Monumental and Altitude also take a direct subscription instead of a provider) |
+| **TV provider** (TV Everywhere) | Sign in with your cable or streaming provider: A+E Networks, AMC Networks, SundanceTV, CNN, C-SPAN, DAZN (YES, MSG), Discovery, Disney (ABC, FX, Nat Geo, Disney Channel), FOX, NBCUniversal, Versant (USA, E!, Syfy, CNBC, MS NOW, Golf), Warner Bros. Discovery (TBS, TNT, truTV, TCM), Univision, Tennis Channel, Newsmax, NESN, SportsNet Pittsburgh, Monumental Sports, Altitude, MyOutdoorTV, REELZ, beIN SPORTS (NESN, SportsNet Pittsburgh, Monumental, Altitude and beIN SPORTS also take a direct subscription instead of a provider) |
 | **Local** | Your HDHomeRun tuner |
 | **Custom** | Any HLS stream by URL, or your own M3U playlists with their XMLTV guides |
 
@@ -506,6 +506,7 @@ If one source should sign in with a different TV provider than the rest, choose 
 | A+E Networks TVE | A&E, Lifetime, History, FYI and sister networks | **Default off.** No DRM bridge needed |
 | AMC Networks TVE | AMC, BBC America, IFC, WE tv | **Default off.** No DRM bridge needed |
 | SundanceTV | SundanceTV (24/7) | **Default off.** Needs a Sundance account as well as your provider. Clear HLS, no DRM bridge |
+| beIN SPORTS CONNECT (Beta) | beIN SPORTS and beIN SPORTS XTRA, each in English and Spanish | **Default off.** Signed in with a phone link, or a direct beIN SPORTS CONNECT subscription instead of a provider. Clear HLS, no DRM bridge |
 | CNN TVE | CNN, CNN International, HLN | **Default off.** One sign-in covers all three. DRM bridge |
 | C-SPAN TVE | C-SPAN, C-SPAN2, C-SPAN3 (24/7) | **Default off.** Clear HLS, no DRM bridge |
 | DAZN | DAZN 1, Rally TV, Red Bull TV, Unbeaten, Fubo Sports; YES and MSG | **Default off.** The free channels need a free DAZN account (signed in with a phone link); YES and MSG need a provider that carries them. DRM bridge |
