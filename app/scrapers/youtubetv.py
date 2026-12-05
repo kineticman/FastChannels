@@ -61,6 +61,7 @@ class YouTubeTVScraper(BaseScraper):
     def __init__(self, config: dict | None = None):
         super().__init__(config)
         self._stations: list[dict] | None = None
+        self._lineup_cache: list[dict] | None = None
 
     def _guide(self) -> list[dict]:
         if self._stations is None:
@@ -75,79 +76,118 @@ class YouTubeTVScraper(BaseScraper):
             self._stations = body.get('stations') or []
         return self._stations
 
-    def _display_names(self, stations: list[dict]) -> dict[str, str]:
-        """{station id: channel name}. Several stations can share one name (the real
-        ESPN and its event feeds), so the others are numbered "ESPN Extra 1"... The
-        numbers are saved by station id: they must not move between scrapes."""
-        saved = dict(self.config.get('station_numbers') or {})   # id -> 0 (plain name) or n
+    def _lineup(self) -> list[dict]:
+        """The channels to list: [{id, name, group, station, key, logo}].
+
+        Several stations can share one name (the real ESPN and its event feeds),
+        and YouTube TV keeps listing new feed stations. Those feeds are not
+        channels of their own: they fill a pool of slots ("ESPN Extra 1"...), so
+        the lineup and its channel numbers stop growing at the most feeds ever
+        listed at once. 'station' is None for a slot with nothing in the guide;
+        'key' is the station the slot plays, or last played."""
+        if self._lineup_cache is not None:
+            return self._lineup_cache
+        stations = self._guide()
+        if not stations:                     # a failed guide, not a lineup of idle slots
+            return []
+        pools = {name: dict(slots) for name, slots in (self.config.get('extra_slots') or {}).items()}
+        mains = dict(self.config.get('main_stations') or {})          # name -> station id
+        numbered = self.config.get('station_numbers') or {}           # before slots: 0 = main
         groups: dict[str, list[dict]] = {}
         for st in stations:
             groups.setdefault(st['name'], []).append(st)
-        names = {}
-        for name, group in groups.items():
-            if len(group) == 1 and not saved.get(group[0]['id']):
-                names[group[0]['id']] = name
+
+        lineup = []
+
+        def add(cid, name, group, station, key, logo):
+            lineup.append({'id': cid, 'name': name, 'group': group, 'station': station,
+                           'key': key, 'logo': logo})
+
+        now_ms = datetime.now(timezone.utc).timestamp() * 1000
+        for name in sorted(set(groups) | set(pools)):
+            group = sorted(groups.get(name, []), key=lambda st: st['id'])
+            if name not in pools and len(group) == 1 and not name.endswith('Extra'):
+                add(group[0]['id'], name, name, group[0], group[0]['id'], group[0].get('logo'))
                 continue
-            ids = sorted(st['id'] for st in group)
-            if not any(saved.get(i) == 0 for i in ids):
-                # The channel proper is the one with a full schedule, when one stands
-                # out; same-named stations that all look alike are all numbered.
+
+            if name not in mains:
+                known = next((st['id'] for st in group if numbered.get(st['id']) == 0), None)
+                # The channel proper is the one with a full schedule, when one
+                # stands out; same-named stations that all look alike are all feeds.
                 ranked = sorted(group, key=lambda st: len(st['airings']), reverse=True)
-                if (len(ranked) > 1 and len(ranked[0]['airings']) >= 5
-                        and len(ranked[0]['airings']) >= 3 * len(ranked[1]['airings'])
-                        and ranked[0]['id'] not in saved):
-                    saved[ranked[0]['id']] = 0
-            # Numbers once given to this name stay taken, also while a station is away.
-            used = set((self.config.get('station_number_names') or {}).get(name) or [])
-            used.update(saved[i] for i in ids if i in saved)
-            for i in ids:
-                if i not in saved:
-                    saved[i] = next(n for n in range(1, len(used) + 2) if n not in used)
-                    used.add(saved[i])
-                base = name if name.endswith('Extra') else f'{name} Extra'
-                names[i] = f'{base} {saved[i]}' if saved[i] else name
-            taken = dict(self.config.get('station_number_names') or {})
-            taken[name] = sorted(used)
-            self.config['station_number_names'] = taken
-            self._update_config('station_number_names', taken)
-        self.config['station_numbers'] = saved
-        self._update_config('station_numbers', saved)
-        return names
+                if (not known and len(ranked) > 1 and len(ranked[0]['airings']) >= 5
+                        and len(ranked[0]['airings']) >= 3 * len(ranked[1]['airings'])):
+                    known = ranked[0]['id']
+                if known:
+                    mains[name] = known
+            for st in group:
+                if st['id'] == mains.get(name):
+                    add(st['id'], name, name, st, st['id'], st.get('logo'))
+
+            feeds = {st['id']: st for st in group if st['id'] != mains.get(name)}
+            slots = pools.setdefault(name, {})                        # "1" -> {station, until, logo}
+            held = {slot['station'] for slot in slots.values()}
+            waiting = sorted((st for sid, st in feeds.items() if sid not in held),
+                             key=lambda st: (min((a['start'] for a in st['airings']), default=0), st['id']))
+            for st in waiting:
+                # A feed keeps its slot while listed, and until its last event is
+                # over, so a recording is never moved to another feed.
+                n = 1
+                while str(n) in slots and (slots[str(n)]['station'] in feeds
+                                           or slots[str(n)]['until'] > now_ms):
+                    n += 1
+                slots[str(n)] = {'station': st['id'], 'until': 0}
+            base = name if name.endswith('Extra') else f'{name} Extra'
+            for n, slot in sorted(slots.items(), key=lambda kv: int(kv[0])):
+                st = feeds.get(slot['station'])
+                if st:
+                    slot = slots[n] = {
+                        'station': st['id'],
+                        'until': max((a['end'] for a in st['airings']), default=0),
+                        'logo': st.get('logo'),
+                    }
+                add(f'extra:{name}:{n}', f'{base} {n}', name, st, slot['station'], slot.get('logo'))
+
+        self._update_config('extra_slots', pools)
+        self._update_config('main_stations', mains)
+        self._lineup_cache = lineup
+        return lineup
 
     def fetch_channels(self) -> list[ChannelData]:
-        stations = self._guide()
-        names = self._display_names(stations)
         return [
             ChannelData(
-                source_channel_id=st['id'],
-                name=names[st['id']],
-                slug=f"youtubetv-{st['id'].lower()}",
-                stream_url=SCHEME + st['id'],
+                source_channel_id=ch['id'],
+                name=ch['name'],
+                slug='youtubetv-' + re.sub(r'[^a-z0-9_-]+', '-', ch['id'].lower()),
+                stream_url=SCHEME + ch['key'],
                 stream_type='dash',
-                logo_url=st.get('logo'),
-                category=_category(names[st['id']]),
-                language='es' if st['name'] in _SPANISH else 'en',
-                gracenote_id=resolve_gracenote(self.source_name, lookup_key=st['id']),
+                logo_url=ch['logo'],
+                category=_category(ch['name']),
+                language='es' if ch['group'] in _SPANISH else 'en',
+                # A slot's content changes, so it never gets a station mapping.
+                gracenote_id=None if ch['id'].startswith('extra:') else
+                resolve_gracenote(self.source_name, lookup_key=ch['id']),
             )
-            for st in stations
+            for ch in self._lineup()
         ]
 
     def fetch_epg(self, channels: list[ChannelData], **kwargs) -> list[ProgramData]:
         wanted = {ch.source_channel_id for ch in channels}
         programs = []
-        for st in self._guide():
-            if st['id'] not in wanted:
+        for ch in self._lineup():
+            st = ch['station']
+            if ch['id'] not in wanted or not st:
                 continue
             for a in st['airings']:
                 programs.append(ProgramData(
-                    source_channel_id=st['id'],
+                    source_channel_id=ch['id'],
                     title=a['title'],
                     start_time=datetime.fromtimestamp(a['start'] / 1000, tz=timezone.utc),
                     end_time=datetime.fromtimestamp(a['end'] / 1000, tz=timezone.utc),
                     description=a.get('description'),
                     poster_url=a.get('image'),
                 ))
-        logger.info('[youtubetv] %d programs across %d stations', len(programs), len(wanted))
+        logger.info('[youtubetv] %d programs across %d channels', len(programs), len(wanted))
         return programs
 
     def resolve(self, raw_url: str) -> str:

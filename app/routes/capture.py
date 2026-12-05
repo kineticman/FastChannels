@@ -318,7 +318,9 @@ def _session_request(channel) -> dict:
     """What the daemon needs to start (or keep alive) this channel's capture."""
     want = {'channel_id': channel.id}
     if channel.source and channel.source.name in capture.SITE_SOURCES:
-        want.update(site=channel.source.name, key=channel.source_channel_id)
+        # The site's own station id, from 'yttv://<id>': an event-feed slot's
+        # source_channel_id is not one.
+        want.update(site=channel.source.name, key=(channel.stream_url or '').split('://', 1)[-1])
     return want
 
 
