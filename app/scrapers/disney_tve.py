@@ -103,6 +103,8 @@ _BAM_KEYS = {
 }
 # Disney brand code → BAM key, Adobe requestor, Adobe resource, category, logo.
 _DELTA = 'https://assets-cdn.watchdisneyfe.com/delta/assets'
+# Disney's CDN has FX and Nat Geo logos but none for FXX, FXM or Nat Geo Wild.
+_TV_LOGOS = 'https://raw.githubusercontent.com/tv-logo/tv-logos/main/countries/united-states'
 _BRANDS = {
     '001': ('abc', 'dtci', 'ABC', 'Entertainment', None),
     '002': ('abc', 'dtci', 'ABCFamily', 'Entertainment',
@@ -111,10 +113,10 @@ _BRANDS = {
     '200': ('abc', None, None, 'Local News',
             'https://cdn1.edgedatg.com/tml/assets/content/abc/networklogo_center_abc.png'),
     '020': ('fx', 'dtci', 'fx', 'Drama', f'{_DELTA}/fx/fx.png'),
-    '021': ('fx', 'dtci', 'fxx', 'Comedy', f'{_DELTA}/fx/fx.png'),
-    '022': ('fx', 'dtci', 'fxm', 'Movies', f'{_DELTA}/fx/fx.png'),
+    '021': ('fx', 'dtci', 'fxx', 'Comedy', f'{_TV_LOGOS}/fxx-us.png'),
+    '022': ('fx', 'dtci', 'fxm', 'Movies', f'{_TV_LOGOS}/fxm-movie-channel-us.png'),
     '023': ('natgeo', 'dtci', 'ngc', 'Documentary', f'{_DELTA}/natgeo/nat-geo.png'),
-    '024': ('natgeo', 'dtci', 'ngw', 'Nature', f'{_DELTA}/natgeo/nat-geo.png'),
+    '024': ('natgeo', 'dtci', 'ngw', 'Nature', f'{_TV_LOGOS}/nat-geo-wild-us.png'),
     '004': ('disneynow', 'DisneyChannels', 'Disney', 'Kids', None),
     '008': ('disneynow', 'DisneyChannels', 'DisneyJunior', 'Kids', None),
     '009': ('disneynow', 'DisneyChannels', 'DisneyXD', 'Kids', None),
