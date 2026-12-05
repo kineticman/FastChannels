@@ -4135,9 +4135,10 @@
     // ── end ViewLift sign-in ──────────────────────────────────────────────────
 
     // ── Peacock sign-in (email -> emailed code, no password) ───────────────
-    function renderPeacockConfig(sourceId, values) {
-      const email = String(values.email || '');
-      const signedIn = !!values.user_token;
+    function renderPeacockConfig(sourceId, values, cfg) {
+      const info = (cfg && cfg.peacock) || {};
+      const email = String(info.email || values.email || '');
+      const signedIn = !!info.signed_in;
       return `
         <div class="config-title">Peacock Settings</div>
         <div class="config-note">
@@ -7351,7 +7352,7 @@
       } else if (['nesn_tve', 'monumental_tve', 'altitude_tve', 'myoutdoortv_tve'].includes(sourceName)) {
         return renderViewLiftConfig(sourceId, sourceName, schema, values, cfg);
       } else if (sourceName === 'peacock') {
-        return renderPeacockConfig(sourceId, values);
+        return renderPeacockConfig(sourceId, values, cfg);
       } else if (sourceName === 'espn') {
         return renderEspnConfig(sourceId, schema, values, cfg);
       } else if (sourceName === 'amazon_sports') {

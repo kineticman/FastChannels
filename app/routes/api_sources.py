@@ -559,6 +559,13 @@ def get_source_config(source_id):
         extra['hulu_live'] = _hulu_live_info(saved)
     if source.name == 'gray_local':
         extra['gray_local'] = _gray_local_info(saved)
+    if source.name == 'peacock':
+        # Same reasoning as hbomax/mlb/paramount below: user_token isn't in
+        # config_schema (nothing to type), so it never reaches `values` above —
+        # the panel needs it surfaced here to show a real signed-in state.
+        extra['peacock'] = {'signed_in': bool(saved.get('user_token')),
+                            'email': saved.get('email'),
+                            'signed_in_at': saved.get('signed_in_at')}
     if source.name == 'paramount':
         extra['paramount'] = {'signed_in': bool((saved.get('cookies') or {}).get('CBS_COM')),
                               'account_status': saved.get('account_status'),
