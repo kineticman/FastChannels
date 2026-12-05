@@ -27,6 +27,22 @@ Sources are grouped the same way as on the **Sources** page. A handful of free s
 - **Event channels**: ESPN+, NFL, CBS, Paramount+, Amazon Prime Video, HBO Max, MLB.TV, B1G+, NCAA championship and Northeast Sports Network games show up as temporary channels, titled with full team names, and leave when they're over.
 - **Lineup cleanup**: Stream Audit flags dead and DRM channels, and the duplicate resolver picks one copy of a channel carried by several sources.
 
+## One-click install (easiest)
+
+If you use Channels DVR, [Project One-Click](https://community.getchannels.com/t/project-one-click-all-in-one-installations-of-docker-extensions-and-cdvr-custom-channels/39669)
+in [OliveTin-for-Channels](https://community.getchannels.com/t/olivetin-for-channels-an-interface-for-misc-channels-dvr-scripts-tricks/37609),
+a community project by bnhf, can install FastChannels for you. There's no
+compose file to write or edit: pick your settings in the FastChannels action,
+including GPU acceleration for [Built-in Capture](docs/builtin-capture.md), and
+it creates the stack in Portainer. A new install can keep the defaults.
+
+See [bnhf's FastChannels instructions](https://community.getchannels.com/t/fastchannels-fast-channels-aggregator-manager/45986/4253)
+for the action and what each setting does. If you're already running
+FastChannels, read the storage settings there first, so your existing data
+volumes are reused.
+
+Prefer to set it up yourself? Use one of the methods below.
+
 ## Deploy with Portainer
 
 In Portainer, create a new stack and paste this:
