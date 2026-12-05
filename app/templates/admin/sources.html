@@ -3937,8 +3937,8 @@
     // -- end DirecTV code sign-in -------------------------------------------
 
     // ── Philo passwordless sign-in (email → code) ────────────────────────────
-    function renderPhiloConfig(sourceId, schema, values) {
-      const signedIn = !!(values.session_cookies);
+    function renderPhiloConfig(sourceId, schema, values, cfg) {
+      const signedIn = !!(cfg && cfg.philo && cfg.philo.signed_in);
       const email = String(values.email || '');
       return `
         <div class="config-title">Philo Settings</div>
@@ -7348,7 +7348,7 @@
       } else if (sourceName === 'directv') {
         return renderDirectvConfig(sourceId, schema, values, cfg);
       } else if (sourceName === 'philo') {
-        return renderPhiloConfig(sourceId, schema, values);
+        return renderPhiloConfig(sourceId, schema, values, cfg);
       } else if (['nesn_tve', 'monumental_tve', 'altitude_tve', 'myoutdoortv_tve'].includes(sourceName)) {
         return renderViewLiftConfig(sourceId, sourceName, schema, values, cfg);
       } else if (sourceName === 'peacock') {

@@ -566,6 +566,8 @@ def get_source_config(source_id):
         extra['peacock'] = {'signed_in': bool(saved.get('user_token')),
                             'email': saved.get('email'),
                             'signed_in_at': saved.get('signed_in_at')}
+    if source.name == 'philo':
+        extra['philo'] = {'signed_in': bool(saved.get('session_cookies'))}
     if source.name == 'paramount':
         extra['paramount'] = {'signed_in': bool((saved.get('cookies') or {}).get('CBS_COM')),
                               'account_status': saved.get('account_status'),
