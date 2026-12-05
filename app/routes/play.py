@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import logging
+import posixpath
 import re
 import secrets
 import threading
@@ -532,6 +533,126 @@ def _host_in_cdn_suffix(host: str, suffix: str) -> bool:
     suffix = suffix.lower()
     return host == suffix or host.endswith('.' + suffix)
 
+
+
+_BEIN_WINDOW = 200  # segments kept: 10 minutes of 3 s
+
+
+def _trim_media_playlist(text: str, keep: int = _BEIN_WINDOW) -> str:
+    """The last `keep` segments of a live media playlist. beIN's carry hours of
+    them (4800, 1.4 MB each), reloaded every 3 s for video, audio and subtitles."""
+    header, segments, tags = [], [], []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if not line.startswith('#'):
+            segments.append(tags + [line])
+            tags = []
+        elif segments or tags or line.startswith(('#EXTINF', '#EXT-X-PROGRAM-DATE-TIME', '#EXT-X-DISCONTINUITY:')):
+            tags.append(line)
+        else:
+            header.append(line)
+    # Delta updates aren't served from the trimmed list, so don't offer them.
+    header = [re.sub(r',?CAN-SKIP-UNTIL=[0-9.]+', '', line) for line in header]
+    dropped, kept = segments[:-keep], segments[-keep:]
+    if dropped:
+        for i, line in enumerate(header):
+            if line.startswith('#EXT-X-MEDIA-SEQUENCE:'):
+                header[i] = f'#EXT-X-MEDIA-SEQUENCE:{int(line.split(":", 1)[1]) + len(dropped)}'
+        gone = [line for segment in dropped for line in segment]
+        cuts = gone.count('#EXT-X-DISCONTINUITY')
+        if cuts:
+            old = next((l for l in header if l.startswith('#EXT-X-DISCONTINUITY-SEQUENCE:')), None)
+            base = int(old.split(':', 1)[1]) if old else 0
+            header = [l for l in header if l != old] + [f'#EXT-X-DISCONTINUITY-SEQUENCE:{base + cuts}']
+        new_map = next((l for l in reversed(gone) if l.startswith('#EXT-X-MAP:')), None)
+        if new_map:
+            header = [l for l in header if not l.startswith('#EXT-X-MAP:')] + [new_map]
+    return '\n'.join(header + [line for segment in kept for line in segment] + tags) + '\n'
+
+
+def _bein_fetch(url: str) -> _requests.Response:
+    """A dropped read from the CDN must not reach the player as a 503: FFmpeg
+    ends the recording on one."""
+    for attempt in range(3):
+        try:
+            r = _requests.get(url, timeout=10)
+            if r.status_code < 500 or attempt == 2:
+                r.raise_for_status()
+                return r
+        except (_requests.ConnectionError, _requests.Timeout, _requests.exceptions.ChunkedEncodingError):
+            if attempt == 2:
+                raise
+        _time.sleep(0.5)
+
+
+def _bein_playlist(channel_id: str, variant: str | None):
+    """beIN's Vimeo CDN address stops working (403) about an hour after it is
+    issued, so its playlists come through here: each reload uses a current
+    address (resolve() renews it). Segments load straight from the CDN."""
+    from urllib.parse import unquote as _unquote, urljoin
+
+    channel = (Channel.query.join(Source)
+               .filter(Source.name == 'bein_connect', Channel.source_channel_id == _unquote(channel_id))
+               .first())
+    scraper_cls = registry.get('bein_connect')
+    if not channel or not scraper_cls:
+        abort(404)
+    scraper = scraper_cls(config=channel.source.config or {})
+    try:
+        master_url = scraper.resolve(channel.stream_url)
+    except Exception as e:  # noqa: BLE001
+        logger.warning('[bein-proxy] resolve failed for %s: %s', channel.source_channel_id, type(e).__name__)
+        return _unavailable_response(str(e))
+    finally:
+        for pending, persist in ((scraper._pending_config_updates, persist_source_config_updates),
+                                 (scraper._pending_cache_updates, persist_source_cache_updates)):
+            if pending:
+                try:
+                    persist(channel.source_id, pending, wait=False)
+                except Exception as e:  # noqa: BLE001
+                    db.session.rollback()
+                    logger.warning('[bein-proxy] failed to persist: %s', e)
+
+    url = urljoin(master_url, variant) if variant else master_url
+    # The variant comes from the client: stay on the stream's own CDN host.
+    if urlsplit(url).scheme != 'https' or urlsplit(url).netloc != urlsplit(master_url).netloc:
+        abort(400)
+    try:
+        r = _bein_fetch(url)
+    except Exception as e:  # noqa: BLE001
+        # Requests exceptions can carry the signed URL; log only its type.
+        logger.warning('[bein-proxy] playlist fetch failed for %s: %s', channel.source_channel_id, type(e).__name__)
+        return _unavailable_response()
+
+    if variant:
+        return _browser_playlist_response(rewrite_playlist(_trim_media_playlist(r.text), r.url))
+    # Master: send each variant back here, named relative to the master so the
+    # name stays valid when the address (and the token in its path) changes.
+    base = f'/play/bein_connect/{_url_quote(channel.source_channel_id, safe="")}/variant.m3u8?v='
+    root = urljoin(master_url, '/')
+    master_dir = urlsplit(urljoin(master_url, '.')).path
+
+    def to_variant(absolute: str, kind: str) -> str:
+        if not absolute.startswith(root):
+            return absolute
+        rel = posixpath.relpath(urlsplit(absolute).path, master_dir)
+        return request.host_url.rstrip('/') + base + _url_quote(rel, safe='')
+
+    return _browser_playlist_response(rewrite_playlist(r.text, master_url, to_variant))
+
+
+@play_bp.route('/play/bein_connect/<channel_id>/proxy.m3u8')
+def bein_master_proxy(channel_id: str):
+    return _bein_playlist(channel_id, None)
+
+
+@play_bp.route('/play/bein_connect/<channel_id>/variant.m3u8')
+def bein_variant_proxy(channel_id: str):
+    variant = request.args.get('v', '')
+    if not variant:
+        abort(400)
+    return _bein_playlist(channel_id, variant)
 
 
 @play_bp.route('/play/cspan/segment')
@@ -3596,6 +3717,13 @@ def play(source_name: str, channel_id: str):
         encoded_id = _quote(channel.source_channel_id, safe='')
         return redirect(
             f"{request.host_url.rstrip('/')}/play/stirr/{encoded_id}/proxy.m3u8",
+            302,
+        )
+
+    # beIN: the CDN address expires mid-stream (see _bein_playlist).
+    if source_name == 'bein_connect':
+        return redirect(
+            f"{request.host_url.rstrip('/')}/play/bein_connect/{_url_quote(channel.source_channel_id, safe='')}/proxy.m3u8",
             302,
         )
 

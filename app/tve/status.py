@@ -206,6 +206,25 @@ def tve_network_status(account) -> list[dict]:
     from ..models import Source
     _dz_source = Source.query.filter_by(name='dazn_tve').first()
     dazn_direct = ((_dz_source.config or {}) if _dz_source else {}).get('sign_in_method') == 'subscription'
+    # A direct beIN subscriber signs in from the source settings alone.
+    from ..models import Source
+    _bein_source = Source.query.filter_by(name='bein_connect').first()
+    if ((_bein_source.config or {}) if _bein_source else {}).get('sign_in_method') != 'subscription':
+        bein_last_signed_in_at = (_cfg('bein_connect').get('bein_mvpd_auth') or {}).get('captured_at')
+        bein_error_message, bein_error_at = _last_error('bein', bein_last_signed_in_at, _errors('bein_connect'))
+        entries.append({
+            'source': 'bein_connect',
+            'label': 'beIN SPORTS CONNECT',
+            'last_signed_in_at': bein_last_signed_in_at,
+            'note': 'Sign in with a link on your phone or computer. Pay beIN directly? Choose that on its source '
+                    'card; no sign-in is needed here.',
+            'family': 'bein',
+            'requestor_id': None,
+            'last_error_message': bein_error_message,
+            'last_error_at': bein_error_at,
+            'needs_signin': _needs_signin('bein', bein_last_signed_in_at, _errors('bein_connect')),
+        })
+
     dazn_last_signed_in_at = (_cfg('dazn_tve').get('dazn_auth') or {}).get('captured_at')
     dazn_error_message, dazn_error_at = _last_error('dazn', dazn_last_signed_in_at, _errors('dazn_tve'))
     if not dazn_direct:

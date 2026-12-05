@@ -33,7 +33,7 @@ from .adobe_pass import TVEAuthError, TVENotAuthorizedError, TVEPendingAuthError
 logger = logging.getLogger(__name__)
 
 STATUS_KEY = 'tve:link-login:status'
-LINK_FAMILIES = ('legacy', 'nbc', 'tcm', 'fox', 'amcn', 'discovery', 'versant', 'univision', 'disney', 'tennis', 'dazn', 'cspan', 'sundance', 'cnn', 'nesn', 'monumental', 'altitude', 'motv', 'snp', 'newsmax')
+LINK_FAMILIES = ('legacy', 'nbc', 'tcm', 'fox', 'amcn', 'discovery', 'versant', 'univision', 'disney', 'tennis', 'dazn', 'cspan', 'sundance', 'cnn', 'nesn', 'monumental', 'altitude', 'motv', 'snp', 'newsmax', 'bein')
 _PER_TARGET_TIMEOUT = 10 * 60
 _POLL_SECONDS = 3.0
 _POLL_MAX_SECONDS = 15.0
@@ -853,6 +853,57 @@ class _Newsmax:
         return 'authorized'
 
 
+class _Bein:
+    """beIN SPORTS CONNECT — beIN's own server starts the Adobe sign-in and
+    checks it (scrapers/bein_connect.py), so there is no Adobe client of ours.
+    The device identity it was bound to is saved to renew the site session."""
+    error_key = 'bein'
+
+    def __init__(self, account, mso_id: str, requestor_id: str | None):
+        from ..models import Source
+        from ..scrapers.bein_connect import BeinConnectScraper
+        self.account, self.mso_id = account, mso_id
+        self.source = Source.query.filter_by(name='bein_connect').first()
+        if not self.source or not self.source.is_enabled:
+            raise TVEAuthError('Enable the beIN SPORTS CONNECT source before signing in to it.')
+        self.scraper = BeinConnectScraper(config=dict(self.source.config or {}))
+
+    def targets(self):
+        return ['beIN SPORTS']
+
+    def start(self, label):
+        from ..scrapers.bein_connect import new_mvpd_body, provider_ids, start_mvpd
+        accepted = provider_ids()
+        if self.mso_id not in accepted:
+            names = ', '.join(sorted(accepted.values(), key=str.lower))
+            raise TVEAuthError(f"beIN doesn't accept this TV provider. It lists: {names}.")
+        url, body = start_mvpd(new_mvpd_body(self.mso_id))
+        return url, {'body': body}
+
+    def poll(self, ctx):
+        from ..scrapers.bein_connect import auth_user_mvpd
+        return auth_user_mvpd(ctx['body'])
+
+    def save(self, ctx, customer):
+        from ..config_store import persist_source_cache_updates
+        from ..extensions import db
+        from ..scrapers.bein_connect import open_site_session, plan_denied
+
+        denied = plan_denied(customer)
+        cookie = open_site_session(customer)
+        cfg = dict(self.account.config or {})
+        cfg['bein_mvpd_auth'] = {'mso_id': self.mso_id, 'body': ctx['body'], 'captured_at': int(time.time())}
+        self.account.config = cfg
+        db.session.commit()
+        self.scraper.store_session(ctx['body']['deviceId'], cookie, denied)
+        self.scraper._update_cache('bein_streams', {})
+        persist_source_cache_updates(self.source.id, self.scraper._pending_cache_updates)
+        self.scraper._pending_cache_updates = {}
+        if denied:
+            raise TVENotAuthorizedError('your package doesn\'t include beIN SPORTS')
+        return 'authorized'
+
+
 class _Cspan:
     """C-SPAN — Adobe's v1 regcode sign-in under the `C-SPAN` requestor (v2
     isn't enabled for it), one sign-in for all three networks. The sign-in is
@@ -1537,7 +1588,7 @@ _ADAPTERS = {'legacy': _Legacy, 'nbc': _Nbc, 'tcm': _Tcm, 'fox': _Fox, 'amcn': _
              'disney': _Disney, 'tennis': _Tennis, 'dazn': _Dazn, 'cspan': _Cspan,
              'sundance': _Sundance, 'cnn': _Cnn, 'nesn': _Nesn,
              'monumental': _Monumental, 'altitude': _Altitude, 'motv': _MyOutdoorTV,
-             'snp': _Snp, 'newsmax': _Newsmax}
+             'snp': _Snp, 'newsmax': _Newsmax, 'bein': _Bein}
 
 
 # ── job ──────────────────────────────────────────────────────────────────────

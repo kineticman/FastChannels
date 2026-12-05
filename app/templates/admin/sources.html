@@ -6986,6 +6986,8 @@
     function toggleTveSigninForMethod(sourceId, method) {
       const wrap = document.getElementById(`tve-signin-wrap-${sourceId}`);
       if (wrap) wrap.style.display = method === 'subscription' ? 'none' : '';
+      document.querySelectorAll(`[data-direct-only="${sourceId}"]`).forEach(el =>
+        el.style.display = method === 'subscription' ? '' : 'none');
     }
 
     // ── DAZN: pick how you get it, then sign in that way ─────────────────────
@@ -7268,8 +7270,11 @@
           control = `<input type="${inputType}" id="cfg-${sourceId}-${f.key}" data-key="${f.key}"
                    data-secret="${f.secret}" value="${escapeHtml(String(val))}" ${placeholder} autocomplete="off">`;
         }
+        // beIN: email and password belong to a direct subscription only.
+        const directOnly = sourceName === 'bein_connect' && (f.key === 'email' || f.key === 'password')
+          ? ` data-direct-only="${sourceId}"${values.sign_in_method === 'subscription' ? '' : ' style="display:none"'}` : '';
         return `
-          <div class="${cls}">
+          <div class="${cls}"${directOnly}>
             <label for="cfg-${sourceId}-${f.key}">${escapeHtml(f.label)}${req}</label>
             ${control}
             ${help}
