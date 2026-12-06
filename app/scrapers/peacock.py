@@ -402,6 +402,14 @@ class PeacockScraper(BaseScraper):
                 # generic EPG bogus-timestamp guard's 90-day window, which
                 # would otherwise create a channel with no guide data at all.
                 continue
+            if ti.get('classification') != 'SPORTS':
+                # The rail also carries live non-sports specials (SNL, The
+                # Voice live weeks, an NBC anniversary special — seen live
+                # 2026-12-05) under a "TV" genre. Events are a sports feature;
+                # drop those unconditionally rather than exposing them as a
+                # filterable category.
+                self.excluded_channel_ids.add(f'{EVENT_CHANNEL_PREFIX}{event_id}:{pvid}')
+                continue
             genre = (ti.get('genreList') or [{}])[0]
             sport = ((genre.get('genre') or [{}])[0]).get('title')
             league = ((genre.get('subgenre') or [{}])[0]).get('title')
@@ -418,7 +426,7 @@ class PeacockScraper(BaseScraper):
                 stream_url=f'{SCHEME}{EVENT_CHANNEL_PREFIX}{event_id}:{pvid}',
                 logo_url=logo,
                 stream_type='dash',
-                category='Sports' if ti.get('classification') == 'SPORTS' else 'Entertainment',
+                category='Sports',
                 tags=[EVENT_CHANNEL_TAG],
                 sport=sport,
                 league=league,
