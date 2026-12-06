@@ -279,6 +279,8 @@
       });
       if (phase === 'browser-unsupported') {
         setError('Playback is not supported in this browser.');
+      } else if (phase === 'drm-unsupported') {
+        setError(info.message);
       } else if (phase === 'drm-insecure') {
         setError('DRM streams require a secure context (HTTPS or a browser-trusted origin).', true);
       } else if (phase === 'event') {

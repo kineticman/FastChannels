@@ -15,7 +15,7 @@
  *   // The caller owns its lifetime: keep the reference for stats and destroy it
  *   // on teardown.
  *
- * onError phases: 'browser-unsupported', 'drm-insecure', 'event' (runtime error
+ * onError phases: 'browser-unsupported', 'drm-insecure', 'drm-unsupported', 'event' (runtime error
  * during playback), 'load' (load() promise rejected). `message` is a verbose,
  * human-readable string; pages that want terse text can switch on phase/err.code.
  * `details` (Shaka errors only) is the full error as redacted JSON;
@@ -268,6 +268,34 @@
     return res;
   }
 
+  // Does this browser have a CDM we can use? Shaka is configured for Widevine and
+  // PlayReady only (no FairPlay), so iOS/iPadOS and desktop Safari can never play
+  // these streams. Probe the real capability instead of sniffing the UA: Firefox
+  // and Edge work, Chromium builds without Widevine (and some Linux distro
+  // builds) don't.
+  async function hasSupportedCdm() {
+    if (!navigator.requestMediaKeySystemAccess) return false;
+    const cfg = [{
+      initDataTypes: ['cenc'],
+      videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }],
+    }];
+    for (const ks of ['com.widevine.alpha', 'com.microsoft.playready', 'com.microsoft.playready.recommendation']) {
+      try { await navigator.requestMediaKeySystemAccess(ks, cfg); return true; } catch (_) { /* try next */ }
+    }
+    return false;
+  }
+
+  function drmUnsupportedMessage() {
+    const ua = navigator.userAgent;
+    if (/iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+      return 'This channel uses DRM that iPhone/iPad browsers cannot play (no Widevine). Use Chrome, Edge or Firefox on a computer or Android device, or play it in your TV/Channels app.';
+    }
+    if (isSafariOrIos()) {
+      return 'This channel uses Widevine DRM, which Safari does not support. Use Chrome, Edge or Firefox, or play it in your TV/Channels app.';
+    }
+    return 'This browser has no usable DRM (Widevine) module, so this channel cannot play here. Use Chrome, Edge or Firefox, or play it in your TV/Channels app.';
+  }
+
   /**
    * Load `url` into the `video` element. Returns the shaka.Player instance, or
    * null when playback is handled natively (direct video / native HLS) or cannot
@@ -315,6 +343,14 @@
       return null;
     }
 
+    // Safari and every iOS browser (all WebKit) have no Widevine/PlayReady, so a
+    // DRM stream can never play. Say so first: otherwise the generic
+    // 'unsupported browser' / 'needs HTTPS' checks below fire and hide the real cause.
+    if (license && safari) {
+      onError({ phase: 'drm-unsupported', err: null, message: drmUnsupportedMessage() });
+      return null;
+    }
+
     if (!window.shaka || !shaka.Player.isBrowserSupported()) {
       onError({ phase: 'browser-unsupported', err: null, message: 'Playback is not supported in this browser.' });
       return null;
@@ -328,7 +364,9 @@
     shaka.polyfill.installAll();
     onStatus('Loading stream…');
     const player = new shaka.Player();
-    player.attach(video).then(() => {
+    const noCdm = { drmUnsupported: true };
+    player.attach(video).then(async () => {
+      if (license && !(await hasSupportedCdm())) throw noCdm;
       // Prefer plain AAC when a manifest offers several audio codecs. Chrome
       // refuses Widevine outright for ec-3 (Dolby Digital+) — requesting it
       // fails the whole load with DRM.REQUESTED_KEY_SYSTEM_CONFIG_UNAVAILABLE
@@ -450,6 +488,10 @@
       // the page's click/keypress handler unmutes and re-plays on a real gesture.
       video.play().catch(() => {});
     }).catch((err) => {
+      if (err === noCdm) {
+        onError({ phase: 'drm-unsupported', err: null, message: drmUnsupportedMessage() });
+        return;
+      }
       onError({ phase: 'load', err, message: formatError(err), details: diagnostics(err) });
       console.error('[Shaka] load failed', err);
     });
