@@ -31,6 +31,7 @@ import requests
 from flask import Blueprint, Response, abort, jsonify, request, send_file
 
 from .. import capture
+from ..capture.pageurl import check_page_url, is_page_channel, page_wait
 from ..log_numbers import log_numbers
 from ..models import AppSettings, Channel
 from ..url import public_base_url
@@ -215,6 +216,10 @@ def capture_playlist(channel_id: int):
     if not capture.is_active():
         return _text('Built-in capture is not installed or is turned off.', 503)
     channel = Channel.query.get_or_404(channel_id)
+    if is_page_channel(channel):
+        why = check_page_url(channel.stream_url)
+        if why:
+            return _text(f'{channel.name}: page not allowed ({why}).', 422)
     if channel.source and channel.source.name in capture.INCOMPATIBLE_SOURCES:
         return _text(f'{channel.source.display_name} refuses Linux Chrome; it cannot be captured.', 422)
     if channel.id in capture.restricted_channel_ids():
@@ -317,6 +322,9 @@ _SEGMENT_LINE_RE = re.compile(r'^(?:.*/)?(seg_(\d{6})\.ts)$', re.M)
 def _session_request(channel) -> dict:
     """What the daemon needs to start (or keep alive) this channel's capture."""
     want = {'channel_id': channel.id}
+    if is_page_channel(channel):
+        want.update(page_url=channel.stream_url, wait=page_wait(channel))
+        return want
     if channel.source and channel.source.name in capture.SITE_SOURCES:
         # The site's own station id, from 'yttv://<id>': an event-feed slot's
         # source_channel_id is not one.

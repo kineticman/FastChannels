@@ -31,6 +31,24 @@ def _normalize_custom_stream_type(raw_type, stream_url: str | None = None) -> st
     return inferred or 'hls'
 
 
+def _page_channel_error(stream_type: str, stream_url: str) -> str | None:
+    """Why a web-page channel's URL is refused (None = fine or not a page channel)."""
+    if stream_type != 'page':
+        return None
+    from ..capture.pageurl import check_page_url
+    why = check_page_url(stream_url)
+    return f'This page cannot be used: {why}.' if why else None
+
+
+def _page_headers(stream_type: str, headers, wait) -> dict:
+    """A page channel keeps its settle time in custom_headers, which it has no use
+    for otherwise (nothing is proxied)."""
+    if stream_type != 'page':
+        return headers or {}
+    from ..capture.pageurl import clean_wait
+    return {'_page_wait': clean_wait(wait)}
+
+
 @custom_channels_bp.route('/custom-channels', methods=['GET'])
 def list_custom_channels():
     """Return all channels belonging to the custom source."""
@@ -436,7 +454,13 @@ def create_custom_channel():
     if not custom_source:
         return jsonify({'error': 'Custom source not found — restart the server to seed it'}), 500
 
-    redetect = bool(data.get('redetect_on_play', False))
+    stream_type = _normalize_custom_stream_type(data.get('stream_type'), stream_url)
+    bad_page = _page_channel_error(stream_type, stream_url)
+    if bad_page:
+        return jsonify({'error': bad_page}), 400
+    is_page = stream_type == 'page'
+
+    redetect = False if is_page else bool(data.get('redetect_on_play', False))
     explicit_page_url = (data.get('page_url') or '').strip() or None
     # When redetect_on_play is set but no page_url is provided, treat the
     # stream_url as a player page — the play route uses page_url to decide
@@ -452,10 +476,10 @@ def create_custom_channel():
         category=(data.get('category') or '').strip() or None,
         language=(data.get('language') or 'en').strip() or 'en',
         stream_url=stream_url,
-        stream_type=_normalize_custom_stream_type(data.get('stream_type'), stream_url),
-        custom_headers=data.get('custom_headers') or {},
-        proxy_segments=bool(data.get('proxy_segments', False)),
-        page_url=page_url,
+        stream_type=stream_type,
+        custom_headers=_page_headers(stream_type, data.get('custom_headers'), data.get('page_wait')),
+        proxy_segments=False if is_page else bool(data.get('proxy_segments', False)),
+        page_url=None if is_page else page_url,
         redetect_on_play=redetect,
         guide_block_minutes=data.get('guide_block_minutes') or None,
         is_active=True,
@@ -561,7 +585,7 @@ def update_custom_channel(channel_id):
         if not stream_url.startswith('http'):
             return jsonify({'error': 'stream_url must be a valid HTTP(S) URL'}), 400
         channel.stream_url = stream_url
-        if 'stream_type' not in data:
+        if 'stream_type' not in data and (channel.stream_type or '').lower() != 'page':
             channel.stream_type = _normalize_custom_stream_type(None, stream_url)
     if 'stream_type' in data:
         channel.stream_type = _normalize_custom_stream_type(data.get('stream_type'), data.get('stream_url') or channel.stream_url)
@@ -575,6 +599,15 @@ def update_custom_channel(channel_id):
         channel.redetect_on_play = bool(data['redetect_on_play'])
     if 'guide_block_minutes' in data:
         channel.guide_block_minutes = data['guide_block_minutes'] or None
+
+    if (channel.stream_type or '').lower() == 'page':
+        bad_page = _page_channel_error('page', channel.stream_url)
+        if bad_page:
+            db.session.rollback()
+            return jsonify({'error': bad_page}), 400
+        channel.page_url, channel.redetect_on_play, channel.proxy_segments = None, False, False
+        wait = data['page_wait'] if 'page_wait' in data else (channel.custom_headers or {}).get('_page_wait')
+        channel.custom_headers = _page_headers('page', None, wait)
 
     db.session.commit()
     _invalidate_and_refresh_xml()

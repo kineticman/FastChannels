@@ -565,6 +565,20 @@ not to Chrome on Linux.
 You can turn on more than one. Each has its own playlist, so add the ones you
 want to Channels DVR as separate sources.
 
+## Web pages as channels
+
+A Custom Channel can be an ordinary web page, such as a status board, a dashboard or an info screen. In **Sources → Custom Channels → Add**, enter the page's URL and tick **Show this URL as a web page**. Built-in Capture loads the page, waits the number of seconds you set (default 5), then records its picture and sound. The channel works in ordinary playlists and feeds, and in the browser preview.
+
+Things to know:
+
+- Built-in Capture must be installed and turned on. Otherwise the channel answers with an error saying so.
+- Each viewer uses a capture tuner and the same CPU or GPU as any other capture. Quality is the global capture setting.
+- Pages that need a click to start or unmute do not work yet. Sound is recorded only if the page plays it by itself.
+- Only `http` and `https` pages are allowed. The capture browser runs inside the FastChannels container, so pages on this machine itself (loopback and this container's own addresses) are refused, including when a page redirects there. Other machines on your network are allowed.
+- A page channel can run on a tuner that is signed in to a provider such as YouTube TV (unsigned tuners are tried first), so only add pages you trust.
+- There is no video to watch, so the capture only reloads the page if the tab stops answering.
+- Stream Audit skips these channels.
+
 ## Updating and removing
 
 - **FastChannels updates:** the add-on lives on your data volume. After an

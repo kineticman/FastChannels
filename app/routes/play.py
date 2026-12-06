@@ -3516,6 +3516,15 @@ def play(source_name: str, channel_id: str):
     if _channel_is_retired(channel):
         return _gone_response()
 
+    # A custom web page is recorded by Built-in Capture, like any capture channel.
+    if source_name == 'custom' and (channel.stream_type or '').lower() == 'page':
+        from ..capture import is_active as _capture_active
+        if not _capture_active():
+            return Response('This channel is a web page, which needs Built-in Capture. '
+                            'Install and turn it on first (Settings > Built-in Capture).',
+                            status=503, mimetype='text/plain')
+        return redirect(f'{request.host_url.rstrip("/")}/play/capture/{channel.id}.m3u8', 302)
+
     # Custom channels log full detail (incl. cache/resolver) via _log_custom_play_path.
     # CNN's dash.mpd is refetched through here every 4s for as long as it plays
     # (cnn_manifest_response); the tune itself is logged by the bridge trigger or the

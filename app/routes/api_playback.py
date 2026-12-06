@@ -504,7 +504,11 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
     preview_url = None
     needs_detection = False
 
-    if ch.source and ch.source.name == 'custom':
+    if stream_type == 'page' and ch.source and ch.source.name == 'custom':
+        # A web page recorded by Built-in Capture: the preview is the capture's HLS.
+        preview_url = f'/play/capture/{ch.id}.m3u8'
+        stream_type = 'hls'
+    elif ch.source and ch.source.name == 'custom':
         if fast_mode and ch.page_url:
             needs_detection = True
             if stream_type in {'mp4', 'webm', 'mov', 'mkv', 'direct'} and ch.stream_url:

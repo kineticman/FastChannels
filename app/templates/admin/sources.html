@@ -1651,6 +1651,22 @@
       </div>
 
       <!-- Detection result panel -->
+      <!-- Web page channel: recorded by Built-in Capture, no stream detection -->
+      <div style="margin-bottom:1.1rem;">
+        <label style="display:flex;align-items:center;gap:.5rem;font-size:.82rem;color:var(--text);cursor:pointer;">
+          <input type="checkbox" id="cc-page-toggle" style="accent-color:var(--accent-strong);cursor:pointer;" onchange="applyPageMode()">
+          Show this URL as a web page (recorded by Built-in Capture)
+        </label>
+        <div id="cc-page-opts" style="display:none;margin:.45rem 0 0 1.35rem;font-size:.76rem;color:var(--text-muted);line-height:1.4;">
+          <div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.35rem;">
+            <label for="cc-page-wait" style="color:var(--text-soft);">Wait after loading</label>
+            <input id="cc-page-wait" type="number" min="0" max="60" value="5" style="width:70px;"> seconds
+          </div>
+          Needs Built-in Capture turned on; each viewer uses a capture tuner. Pages that need a click to start or unmute
+          are not supported. Only http(s) pages on other machines or the internet are allowed, not this server itself.
+        </div>
+      </div>
+
       <div id="cc-detect-result" style="display:none;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:.85rem 1rem;margin-bottom:1.1rem;font-size:.82rem;min-width:0;width:100%;box-sizing:border-box;">
         <div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.5rem;">
           <span id="cc-result-icon" style="font-size:1rem;"></span>
@@ -8230,7 +8246,18 @@
       document.getElementById('cc-save-status').textContent = '';
       document.getElementById('cc-delete-btn').style.display = _ccEditId ? 'inline-flex' : 'none';
 
-      if (channelData && channelData.stream_url) {
+      const _isPageChannel = !!channelData && channelData.stream_type === 'page';
+      document.getElementById('cc-page-toggle').checked = _isPageChannel;
+      document.getElementById('cc-page-wait').value =
+        _isPageChannel ? ((channelData.custom_headers || {})._page_wait ?? 5) : 5;
+      applyPageMode();
+
+      if (_isPageChannel) {
+        document.getElementById('cc-detect-result').style.display = 'none';
+        document.getElementById('cc-redetect-wrap').style.display = 'none';
+        document.getElementById('cc-youtube-note').style.display = 'none';
+        document.getElementById('cc-preview-btn-wrap').style.display = 'none';
+      } else if (channelData && channelData.stream_url) {
         const _editIsYt = !!(channelData.page_url && /youtube\.com|youtu\.be/i.test(channelData.page_url));
         _showDetectResult(true, channelData.stream_url, channelData.stream_type || null, channelData.custom_headers || {},
                           !!channelData.proxy_segments, _ccIsPageUrl, _editIsYt, _ccResolver);
@@ -8256,6 +8283,19 @@
       _ccResolver = null;
       _ccPageUrl = null;
       _ccIsPageUrl = false;
+    }
+
+    function applyPageMode() {
+      const on = document.getElementById('cc-page-toggle').checked;
+      document.getElementById('cc-page-opts').style.display = on ? 'block' : 'none';
+      document.getElementById('cc-detect-btn').style.display = on ? 'none' : '';
+      document.getElementById('cc-detect-status').style.display = on ? 'none' : 'flex';
+      if (on) {
+        _clearDetectPolling();
+        document.getElementById('cc-detect-result').style.display = 'none';
+        document.getElementById('cc-redetect-wrap').style.display = 'none';
+        document.getElementById('cc-preview-btn-wrap').style.display = 'none';
+      }
     }
 
     function onCustomUrlInput() {
@@ -8320,6 +8360,7 @@
         mp4: 'MP4',
         webm: 'WebM',
         mjpeg: 'MJPEG',
+        page: 'Web page',
         jpeg_snapshot: 'JPEG Snapshot',
         mov: 'MOV',
         mkv: 'MKV',
@@ -8400,7 +8441,8 @@
     async function saveCustomChannel() {
       const name = document.getElementById('cc-input-name').value.trim();
       const rawUrl = document.getElementById('cc-input-url').value.trim();
-      const streamUrl = _ccDetectedUrl || rawUrl;
+      const pageMode = document.getElementById('cc-page-toggle').checked;
+      const streamUrl = pageMode ? rawUrl : (_ccDetectedUrl || rawUrl);
 
       if (!name) { alert('Channel name is required.'); return; }
       if (!streamUrl || !streamUrl.startsWith('http')) {
@@ -8422,6 +8464,13 @@
         redetect_on_play: document.getElementById('cc-redetect-toggle').checked,
         guide_block_minutes: parseInt(document.getElementById('cc-input-guide-block').value, 10) || 60,
       };
+      if (pageMode) {
+        Object.assign(payload, {
+          stream_type: 'page', custom_headers: {}, proxy_segments: false, page_url: null,
+          redetect_on_play: false,
+          page_wait: parseInt(document.getElementById('cc-page-wait').value, 10) || 0,
+        });
+      }
 
       const btn = document.getElementById('cc-save-btn');
       const statusEl = document.getElementById('cc-save-status');

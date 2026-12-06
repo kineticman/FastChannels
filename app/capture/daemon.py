@@ -52,7 +52,7 @@ from . import (CHROME_BIN, DAEMON_HOST, DAEMON_PORT, PROFILES_DIR, HOME_DIR,
                STARTUP_PRESETS, SITE_SOURCES, SITE_STREAM_LIMITS,
                WSL_MESA_MIN_MAJOR, WSL_VAAPI_ENV, wsl_gpu, wsl_libs_present,
                nvidia_libs, nvidia_present)
-from . import installer, sites
+from . import installer, pageurl, sites
 
 logger = logging.getLogger('app.capture')
 
@@ -1543,8 +1543,13 @@ class Tuner:
 # ── sessions ──────────────────────────────────────────────────────────────────
 
 class Session:
-    def __init__(self, channel_id: int, tuner: Tuner, site: str = '', key: str = ''):
+    def __init__(self, channel_id: int, tuner: Tuner, site: str = '', key: str = '',
+                 page_url: str = '', page_wait: int = 0):
         self.id = secrets.token_hex(8)
+        self.page_url = page_url      # a custom "web page" channel: record this page
+        self.page_wait = page_wait    # seconds to let it settle once loaded
+        self._page_checked = ''       # last address the browser was at that passed the URL policy
+        self._page_misses = 0
         self.channel_id = channel_id
         self.site = site              # '' = our /watch page
         self.key = key                # the site's own id for the channel
@@ -1576,6 +1581,8 @@ class Session:
 
     @property
     def watch_url(self) -> str:
+        if self.page_url:
+            return self.page_url
         if self.site:
             return sites.watch_url(self.site, self.key) or sites.GUIDE_URLS[self.site]
         # h= caps the variant the page picks at what the capture keeps (see watch.html).
@@ -1699,7 +1706,7 @@ class Session:
                 if not sites.watch_url(self.site, self.key):
                     raise RuntimeError('nothing is on this channel right now')
             t.parked_at = 0.0
-            state = self._switch_in_page()
+            state = self._load_page() if self.page_url else self._switch_in_page()
             if state is None:
                 _navigate(t.cdp_port, self.watch_url)
                 state = self._wait_playing()
@@ -1728,6 +1735,63 @@ class Session:
                         logger.exception('[capture] could not record restricted channel id %s', self.channel_id)
         finally:
             self._teardown()
+
+    def _load_page_check(self) -> None:
+        """Fail unless the page the browser is on now may be shown. Blanks the tuner
+        first, so nothing of a disallowed page stays up."""
+        href = str(_evaluate(self.tuner.cdp_port, 'location.href') or '')
+        if href == self._page_checked or href.startswith('about:'):
+            return
+        why = pageurl.check_page_url(href)
+        if why:
+            self.tuner.blank()
+            raise RuntimeError(f'page not allowed ({why})')
+        self._page_checked = href
+
+    def _load_page(self) -> dict:
+        """A web-page channel: load it, let it settle, show whatever it is. There is
+        no video element to wait for."""
+        why = pageurl.check_page_url(self.page_url)
+        if why:
+            raise RuntimeError(f'page not allowed ({why})')
+        _navigate(self.tuner.cdp_port, self.page_url)
+        deadline = time.monotonic() + TUNE_TIMEOUT_SECONDS
+        while not self._stop.is_set():
+            try:
+                if _evaluate(self.tuner.cdp_port, 'document.readyState') == 'complete':
+                    break
+            except Exception:
+                pass
+            if time.monotonic() > deadline:
+                raise RuntimeError(f'page did not load within {TUNE_TIMEOUT_SECONDS}s')
+            time.sleep(0.5)
+        self._stop.wait(self.page_wait)
+        if self._stop.is_set():
+            raise RuntimeError('stopped')
+        self._load_page_check()      # after redirects and scripts
+        return {'state': 'playing', 'video_size': f'{self.tuner.width}x{self.tuner.height}'}
+
+    def _watch_page(self) -> None:
+        """Health of a page session. No video to count: the tab must answer, and stay
+        on an allowed address. Reload only when it stops answering."""
+        try:
+            self._load_page_check()
+            self._page_misses = 0
+        except RuntimeError:
+            raise
+        except Exception:
+            self._page_misses += 1
+        if self._page_misses >= 3:
+            self._page_misses = 0
+            self.reloads += 1
+            self._last_reload_at = time.monotonic()
+            logger.warning('[capture] session %s channel id %s page stopped answering — reloading '
+                           '(reload #%d)', self.id, self.channel_id, self.reloads)
+            try:
+                _navigate(self.tuner.cdp_port, self.page_url)
+                self._page_checked = ''
+            except Exception as e:
+                logger.warning('[capture] reload failed: %s', e)
 
     def _switch_in_page(self) -> dict | None:
         """A site tuner already on the site changes channel without a page load.
@@ -1839,6 +1903,9 @@ class Session:
                     continue
             if not self.tuner.alive():
                 raise RuntimeError('tuner browser exited')
+            if self.page_url:
+                self._watch_page()
+                continue
             try:
                 st = self._page_state() or {}
             except Exception:
@@ -2261,13 +2328,14 @@ class CaptureService:
             self.pool_key = None
 
     # ---- sessions ----
-    def open_session(self, channel_id: int, site: str = '', key: str = '') -> tuple[int, dict]:
+    def open_session(self, channel_id: int, site: str = '', key: str = '',
+                     page_url: str = '', page_wait: int = 0) -> tuple[int, dict]:
         """Start or keep alive this channel's session. With every tuner busy, a
         session nobody has polled for PREEMPT_IDLE_SECONDS gives up its tuner:
         that's a client that changed channel or stopped, and making the next tune
         wait out the full idle timeout would make channel surfing on one tuner
         impossible."""
-        code, body, victim = self._open_session_once(channel_id, site, key)
+        code, body, victim = self._open_session_once(channel_id, site, key, page_url=page_url, page_wait=page_wait)
         if victim is None:
             return code, body
         logger.info('[capture] channel id %s takes tuner %d from abandoned session %s (channel id %s, idle %ds)',
@@ -2277,7 +2345,8 @@ class CaptureService:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and victim.tuner.state != 'idle':
             time.sleep(0.2)
-        code, body, _ = self._open_session_once(channel_id, site, key, allow_preempt=False)
+        code, body, _ = self._open_session_once(channel_id, site, key, allow_preempt=False,
+                                                page_url=page_url, page_wait=page_wait)
         return code, body
 
     def _eligible(self, site: str) -> list:
@@ -2290,7 +2359,7 @@ class CaptureService:
         return sorted(self.tuners, key=lambda t: t.index in reserved)
 
     def _open_session_once(self, channel_id: int, site: str = '', key: str = '',
-                           allow_preempt: bool = True):
+                           allow_preempt: bool = True, page_url: str = '', page_wait: int = 0):
         with self.lock:
             for s in self.sessions.values():
                 if s.channel_id == channel_id and s.state in ('tuning', 'live'):
@@ -2335,7 +2404,7 @@ class CaptureService:
                 if allow_preempt and abandoned:
                     return 0, {}, max(abandoned, key=lambda x: now - x.last_touch)
                 return 503, {'error': f'all {len(self.tuners)} capture tuner(s) are busy', 'retry_after': 10, 'reason': 'busy'}, None
-            s = Session(channel_id, idle, site, key)
+            s = Session(channel_id, idle, site, key, page_url, page_wait)
             idle.state, idle.session = 'busy', s
             self.sessions[s.id] = s
         threading.Thread(target=self._run_session, args=(s,), daemon=True).start()
@@ -2708,7 +2777,13 @@ class Handler(BaseHTTPRequestHandler):
             site = data.get('site') or ''
             if site and (site not in SITE_SOURCES or not data.get('key')):
                 return self._json(400, {'error': 'unknown site or channel'})
-            code, body = SERVICE.open_session(channel_id, site, str(data.get('key') or ''))
+            page_url = str(data.get('page_url') or '')
+            if page_url:
+                why = 'a page channel is not a site channel' if site else pageurl.check_page_url(page_url)
+                if why:
+                    return self._json(400, {'error': f'page not allowed ({why})'})
+            code, body = SERVICE.open_session(channel_id, site, str(data.get('key') or ''),
+                                              page_url, pageurl.clean_wait(data.get('wait')))
             return self._json(code, body)
         site, action = self._site()
         if site:

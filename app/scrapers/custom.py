@@ -41,7 +41,9 @@ class CustomScraper(BaseScraper):
         part-time stream between broadcasts would read as dead, so the audit
         leaves those alone."""
         from ..models import Channel
-        return query.filter(Channel.page_url.is_(None))
+        # A web page recorded by Built-in Capture has no stream to check.
+        return query.filter(Channel.page_url.is_(None),
+                            Channel.stream_type.is_distinct_from('page'))
 
     def audit_resolve(self, raw_url: str) -> str:
         """Check a direct custom channel with its stored headers.
