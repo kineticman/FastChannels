@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 _APP_START = _time.time()
 from flask import Blueprint, jsonify, request, current_app
+from sqlalchemy import func
 from sqlalchemy.orm import defer
 from app.config_store import load_source_cache
 from ..extensions import db
@@ -53,7 +54,7 @@ def list_sources():
     # allocator fragmentation on the long-lived workers.
     return jsonify([
         s.to_dict()
-        for s in Source.query.options(defer(Source.config)).order_by(Source.display_name).all()
+        for s in Source.query.options(defer(Source.config)).order_by(func.lower(Source.display_name)).all()
     ])
 
 
@@ -68,7 +69,7 @@ def run_source(source_id):
 
 @sources_bp.route('/sources/force-refresh', methods=['POST'])
 def force_refresh_sources():
-    enabled_sources = Source.query.filter_by(is_enabled=True).order_by(Source.display_name).all()
+    enabled_sources = Source.query.filter_by(is_enabled=True).order_by(func.lower(Source.display_name)).all()
     queued = []
     for source in enabled_sources:
         if not source.scrape_interval:  # 0 = never auto-scraped (e.g. custom channels)

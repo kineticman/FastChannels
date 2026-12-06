@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit, urlunsplit, urljoin
 import re
 
+from sqlalchemy import func
 from flask import Blueprint, jsonify, request, current_app, Response
 from ..extensions import db
 from ..models import AppSettings, Source, Channel
@@ -613,7 +614,7 @@ def bridge_live_test_channels():
     rows = (Channel.query.join(Source)
             .filter(Channel.is_active.is_(True), Channel.is_enabled.is_(True),
                     Channel.requires_drm_bridge.is_(True), Source.is_enabled.is_(True))
-            .order_by(Source.display_name, Channel.name)
+            .order_by(func.lower(Source.display_name), Channel.name)
             .limit(250).all())
     return jsonify({'channels': [
         {'id': channel.id, 'label': f'{channel.source.display_name} · {channel.name or channel.source_channel_id}'}

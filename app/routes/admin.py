@@ -704,14 +704,14 @@ def _group_sources(sources, scrapers):
     order = {category: index for index, category in enumerate(_SOURCE_CATEGORY_ORDER)}
     return [
         {'category': category, 'label': _SOURCE_CATEGORY_LABELS.get(category, category.title()),
-         'sources': sorted(items, key=lambda source: source.display_name)}
+         'sources': sorted(items, key=lambda source: source.display_name.lower())}
         for category, items in sorted(groups.items(), key=lambda item: (order.get(item[0], 99), item[0]))
     ]
 
 
 @admin_bp.route('/')
 def dashboard():
-    sources        = Source.query.order_by(Source.display_name).all()
+    sources        = Source.query.order_by(func.lower(Source.display_name)).all()
     total_channels = Channel.query.filter_by(is_active=True, is_enabled=True).count()
     base_url       = public_base_url()
     feeds          = Feed.query.filter_by(is_enabled=True).order_by(Feed.name).all()
@@ -888,7 +888,7 @@ def sources():
             return 'configured' if is_source_config_complete(source.name, cls, source.config or {}) else 'required'
         return 'configured' if has_meaningful_source_config(cls, source.config or {}) else 'optional'
 
-    sources_list = Source.query.order_by(Source.display_name).all()
+    sources_list = Source.query.order_by(func.lower(Source.display_name)).all()
     visible_sources = [s for s in sources_list if source_visible(s, all_scrapers.get(s.name))]
     hidden_source_count = len(sources_list) - len(visible_sources)
     sources_list = visible_sources
@@ -955,7 +955,7 @@ def sources():
         return _source_category(s, all_scrapers)
 
     # Within a group, sources that are on come first, then the ones that are off.
-    sources_list.sort(key=lambda s: (_CAT_ORDER.get(_cat_for(s), 99), not s.is_enabled, s.display_name))
+    sources_list.sort(key=lambda s: (_CAT_ORDER.get(_cat_for(s), 99), not s.is_enabled, s.display_name.lower()))
 
     category_counts = {}
     category_on_counts = {}
@@ -1238,11 +1238,11 @@ def channels():
 
     _sort_cols = {
         'name':     [sort_name, Channel.name],
-        'source':   [Source.display_name, Channel.name],
+        'source':   [func.lower(Source.display_name), Channel.name],
         'category': [Channel.category, Channel.name],
         # SQL fallback only; sort=number is done below on the number the page
         # actually shows (see _sort_ids_by_shown_number).
-        'number':   [db.func.coalesce(Channel.number, 999999), Source.display_name, sort_name, Channel.name],
+        'number':   [db.func.coalesce(Channel.number, 999999), func.lower(Source.display_name), sort_name, Channel.name],
     }
     _cols = _sort_cols.get(sort_by, [Channel.name])
     if sort_dir == 'desc':
@@ -1271,7 +1271,7 @@ def channels():
         sources_q = sources_q.union(
             Source.query.filter(Source.name == source_filter)
         )
-    sources = sources_q.order_by(Source.display_name).all()
+    sources = sources_q.order_by(func.lower(Source.display_name)).all()
 
     # Drive facet counts from the current filtered set so counts reflect active filters.
     filtered_ids = q.with_entities(Channel.id).scalar_subquery()
@@ -1464,7 +1464,7 @@ def guide():
     if state not in ('enabled', 'disabled', 'both'):
         state = 'enabled'
 
-    sources    = Source.query.filter_by(is_enabled=True).order_by(Source.display_name).all()
+    sources    = Source.query.filter_by(is_enabled=True).order_by(func.lower(Source.display_name)).all()
     feeds      = Feed.query.filter_by(is_enabled=True).order_by(Feed.name).all()
     # (category, count) for the filter dropdown — counts honor the current
     # channel-state toggle so they match the rows actually shown, mirroring the
@@ -1789,7 +1789,7 @@ def channels_chnum_map():
 @admin_bp.route('/feeds')
 def feeds():
     app_settings = AppSettings.get()
-    sources    = Source.query.filter_by(is_enabled=True).order_by(Source.display_name).all()
+    sources    = Source.query.filter_by(is_enabled=True).order_by(func.lower(Source.display_name)).all()
     # Free Networks' networks are picked in their own panel (fn_networks), by
     # feed name "free_networks:<key>"; a folded source's old name still means
     # its network (app/folded_sources.py). The source order keeps the folded
@@ -2083,7 +2083,7 @@ def _bridge_coverage(methods: list[dict]) -> dict:
         sources = (Source.query
                    .options(defer(Source.config))
                    .filter(Source.name.in_(capable), Source.is_enabled.is_(True))
-                   .order_by(Source.display_name, Source.name)
+                   .order_by(func.lower(Source.display_name), Source.name)
                    .all())
         for source in sources:
             enabled_names.add(source.name)
@@ -2532,7 +2532,7 @@ def channel_changes_report():
         .options(defer(Source.config))
         .filter(*kind_filters)
         .filter(Channel.created_at >= filter_start)
-        .order_by(Channel.created_at.desc(), Source.display_name.asc(), Channel.name.asc())
+        .order_by(Channel.created_at.desc(), func.lower(Source.display_name).asc(), Channel.name.asc())
         .all()
     )
 
@@ -2545,7 +2545,7 @@ def channel_changes_report():
             Channel.is_active == False,
             Channel.went_inactive_at >= filter_start,
         )
-        .order_by(Channel.went_inactive_at.desc(), Source.display_name.asc(), Channel.name.asc())
+        .order_by(Channel.went_inactive_at.desc(), func.lower(Source.display_name).asc(), Channel.name.asc())
         .all()
     )
 
@@ -2558,7 +2558,7 @@ def channel_changes_report():
             Channel.is_active == True,
             Channel.missed_scrapes > 0,
         )
-        .order_by(Channel.missed_scrapes.desc(), Channel.last_seen_at.asc(), Source.display_name.asc(), Channel.name.asc())
+        .order_by(Channel.missed_scrapes.desc(), Channel.last_seen_at.asc(), func.lower(Source.display_name).asc(), Channel.name.asc())
         .all()
     )
 
@@ -2571,7 +2571,7 @@ def channel_changes_report():
             Channel.is_active == True,
             Channel.returned_at >= filter_start,
         )
-        .order_by(Channel.returned_at.desc(), Source.display_name.asc(), Channel.name.asc())
+        .order_by(Channel.returned_at.desc(), func.lower(Source.display_name).asc(), Channel.name.asc())
         .all()
     )
 
@@ -2586,7 +2586,7 @@ def channel_changes_report():
         .options(defer(Source.config))
         .filter(*kind_filters)
         .filter(Channel.identity_changed_at >= filter_start)
-        .order_by(Channel.identity_changed_at.desc(), Source.display_name.asc(), Channel.name.asc())
+        .order_by(Channel.identity_changed_at.desc(), func.lower(Source.display_name).asc(), Channel.name.asc())
         .all()
     )
 
@@ -2617,7 +2617,7 @@ def channel_changes_report():
 
     # Per-source health summary
     now_utc = datetime.now(timezone.utc)
-    all_sources = Source.query.filter(Source.is_enabled == True).order_by(Source.display_name).all()
+    all_sources = Source.query.filter(Source.is_enabled == True).order_by(func.lower(Source.display_name)).all()
     report_scrapers = _scraper_registry.get_all()  # built-in scrapers only, not user playlists
     source_health = []
     for src in all_sources:
