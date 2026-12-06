@@ -92,7 +92,7 @@ NETWORKS = {
                'logo': 'https://tmsimg.fancybits.co/assets/s65025_ll_h3_aa.png'},
 }
 NFL_CHANNEL = 'NFLDIGITAL1_OO_v3'
-NFL_SHIELD = 'https://static.www.nfl.com/image/upload/v1554321393/league/nvfr7ogywskqrfaiu38m.svg'
+NFL_SHIELD = 'https://static.www.nfl.com/image/upload/v1554321393/league/nvfr7ogywskqrfaiu38m.png'
 
 _PLUS_PLANS = {'NFL_PLUS', 'NFL_PLUS_PREMIUM', 'NFL_PLUS_PLUS'}
 _REDZONE_PLANS = {'NFL_PLUS_PREMIUM', 'NFL_PLUS_PLUS'}
