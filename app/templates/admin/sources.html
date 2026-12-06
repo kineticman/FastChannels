@@ -4139,12 +4139,18 @@
       const info = (cfg && cfg.peacock) || {};
       const email = String(info.email || values.email || '');
       const signedIn = !!info.signed_in;
+      const policy = JSON.parse(JSON.stringify(info.event_filter || {sport_mode: 'all', sports: {}}));
+      policy.teams = [];
+      _espnEventPolicy[sourceId] = policy;
+      _espnTeamLeague[sourceId] = null;
+      _eventSourceFilter[sourceId] = () => true;
+      setTimeout(() => peacockEventsInit(sourceId), 0);
       return `
         <div class="config-title">Peacock Settings</div>
         <div class="config-note">
           ${signedIn ? `Signed in as ${escapeHtml(email)}. The sign-in renews itself for about 24h; sign in again if it lapses.`
                       : 'Enter the Peacock account email. Peacock emails a one-time code — there is no password.'}
-          Live channels only for now; on-demand (FAST) channels and live events aren't supported yet.
+          Live channels and live/upcoming sports events; on-demand (FAST) channels aren't supported yet.
         </div>
         <div class="amazon-autologin-panel" id="peacock-login-${sourceId}">
           <div class="amazon-autologin-header">
@@ -4165,7 +4171,45 @@
             <button class="btn btn-run btn-sm" type="button" onclick="peacockVerifyCode(${sourceId})">Verify</button>
             <button class="btn btn-cancel btn-sm" type="button" onclick="peacockSendCode(${sourceId})">Resend</button>
           </div>
+        </div>
+        <div class="espn-events" id="espn-events-${sourceId}">
+          <div class="espn-events-head">
+            <div class="config-subtitle">Live &amp; upcoming sports events</div>
+            <span class="espn-match" id="espn-match-${sourceId}" aria-live="polite"></span>
+          </div>
+          <div class="config-note">
+            Adds live and upcoming sports events (NBA, Premier League, etc.) as temporary channels, 14 days out.
+            Channels retire two hours after the event ends and are deleted a day later. Playback uses the DRM bridge.
+          </div>
+          <div class="espn-filter" id="espn-filter-${sourceId}">
+            <div class="espn-mode" role="radiogroup" aria-label="Sports">
+              <span class="espn-mode-label">Sports</span>
+              <label><input type="radio" name="espn-mode-${sourceId}" value="all"
+                     ${policy.sport_mode === 'all' ? 'checked' : ''}
+                     onchange="espnSetSportMode(${sourceId}, this.value)">All, including new ones</label>
+              <label><input type="radio" name="espn-mode-${sourceId}" value="selected"
+                     ${policy.sport_mode === 'selected' ? 'checked' : ''}
+                     onchange="espnSetSportMode(${sourceId}, this.value)">Only the ones I pick</label>
+            </div>
+            <div class="espn-picked" id="espn-picked-${sourceId}"></div>
+            <div class="espn-sport-list" id="espn-sports-${sourceId}" hidden></div>
+          </div>
         </div>`;
+    }
+
+    function peacockEventsInit(sourceId) {
+      espnEventsRefresh(sourceId);
+      if (_espnEventPreview[sourceId]) return;
+      fetch(`/api/sources/${sourceId}/peacock-event-preview`)
+        .then(r => r.json().then(d => { if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`); return d; }))
+        .then(data => { _espnEventPreview[sourceId] = data; espnEventsRefresh(sourceId); })
+        .catch(err => {
+          _espnEventPreview[sourceId] = null;
+          const match = document.getElementById(`espn-match-${sourceId}`);
+          if (match) match.textContent = 'Event counts unavailable';
+          const list = document.getElementById(`espn-sports-${sourceId}`);
+          if (list) list.innerHTML = `<div class="espn-list-note">${escapeHtml(err.message)}</div>`;
+        });
     }
 
     async function peacockSendCode(sourceId) {
@@ -7566,7 +7610,7 @@
         }
         payload[key] = keyFields[0].value;
       });
-      if (['espn', 'amazon_sports'].includes(getSourceName(sourceId)) && _espnEventPolicy[sourceId]) {
+      if (['espn', 'amazon_sports', 'peacock'].includes(getSourceName(sourceId)) && _espnEventPolicy[sourceId]) {
         payload.event_filter = _espnEventPolicy[sourceId];
       }
       if (getSourceName(sourceId) === 'gray_local' && document.getElementById(`gray-list-${sourceId}`)) {

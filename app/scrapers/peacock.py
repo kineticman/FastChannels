@@ -74,6 +74,8 @@ _TOKEN_REFRESH_MARGIN = 3600  # re-mint the userToken an hour before tokenExpiry
 _DASH_TTL = 60 * 60  # licenceToken lives for the one playout session; don't reuse stale entries
 
 EVENT_CHANNEL_PREFIX = 'event:'
+EVENT_PREVIEW_CACHE_KEY = 'peacock_event_preview'
+EVENT_UNCATEGORIZED = 'Other'
 # Catalog object ids, not session- or account-scoped — confirmed live 2026-12-05
 # with a fresh account that both still resolve (structured validation errors,
 # not 404s, when query params are missing). The "Home" page and its "Live &
@@ -113,6 +115,49 @@ class PeacockLoginError(ValueError):
     pass
 
 
+def clean_event_filter(value) -> dict:
+    """Validate the saved event filter. Same sport/league shape as
+    espn.py/amazon_sports.py's — no access_mode here, since the Live &
+    Upcoming rail doesn't say what the account is entitled to (that's only
+    known at playout time, see resolve()'s OVP_00005 handling)."""
+    if value is None:
+        return {'sport_mode': 'all', 'sports': {}}
+    if not isinstance(value, dict) or value.get('sport_mode', 'all') not in ('all', 'selected'):
+        raise ValueError('Event sports must be All or Only selected')
+    raw_sports = value.get('sports', {})
+    if not isinstance(raw_sports, dict) or len(raw_sports) > 100:
+        raise ValueError('Too many event sports')
+    sports = {}
+    for name, rule in raw_sports.items():
+        if not isinstance(name, str) or not name.strip() or len(name) > 100 or not isinstance(rule, dict):
+            raise ValueError('Invalid event sport')
+        mode = rule.get('league_mode')
+        if mode not in ('all', 'selected'):
+            raise ValueError('Event leagues must be All or Only selected')
+        leagues = rule.get('leagues', [])
+        if not isinstance(leagues, list) or len(leagues) > 100 or any(
+                not isinstance(league, str) or not league.strip() or len(league) > 100 for league in leagues):
+            raise ValueError('Invalid event league')
+        sports[name.strip()] = {'league_mode': mode,
+                                'leagues': list(dict.fromkeys(league.strip() for league in leagues))}
+    return {'sport_mode': value.get('sport_mode', 'all'), 'sports': sports}
+
+
+def event_matches_filter(event: dict, config: dict) -> bool:
+    """`event` is a preview summary entry: {'sport', 'league'}."""
+    policy = clean_event_filter((config or {}).get('event_filter'))
+    if policy['sport_mode'] != 'selected':
+        return True
+    sport = (event.get('sport') or EVENT_UNCATEGORIZED).casefold()
+    rule = next((rule for name, rule in policy['sports'].items() if name.casefold() == sport), None)
+    if not rule:
+        return False
+    if rule['league_mode'] != 'all' and (event.get('league') or EVENT_UNCATEGORIZED).casefold() not in {
+            league.casefold() for league in rule['leagues']}:
+        return False
+    return True
+
+
 class PeacockScraper(BaseScraper):
     source_name = 'peacock'
     display_name = 'Peacock'
@@ -120,8 +165,10 @@ class PeacockScraper(BaseScraper):
     is_premium = True
     # Linear channels/EPG/DRM license relay are confirmed live (sign-in, scrape,
     # admin Shaka preview, and real FastChannels Player hardware across two
-    # devices — 2026-12-05). Still open: FAST/vodChannel channels and live events
-    # need per-programme/per-event playout, not built yet (see module docstring).
+    # devices — 2026-12-05). Live/upcoming sports events also shipped (sport/
+    # league filter + playout), but never verified decrypting on an entitled
+    # account (free/trial only — see project_peacock_scoped.md). Still open:
+    # FAST/vodChannel channels need per-programme playout, not built yet.
     under_development = True
     added_in = None
     account_signup = 'otp'
@@ -336,6 +383,7 @@ class PeacockScraper(BaseScraper):
         except Exception as e:
             logger.warning('[peacock] live events fetch failed: %s', e)
             tiles = []
+        preview = []
         for t in tiles:
             ti = t.get('tileInfo') or {}
             event_id, pvid = ti.get('id'), ti.get('providerVariantId')
@@ -354,10 +402,15 @@ class PeacockScraper(BaseScraper):
                 # generic EPG bogus-timestamp guard's 90-day window, which
                 # would otherwise create a channel with no guide data at all.
                 continue
-            self._live_event_tiles.append(t)
             genre = (ti.get('genreList') or [{}])[0]
             sport = ((genre.get('genre') or [{}])[0]).get('title')
             league = ((genre.get('subgenre') or [{}])[0]).get('title')
+            preview.append({'sport': sport or EVENT_UNCATEGORIZED, 'league': league or EVENT_UNCATEGORIZED,
+                            'end': int(end_dt.timestamp())})
+            if not event_matches_filter({'sport': sport, 'league': league}, self.config):
+                self.excluded_channel_ids.add(f'{EVENT_CHANNEL_PREFIX}{event_id}:{pvid}')
+                continue
+            self._live_event_tiles.append(t)
             logo = next((img.get('url') for img in ti.get('images') or [] if img.get('type') == 'landscape'), None)
             channels.append(ChannelData(
                 source_channel_id=f'{EVENT_CHANNEL_PREFIX}{event_id}:{pvid}',
@@ -373,6 +426,8 @@ class PeacockScraper(BaseScraper):
                 retire_at=end_dt + grace,
                 delete_at=end_dt + grace + timedelta(hours=24),
             ))
+        # The source card's sport/league picker reads this.
+        self._update_cache(EVENT_PREVIEW_CACHE_KEY, {'fetched_at': int(time.time()), 'events': preview})
         return channels
 
     def fetch_epg(self, channels: list[ChannelData], **kwargs) -> list[ProgramData]:

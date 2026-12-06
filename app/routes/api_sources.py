@@ -565,7 +565,8 @@ def get_source_config(source_id):
         # the panel needs it surfaced here to show a real signed-in state.
         extra['peacock'] = {'signed_in': bool(saved.get('user_token')),
                             'email': saved.get('email'),
-                            'signed_in_at': saved.get('signed_in_at')}
+                            'signed_in_at': saved.get('signed_in_at'),
+                            'event_filter': _peacock_event_filter(saved)}
     if source.name == 'philo':
         extra['philo'] = {'signed_in': bool(saved.get('session_cookies'))}
     if source.name == 'paramount':
@@ -664,6 +665,31 @@ def amazon_sports_preview(source_id):
     events = [e for e in summary.get('events') or [] if not e.get('end') or e['end'] > _time.time()]
     return jsonify({'window_hours': summary.get('window_hours'), 'fetched_at': summary.get('fetched_at'),
                     'events': events})
+
+
+@sources_bp.route('/sources/<int:source_id>/peacock-event-preview')
+def peacock_event_preview(source_id):
+    """Sports and leagues in the Live & Upcoming window, for the Peacock
+    card's sport/league picker. Served from the last scrape's summary, like
+    Amazon Sports — a live fetch would need a signed-in session mid-request."""
+    source = Source.query.get_or_404(source_id)
+    if source.name != 'peacock':
+        return jsonify({'error': 'Not a Peacock source'}), 404
+    from ..config_store import load_source_cache
+    from ..scrapers.peacock import EVENT_PREVIEW_CACHE_KEY
+    summary = load_source_cache(source.id).get(EVENT_PREVIEW_CACHE_KEY)
+    if not isinstance(summary, dict):
+        return jsonify({'error': 'Run a scrape to list the sports Peacock has live or upcoming.'}), 404
+    events = [e for e in summary.get('events') or [] if not e.get('end') or e['end'] > _time.time()]
+    return jsonify({'fetched_at': summary.get('fetched_at'), 'events': events})
+
+
+def _peacock_event_filter(cfg: dict) -> dict | None:
+    from ..scrapers.peacock import clean_event_filter
+    try:
+        return clean_event_filter(cfg.get('event_filter'))
+    except ValueError:
+        return None
 
 
 def _amazon_sports_event_filter(cfg: dict) -> dict | None:
@@ -783,6 +809,12 @@ def save_source_config(source_id):
             current['event_filter'] = clean_event_filter(data['event_filter'])
         except ValueError as exc:
             return jsonify({'error': str(exc)}), 422
+    if source.name == 'peacock' and 'event_filter' in data:
+        from ..scrapers.peacock import clean_event_filter
+        try:
+            current['event_filter'] = clean_event_filter(data['event_filter'])
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 422
     if source.name == 'gray_local' and 'station_filter' in data:
         from ..scrapers.gray_local import clean_station_filter
         try:
@@ -884,6 +916,8 @@ def save_source_config(source_id):
     espn_any_events = any(_toggle_enabled(current, key) for key in espn_event_keys)
     amazon_sports_filter_changed = source.name == 'amazon_sports' and (
         _amazon_sports_event_filter(old) != _amazon_sports_event_filter(current))
+    peacock_filter_changed = source.name == 'peacock' and (
+        _peacock_event_filter(old) != _peacock_event_filter(current))
     b1g_plus_filter_changed = source.name == 'b1g_plus' and (
         _b1g_plus_event_filter(old) != _b1g_plus_event_filter(current))
     nsn_filter_changed = source.name == 'nsn' and (
@@ -1033,6 +1067,9 @@ def save_source_config(source_id):
         full_scrape_queued = True
     elif amazon_sports_filter_changed and source.is_enabled:
         trigger_scrape('amazon_sports', force_full=True)
+        full_scrape_queued = True
+    elif peacock_filter_changed and source.is_enabled:
+        trigger_scrape('peacock', force_full=True)
         full_scrape_queued = True
     elif b1g_plus_filter_changed and source.is_enabled:
         trigger_scrape('b1g_plus', force_full=True)
