@@ -4166,7 +4166,7 @@
         <div class="config-note">
           ${signedIn ? `Signed in as ${escapeHtml(email)}. The sign-in renews itself for about 24h; sign in again if it lapses.`
                       : 'Enter the Peacock account email. Peacock emails a one-time code — there is no password.'}
-          Live channels and live/upcoming sports events; on-demand (FAST) channels aren't supported yet.
+          Live linear channels plus live and upcoming events. On-demand (FAST) channels are not supported yet.
         </div>
         <div class="amazon-autologin-panel" id="peacock-login-${sourceId}">
           <div class="amazon-autologin-header">
@@ -4190,12 +4190,13 @@
         </div>
         <div class="espn-events" id="espn-events-${sourceId}">
           <div class="espn-events-head">
-            <div class="config-subtitle">Live &amp; upcoming sports events</div>
+            <div class="config-subtitle">Live &amp; upcoming events</div>
             <span class="espn-match" id="espn-match-${sourceId}" aria-live="polite"></span>
           </div>
           <div class="config-note">
-            Adds live and upcoming sports events (NBA, Premier League, etc.) as temporary channels, 14 days out.
-            Channels retire two hours after the event ends and are deleted a day later. Playback uses the DRM bridge.
+            Adds live and upcoming Peacock events (NBA, Premier League, SNL, etc.) as temporary channels, one per
+            event in the next 48 hours. Channels retire two hours after the event ends and are deleted a day later.
+            Playback uses the DRM bridge.
           </div>
           <div class="espn-filter" id="espn-filter-${sourceId}">
             <div class="espn-mode" role="radiogroup" aria-label="Sports">

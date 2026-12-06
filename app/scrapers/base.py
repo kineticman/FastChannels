@@ -74,6 +74,9 @@ _SPANISH_LANGUAGE_MARKERS = (
     'pelicula',      # fold of película — Spanish for movie
     'corazon',       # fold of corazón — Spanish for heart
     'tvoai',         # TVOAI Channel (Spanish-language Roku brand)
+    'espanol',       # fold of español — "Dateline en Español", "(Español)" event suffix
+    'telemundo',     # Telemundo (Spanish-language network)
+    'noticias',      # Spanish for news — "Noticias Telemundo Ahora"
     'astro ciencia', # multi-word to avoid substring collisions on the common word "ciencia"
 )
 

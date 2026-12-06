@@ -40,7 +40,8 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from .base import BaseScraper, ChannelData, ConfigField, EVENT_CHANNEL_TAG, ProgramData
+from .base import (BaseScraper, ChannelData, ConfigField, EVENT_CHANNEL_TAG, ProgramData,
+                   infer_language_from_metadata)
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +84,38 @@ EVENT_UNCATEGORIZED = 'Other'
 HOME_PAGE_ID = '32849634-d3d3-11e9-bbc6-d7a405d0af9d'
 LIVE_UPCOMING_RAIL_ID = '6152c818-45b4-11ed-bfab-eb5db787c42d'
 EVENT_END_GRACE_SECONDS = 2 * 3600  # matches ESPN's event-channel retirement grace
-EVENT_LOOKAHEAD_DAYS = 14  # how far out "Live & Upcoming" becomes a channel
+EVENT_LOOKAHEAD_HOURS = 48  # how far out "Live & Upcoming" becomes a channel (ESPN/Amazon Sports use the same)
+
+# Guide channel "sections" (Peacock's own shelf names) -> our category, first hit
+# wins. Anything unlisted falls back to the channel's classification, then
+# Entertainment; category_for_channel() still applies its name overrides on top.
+_SECTION_CATEGORY = {
+    'local news': 'Local News',
+    'true crime': 'True Crime',
+    'competitions': 'Game Shows',
+    'comedy': 'Comedy',
+    'movies': 'Movies',
+    'news': 'News',
+    'sports': 'Sports',
+}
+_CLASSIFICATION_CATEGORY = {'NEWS': 'News', 'SPORTS': 'Sports', 'MOVIES': 'Movies'}
+SPANISH_SECTION = 'en español'
+
+
+def _channel_category(c: dict) -> str:
+    sections = [str(x.get('name') or '').casefold() for x in c.get('sections') or []]
+    for key, cat in _SECTION_CATEGORY.items():
+        if key in sections:
+            return cat
+    cls = c.get('classification')
+    cls = cls[0] if isinstance(cls, list) and cls else cls
+    return _CLASSIFICATION_CATEGORY.get(str(cls or '').upper(), 'Entertainment')
+
+
+def _program_poster(images) -> str | None:
+    if isinstance(images, dict):
+        return images.get('16-9') or images.get('landscape') or images.get('scene169') or images.get('titleArt169')
+    return None
 
 
 def _md5hex(s) -> str:
@@ -371,7 +403,10 @@ class PeacockScraper(BaseScraper):
                 stream_url=f'{SCHEME}{service_key}',
                 logo_url=logo,
                 stream_type='dash',
-                category='Entertainment',
+                category=_channel_category(c),
+                language='es' if SPANISH_SECTION in {str(x.get('name') or '').casefold()
+                                                     for x in c.get('sections') or []}
+                         else infer_language_from_metadata(name),
                 gracenote_id=c.get('gracenoteId') or None,
             ))
 
@@ -395,12 +430,11 @@ class PeacockScraper(BaseScraper):
             end_dt = start_dt + timedelta(seconds=dur)
             if end_dt + grace <= now:
                 continue
-            if start_dt > now + timedelta(days=EVENT_LOOKAHEAD_DAYS):
+            if start_dt > now + timedelta(hours=EVENT_LOOKAHEAD_HOURS):
                 # The rail includes a full season's schedule (NBA games 3+
-                # months out, confirmed live 2026-12-05) — far past what
-                # "Live & Upcoming" should mean as a channel, and past the
-                # generic EPG bogus-timestamp guard's 90-day window, which
-                # would otherwise create a channel with no guide data at all.
+                # months out, confirmed live 2026-12-05). Keep only the next
+                # 48h, like ESPN/Amazon Sports, so future games don't pile up
+                # as channel rows.
                 continue
             genre = (ti.get('genreList') or [{}])[0]
             sport = ((genre.get('genre') or [{}])[0]).get('title')
@@ -419,6 +453,7 @@ class PeacockScraper(BaseScraper):
                 logo_url=logo,
                 stream_type='dash',
                 category='Sports' if ti.get('classification') == 'SPORTS' else 'Entertainment',
+                language=infer_language_from_metadata(title),
                 tags=[EVENT_CHANNEL_TAG],
                 sport=sport,
                 league=league,
@@ -447,15 +482,21 @@ class PeacockScraper(BaseScraper):
                 rating = data.get('ageRating')
                 if isinstance(rating, dict):
                     rating = rating.get('display')
+                is_episode = data.get('type') == 'ASSET/EPISODE'
                 programs.append(ProgramData(
                     source_channel_id=ch.source_channel_id,
                     title=data['title'],
                     start_time=start_dt,
                     end_time=end_dt,
                     description=data.get('description'),
+                    poster_url=_program_poster(data.get('images')),
                     season=data.get('seasonNumber'),
                     episode=data.get('episodeNumber'),
                     rating=rating,
+                    is_live=True if data.get('airingType') == 'Live' else None,
+                    program_type='episode' if is_episode else None,  # ASSET/PROGRAMME is also infomercials/filler, not just movies
+                    series_id=data.get('seriesUuid') or data.get('seriesId') or None,
+                    episode_id=data.get('programmeUuid') or None,
                 ))
         wanted = {c.source_channel_id for c in channels if c.source_channel_id.startswith(EVENT_CHANNEL_PREFIX)}
         for t in getattr(self, '_live_event_tiles', []):
@@ -473,6 +514,9 @@ class PeacockScraper(BaseScraper):
                 start_time=start_dt,
                 end_time=end_dt,
                 description=ti.get('synopsisLong') or ti.get('synopsisShort'),
+                poster_url=next((img.get('url') for img in ti.get('images') or []
+                                 if img.get('type') == 'landscape'), None),
+                is_live=True,
             ))
         return programs
 
