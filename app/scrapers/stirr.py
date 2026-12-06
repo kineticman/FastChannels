@@ -20,6 +20,25 @@ from .base import BaseScraper, ChannelData, ConfigField, ProgramData, StreamDead
 
 logger = logging.getLogger(__name__)
 
+
+def _epg_fail_reason(exc: Exception) -> str:
+    """Short, groupable label for an EPG fetch failure."""
+    if isinstance(exc, requests.Timeout):
+        return "timeout"
+    if isinstance(exc, requests.HTTPError):
+        code = getattr(exc.response, "status_code", None)
+        return f"http{code}" if code else "http"
+    if isinstance(exc, requests.ConnectionError):
+        text = str(exc)
+        if "NameResolution" in text or "No address associated" in text or "Name or service" in text:
+            return "dns"
+        if "refused" in text:
+            return "refused"
+        return "connect"
+    if isinstance(exc, ValueError):
+        return "bad-body"
+    return type(exc).__name__
+
 # STIRR's channel-list API ships descriptions pre-truncated with a trailing
 # "...". The full text lives only in the per-channel watch page (JSON-LD
 # VideoObject / og:description). Fetching that is one HTTP round-trip per
@@ -176,7 +195,10 @@ class StirrScraper(BaseScraper):
     # ── Optional ─────────────────────────────────────────────
 
     def fetch_epg(self, channels: list[ChannelData], **kwargs) -> list[ProgramData]:
-        def _fetch_one(ch: ChannelData) -> list[ProgramData]:
+        def _fetch_one(ch: ChannelData) -> tuple[list[ProgramData], str, str]:
+            """Return (programs, source, note). source is 'provider', 'fallback'
+            or 'none'; note describes any provider/fallback problem."""
+            notes: list[str] = []
             meta = self._parse_stirr_uri(ch.stream_url)
             epg_url = self._sanitize_url(meta.get("epg_url") or "")
             epg_channel_id = meta.get("epg_channel_id") or ""
@@ -193,7 +215,7 @@ class StirrScraper(BaseScraper):
                             try:
                                 root = ET.fromstring(text)
                             except ET.ParseError as exc:
-                                logger.debug("[%s] XML parse error for %s: %s", self.source_name, ch.source_channel_id, exc)
+                                notes.append("provider=bad-xml")
                                 root = None
                             if root is not None:
                                 # ctvcraft feeds use <item> nodes with a <startTime>
@@ -221,7 +243,10 @@ class StirrScraper(BaseScraper):
                                     if prog:
                                         result.append(prog)
                 except Exception as exc:
-                    logger.debug("[%s] Provider EPG failed for %s: %s", self.source_name, ch.source_channel_id, exc)
+                    notes.append(f"provider={_epg_fail_reason(exc)}")
+                if epg_url and not result and not any(n.startswith("provider=") for n in notes):
+                    notes.append("provider=empty")
+            provider_rows = len(result)
 
             # 2. Fallback to STIRR EPG endpoint (use session directly — 400s are
             #    expected for unsupported video IDs and shouldn't log as ERROR)
@@ -240,32 +265,63 @@ class StirrScraper(BaseScraper):
                             prog = self._program_from_entry(ch.source_channel_id, entry)
                             if prog:
                                 result.append(prog)
+                        if not result:
+                            notes.append("fallback=empty")
                     else:
-                        logger.debug("[%s] Fallback EPG %s for %s", self.source_name, r.status_code, ch.source_channel_id)
+                        notes.append(f"fallback=http{r.status_code}")
                 except Exception as exc:
-                    logger.debug("[%s] Fallback EPG failed for %s: %s", self.source_name, ch.source_channel_id, exc)
+                    notes.append(f"fallback={_epg_fail_reason(exc)}")
 
-            logger.debug("[%s] %d EPG rows for %s", self.source_name, len(result), ch.source_channel_id)
-            return result
+            source = "provider" if provider_rows else ("fallback" if result else "none")
+            return result, source, ", ".join(notes)
 
         total = len(channels)
         done = 0
         programs: list[ProgramData] = []
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        label = {ch.source_channel_id: f"{ch.name} ({ch.source_channel_id})" for ch in channels}
+        by_source = {"provider": 0, "fallback": 0, "none": 0}
+        failures: dict[str, int] = {}
+        empty: list[str] = []
+        # No `with`: its exit waits for every worker, which would defeat the 300s
+        # deadline. On timeout, cancel queued work and abandon running requests
+        # (each is bounded by its own 8s/10s HTTP timeout).
+        pool = ThreadPoolExecutor(max_workers=8)
+        try:
             futures = {pool.submit(_fetch_one, ch): ch for ch in channels}
             try:
                 for future in as_completed(futures, timeout=300):
                     try:
-                        programs.extend(future.result())
+                        rows, source, note = future.result()
+                        programs.extend(rows)
+                        ch = futures[future]
+                        by_source[source] += 1
+                        for n in note.split(", "):
+                            if n:
+                                failures[n] = failures.get(n, 0) + 1
+                        if source == "none":
+                            empty.append(label[ch.source_channel_id])
+                        logger.debug("[%s] EPG %s: %d rows via %s%s", self.source_name,
+                                     label[ch.source_channel_id], len(rows), source,
+                                     f" [{note}]" if note else "")
                     except Exception as exc:
                         ch = futures[future]
-                        logger.debug("[%s] EPG worker error for %s: %s", self.source_name, ch.source_channel_id, exc)
+                        logger.warning("[%s] EPG worker error for %s: %s", self.source_name,
+                                       label[ch.source_channel_id], exc)
                     done += 1
                     if self._progress_cb:
                         self._progress_cb('epg', done, total)
             except FuturesTimeoutError:
                 incomplete = sum(1 for f in futures if not f.done())
                 logger.warning("[%s] EPG fetch timed out after 300s; %d channel(s) incomplete", self.source_name, incomplete)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+        logger.info("[%s] EPG: %d channels — %d provider, %d fallback, %d empty%s",
+                    self.source_name, total, by_source["provider"], by_source["fallback"],
+                    by_source["none"],
+                    ("; issues: " + ", ".join(f"{k} {v}" for k, v in sorted(failures.items()))) if failures else "")
+        if empty:
+            logger.debug("[%s] channels with no EPG: %s", self.source_name, ", ".join(sorted(empty)))
 
         # Several STIRR channels' upstream schedules stopped updating months ago
         # (see the 2026-10-13 note above), and a few multi-week feeds carry
@@ -286,7 +342,7 @@ class StirrScraper(BaseScraper):
                 continue
             kept.append(prog)
 
-        logger.debug("[%s] %d total programs fetched", self.source_name, len(kept))
+        logger.debug("[%s] %d programs kept (before week-old filter: %d)", self.source_name, len(kept), len(programs))
         if stale:
             logger.info("[%s] dropped %d program(s) more than a week old from %d channel(s)",
                         self.source_name, sum(stale.values()), len(stale))
