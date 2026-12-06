@@ -154,16 +154,28 @@ def _clock_minutes(hour, minute, suffix):
     return hour * 60 + int(minute or 0)
 
 
+def _range_minutes(match):
+    """Return (start, end) minutes for a matched time range.
+
+    When the start has no am/pm ("11-1p", "10-12a"), try both meridiems and
+    keep the one giving the shorter duration, so the range doesn't wrap wrongly.
+    """
+    suffix = match.group('ea')[:1].lower()
+    end = _clock_minutes(match.group('eh'), match.group('em'), suffix)
+    start_suffix = match.group('sa')
+    candidates = [start_suffix] if start_suffix else ['a', 'p']
+    best = None
+    for cand in candidates:
+        start = _clock_minutes(match.group('sh'), match.group('sm'), cand)
+        duration = (end - start) % (24 * 60) or 24 * 60
+        if best is None or duration < best[0]:
+            best = (duration, start)
+    duration, start = best
+    return start, start + duration
+
+
 def _time_ranges(text, pattern=_TIME_RANGE_RE):
-    out = []
-    for match in pattern.finditer(text):
-        suffix = match.group('ea')[:1].lower()
-        start = _clock_minutes(match.group('sh'), match.group('sm'), match.group('sa') or suffix)
-        end = _clock_minutes(match.group('eh'), match.group('em'), suffix)
-        if end <= start:
-            end += 24 * 60
-        out.append((start, end))
-    return out
+    return [_range_minutes(match) for match in pattern.finditer(text)]
 
 
 def _recurring_slots(text):
@@ -173,11 +185,7 @@ def _recurring_slots(text):
         if found_days:
             days = found_days
         if days:
-            suffix = match.group('ea')[:1].lower()
-            start = _clock_minutes(match.group('sh'), match.group('sm'), match.group('sa') or suffix)
-            end = _clock_minutes(match.group('eh'), match.group('em'), suffix)
-            if end <= start:
-                end += 24 * 60
+            start, end = _range_minutes(match)
             slots.append((set(days), start, end))
         previous = match.end()
     return slots
