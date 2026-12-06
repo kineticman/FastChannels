@@ -14,8 +14,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from ._common import Network, NetChannel, from_epoch, logger, program
-from .newsnation import _ACCESS_KEY
+from ._common import ANVATO_ACCESS_KEY, Network, NetChannel, from_epoch, logger, program
 
 _LURA_API = 'https://tkx.mp.lura.live/rest/v2/mcp/video/{}'
 _LURA_FEED = 'https://feed.mp.lura.live/v3/feed/{}'
@@ -195,15 +194,18 @@ def _schedule_date(text, today):
     match = _DATE_RE.search(text or '')
     if not match:
         return None
-    try:
-        result = datetime(today.year, _MONTHS[match.group(1).lower()], int(match.group(2))).date()
-    except ValueError:
-        return None
-    if result < today - timedelta(days=30):
+    # The schedule gives no year: take the one that puts the date nearest today,
+    # so "Dec 30" read on Jan 2 is last month and "Jan 2" read on Dec 30 is next.
+    month, day = _MONTHS[match.group(1).lower()], int(match.group(2))
+    candidates = []
+    for year in (today.year - 1, today.year, today.year + 1):
         try:
-            result = result.replace(year=result.year + 1)
+            candidates.append(datetime(year, month, day).date())
         except ValueError:
-            return None
+            continue
+    if not candidates:
+        return None
+    result = min(candidates, key=lambda d: abs((d - today).days))
     weekday = _WEEKDAY_RE.search(text)
     if weekday and result.weekday() != _DAY_NUM[weekday.group(1)[:3].lower()]:
         return None
@@ -357,6 +359,7 @@ def _pix11_programs(s):
             out.append(item)
     return sorted(out, key=lambda item: item.start_time) or None
 
+
 class Nexstar(Network):
     key = 'nexstar'
     name = 'Nexstar (WGN+, KTLA+, PIX11+)'
@@ -372,19 +375,20 @@ class Nexstar(Network):
         name, host = station['name'], station['host']
         live_url = f'https://{host}/{station["live_slug"]}/'
 
-        response = s.session.get(
-            f'https://{host}/wp-json/wp/v2/pages',
-            params={'slug': station['live_slug']}, timeout=15,
-        )
-        response.raise_for_status()
         try:
+            response = s.session.get(
+                f'https://{host}/wp-json/wp/v2/pages',
+                params={'slug': station['live_slug']}, timeout=15,
+            )
+            response.raise_for_status()
             pages = response.json()
-        except ValueError as exc:
-            raise RuntimeError(f'Nexstar: {name} returned invalid WordPress metadata') from exc
+        except (requests.RequestException, ValueError) as exc:
+            raise RuntimeError(f'Nexstar: WordPress lookup failed for {name} ({type(exc).__name__})') from None
         if not isinstance(pages, list) or not pages or not isinstance(pages[0], dict):
             raise RuntimeError(f'Nexstar: no live-player page found for {name}')
 
-        rendered = (pages[0].get('content') or {}).get('rendered') or ''
+        content = pages[0].get('content')
+        rendered = (content.get('rendered') if isinstance(content, dict) else None) or ''
         player = _find_player(rendered, ref)
         if not player:
             raise RuntimeError(f'Nexstar: no live Anvato player found for {name}')
@@ -395,7 +399,7 @@ class Nexstar(Network):
 
         try:
             result = s.session.get(
-                _LURA_API.format(video_id), params={'anvack': _ACCESS_KEY},
+                _LURA_API.format(video_id), params={'anvack': ANVATO_ACCESS_KEY},
                 headers={'Referer': live_url, 'Origin': f'https://{host}'},
                 timeout=15,
             )
