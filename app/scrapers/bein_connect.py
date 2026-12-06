@@ -65,6 +65,10 @@ _CHANNELS = {
     'bein-sports-xtra-9': ('bein-xtra', 'beIN SPORTS XTRA', 'en', '120375'),
     'bein-sports-xtra-en-espanol-5': ('bein-xtra-espanol', 'beIN SPORTS XTRA en Español', 'es', '119661'),
 }
+# Stations whose Gracenote logo 404s (tmsimg has no asset for 120375).
+_LOGO_OVERRIDES = {
+    'bein-xtra': 'https://provider-static.plex.tv/epg/cms/production/df24287c-ba1c-461f-b686-b1842ba47857/beIN_SPORTS_XTRA_LOGO.png',
+}
 _SLUGS = {v[0]: slug for slug, v in _CHANNELS.items()}
 
 
@@ -217,7 +221,7 @@ class BeinConnectScraper(BaseScraper):
                 source_channel_id=cid,
                 name=name,
                 slug=f'bein-connect-{cid}',
-                logo_url=f'https://tmsimg.fancybits.co/assets/s{station}_ll_h15_aa.png?w=360&h=270',
+                logo_url=_LOGO_OVERRIDES.get(cid) or f'https://tmsimg.fancybits.co/assets/s{station}_ll_h15_aa.png?w=360&h=270',
                 stream_url=f'{SCHEME}{cid}',
                 stream_type='hls',
                 category='Sports',
