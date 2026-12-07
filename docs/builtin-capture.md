@@ -554,7 +554,7 @@ not to Chrome on Linux.
 - **FastChannels Player** (Single-port HDMI or ah4c Capture) gives the best
   picture, because the Android device's hardware DRM gets full HD and nothing
   is re-encoded in software. It needs a Fire TV or Android TV device and an
-  HDMI capture setup; see [Single-port HDMI and ah4c Capture](fc-player-setup.md).
+  HDMI capture setup; see [Android TV capture setup](fc-player-setup.md).
 - **Built-in Capture** is the easiest: nothing extra to buy or run. Picture
   quality is limited to what Chrome on Linux is allowed (usually up to 1080p,
   SD for Amazon, CNN and HBO Max), and it uses your server's CPU or GPU.

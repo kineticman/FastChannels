@@ -281,8 +281,8 @@ Versant, Disney, CNN, Tennis Channel, DAZN, NESN, SportsNet Pittsburgh, Monument
 Altitude TV Everywhere sources) can be routed through a real Fire TV /
 Android TV device running FastChannels' own player app, captured back off its HDMI
 output and re-published as a normal channel — no browser/PrismCast bridge needed for
-these sources. An alternate HDMI-capture front end, [ah4c](https://github.com/sullrich/ah4c),
-is also supported for installs that already have that hardware in place. Not every
+these sources. [ah4c](https://github.com/sullrich/ah4c) (recommended, several tuners at once) and
+[ADBTuner](https://adbtuner.github.io/) can manage the devices and encoders. Not every
 DRM source can ride this bridge. Hardware-and-software
 setup, not a toggle: **[docs/fc-player-setup.md](docs/fc-player-setup.md)** is the
 full walkthrough. Tuners that control their own devices without ADB (such as APITuner)

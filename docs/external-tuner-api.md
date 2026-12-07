@@ -1,6 +1,6 @@
 # External tuner API
 
-FastChannels' own hardware capture paths ([Single-port HDMI Capture and ah4c](fc-player-setup.md))
+FastChannels' own hardware capture paths ([ah4c, Single-port HDMI Capture and ADBTuner](fc-player-setup.md))
 start FastChannels Player over ADB. Some tuners control their Android TV / Fire TV
 devices another way: APITuner, for example, uses its own on-device Agent app. The
 external tuner API lets a tuner like that use FastChannels for the parts it can't do
