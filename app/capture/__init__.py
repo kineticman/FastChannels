@@ -73,8 +73,9 @@ INCOMPATIBLE_SOURCES = frozenset()
 # leave them out.
 SITE_SOURCES = frozenset({'youtubetv'})
 
-# Most captures of one such source at once. YouTube TV: the base plan's 3 simultaneous
-# streams (4K Plus is unlimited at home, but 3 is the safe floor). One sign-in serves
+# Most captures of one such source at once, by default. YouTube TV: the base plan's 3
+# simultaneous streams; 4K Plus is unlimited at home, so the user may raise it on the
+# source's card (config 'site_streams', see site_stream_limit()). One sign-in serves
 # every tuner: each gets a copy of the signed-in tuner's profile (daemon._clone_signin).
 SITE_STREAM_LIMITS = {'youtubetv': 3}
 
@@ -122,6 +123,9 @@ DEFAULT_CONFIG = {
     # What the bridge-only capture playlists point to: 'hls', or 'ts' (experimental,
     # /play/capture/<id>.ts: one MPEG-TS stream that can wait out a slow tune).
     'stream_format': 'hls',
+    # {site: most streams at once}, overriding SITE_STREAM_LIMITS. Not a pool setting:
+    # changing it restarts nothing.
+    'site_streams': {},
 }
 COLD_IDLE_SECONDS = int(os.environ.get('FC_CAPTURE_COLD_IDLE_SECONDS', '300'))  # env: testing only
 ENCODERS = ('auto', 'cpu')
@@ -338,7 +342,22 @@ def normalize_config(cfg: dict) -> dict:
     startup = cfg.get('startup')
     out['startup'] = startup if startup in STARTUP_PRESETS else out['startup']
     out['stream_format'] = 'ts' if cfg.get('stream_format') == 'ts' else 'hls'
+    streams = cfg.get('site_streams') if isinstance(cfg.get('site_streams'), dict) else {}
+    out['site_streams'] = {}
+    for site, n in streams.items():
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            continue
+        if site in SITE_SOURCES:
+            out['site_streams'][site] = max(1, min(MAX_TUNERS_LIMIT, n))
     return out
+
+
+def site_stream_limit(site: str, cfg: dict | None = None) -> int:
+    """Most captures of this site at once: the user's setting, else the default."""
+    cfg = cfg or read_config()
+    return cfg['site_streams'].get(site) or SITE_STREAM_LIMITS.get(site, 1)
 
 
 def write_config(cfg: dict) -> dict:

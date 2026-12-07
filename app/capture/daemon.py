@@ -50,7 +50,7 @@ from . import (CHROME_BIN, DAEMON_HOST, DAEMON_PORT, PROFILES_DIR, HOME_DIR,
                GPU_BITRATE_FACTOR, is_restricted_error, mark_restricted, read_config, read_status,
                render_node, gpu_choices, supported_platform, COLD_IDLE_SECONDS,
                deb_arch, docker_desktop_vm, no_gpu_reason,
-               STARTUP_PRESETS, SITE_SOURCES, SITE_STREAM_LIMITS,
+               STARTUP_PRESETS, SITE_SOURCES, SITE_STREAM_LIMITS, site_stream_limit,
                WSL_MESA_MIN_MAJOR, WSL_VAAPI_ENV, wsl_gpu, wsl_libs_present,
                nvidia_libs, nvidia_present)
 from . import installer, pageurl, sites
@@ -1858,6 +1858,12 @@ class Session:
                 self.state, self.error = 'failed', str(e)[:300]
                 if self.site and sites.SIGNED_OUT in str(e):
                     self.error = _note_signed_out(self.site, t)
+                elif self.site and re.search(r'too many|devices|concurrent|simultaneous|streams? limit',
+                                             str(e), re.I):
+                    # The site's own refusal of one more stream (its wording, not
+                    # verified here: the test account allowed 4 at once).
+                    self.error = (f'{sites.SITE_NAMES[self.site]} refused another stream ({str(e)[:160]}). '
+                                  f'Lower "Channels at once" on its Sources card to what your plan allows.')
                 logger.warning('[capture] session %s channel id %s failed: %s', self.id, self.channel_id, self.error)
                 if is_restricted_error(str(e)):
                     # Deterministic: the license server only lets hardware players show
@@ -2546,11 +2552,14 @@ class CaptureService:
             now = time.monotonic()
             same_site = [x for x in self.sessions.values() if site and x.site == site
                          and x.state in ('tuning', 'live')]
-            if site and len(same_site) >= SITE_STREAM_LIMITS.get(site, 1):
+            if site and len(same_site) >= site_stream_limit(site):
                 abandoned = [x for x in same_site if now - x.last_touch > PREEMPT_IDLE_SECONDS]
                 if allow_preempt and abandoned:
                     return 0, {}, max(abandoned, key=lambda x: now - x.last_touch)
-                return 503, {'error': f'{sites.SITE_NAMES[site]} is already playing on another stream',
+                n = len(same_site)
+                return 503, {'error': (f'{sites.SITE_NAMES[site]} is already playing on another stream' if n == 1
+                                       else f'{sites.SITE_NAMES[site]} is already playing {n} channels, '
+                                            'the most set on its Sources card'),
                              'retry_after': 10, 'reason': 'busy'}, None
             idle = next((t for t in eligible if t.state == 'idle'), None)
             if idle is None:
@@ -2708,7 +2717,8 @@ class CaptureService:
         view = self.signin if self.signin and self.signin['site'] == site else None
         return {'view': view['state'] if view else '', 'error': view['error'] if view else '',
                 'signed_in': len(sites.signed_in_tuners(site) & {t.index for t in self.tuners}),
-                'tuners': len(self.tuners), 'limit': SITE_STREAM_LIMITS.get(site, 1)}
+                'tuners': len(self.tuners), 'limit': site_stream_limit(site),
+                'default_limit': SITE_STREAM_LIMITS.get(site, 1)}
 
     def _open_view(self, site: str) -> dict | None:
         view = self.signin

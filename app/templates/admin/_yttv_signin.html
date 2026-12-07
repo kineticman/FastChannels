@@ -40,8 +40,28 @@
       state.style.fontWeight = st.signed_in ? '600' : '';
       $('capture-yttv-in').hidden = st.signed_in > 0;
       $('capture-yttv-out').hidden = !st.signed_in;
+      const pick = $('capture-yttv-streams');
+      if (pick && st.limit) {
+        // Up to the tuner count (each stream takes one), never hiding the saved value.
+        const most = Math.max(st.tuners || 1, st.limit, st.default_limit || 1);
+        const dflt = st.default_limit || 3;
+        pick.innerHTML = Array.from({length: most}, (_, i) => i + 1).map((n) =>
+          `<option value="${n}"${n === st.limit ? ' selected' : ''}>${n}${n === dflt ? ' (YouTube TV default)' : ''}${n > (st.tuners || 1) ? ' (more than your tuners)' : ''}</option>`).join('');
+        $('capture-yttv-streams-control').hidden = false;
+      }
     }
     window.siteState = siteState;
+
+    window.captureSiteStreams = async function (value) {
+      const status = $('capture-yttv-streams-status');
+      status.textContent = 'Saving…';
+      const r = await fetch('/api/capture/config', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({site_streams: {youtubetv: Number(value)}}),
+      }).catch(() => null);
+      status.textContent = r && r.ok ? 'Saved' : 'Could not save';
+      await siteState();
+    };
 
     function siteSend(event) {
       siteSends = siteSends.then(() => fetch(SITE_API + '/signin/input', {

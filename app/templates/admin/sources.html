@@ -5705,12 +5705,20 @@
         <div class="config-title">YouTube TV Settings</div>
         <div class="config-subtitle" style="font-weight:600">Sign in</div>
         <div class="config-note">Needs a YouTube TV subscription and <a href="/admin/bridge#capture">Built-in Capture</a>.
-          Sign in once, then turn this source on. Every capture tuner shares the sign-in, so up to
-          3 channels can play at once (one per tuner).</div>
+          Sign in once, then turn this source on. Every capture tuner shares the sign-in, and each
+          channel playing takes one tuner.</div>
         <div class="config-note" id="capture-yttv-state">Checking…</div>
         <div class="config-actions">
           <button type="button" class="btn btn-run" id="capture-yttv-in" onclick="captureSiteSignIn()">Sign in to YouTube TV</button>
           <button type="button" class="btn btn-secondary" id="capture-yttv-out" onclick="captureSiteSignOut()" hidden>Sign out</button>
+        </div>
+        <div class="interval-control" id="capture-yttv-streams-control" hidden>
+          <label for="capture-yttv-streams">Channels at once</label>
+          <select id="capture-yttv-streams" onchange="captureSiteStreams(this.value)"></select>
+          <span class="save-status" id="capture-yttv-streams-status"></span>
+          <div class="help">YouTube TV allows 3 streams at once; its 4K Plus add-on allows more on your home
+            network. Above 3 without 4K Plus, YouTube TV refuses the extra channel. Each also needs a
+            free capture tuner (<a href="/admin/bridge#capture">Built-in Capture</a>).</div>
         </div>`;
     }
 

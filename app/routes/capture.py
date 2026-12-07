@@ -615,6 +615,8 @@ def capture_action(action: str):
         cfg = capture.read_config()
         was_format = cfg['stream_format']
         cfg.update({k: data[k] for k in ('enabled', 'max_tuners', 'quality', 'encoder', 'keep_warm', 'startup', 'stream_format') if k in data})
+        if isinstance(data.get('site_streams'), dict):      # per site: a change to one keeps the others
+            cfg['site_streams'] = {**cfg['site_streams'], **data['site_streams']}
         cfg = capture.write_config(cfg)
         capture.daemon_request('POST', '/reconcile', timeout=3)
         if capture.is_active() != was_active:
