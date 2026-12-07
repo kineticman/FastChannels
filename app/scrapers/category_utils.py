@@ -1988,6 +1988,257 @@ _NAME_OVERRIDES: dict[str, str] = {
     'adult swim':                           'Comedy',
     'bravo':                                'Entertainment',
     'hbo':                                  'Movies',
+    # ── 2026-12-07 full audit: names whose category disagreed across sources.
+    # Majority of sources' genres (Entertainment/Latino not counted as votes);
+    # ties settled from the channel descriptions.
+    # Action & Adventure
+    'wonderviz':                             'Action & Adventure',
+    # Ambiance
+    'nature moments':                        'Ambiance',
+    'naturestream.tv':                       'Ambiance',
+    'stingray cozy café':                    'Ambiance',
+    # Anime
+    'it’s anime':                            'Anime',
+    # Automotive
+    'discovery turbo hd':                    'Automotive',
+    'donut':                                 'Automotive',
+    'torque by history':                     'Automotive',
+    'wheels & steel':                        'Automotive',
+    # Classic TV
+    "80's sitcom flashback":                 'Classic TV',
+    'alf':                                   'Classic TV',
+    'hasbro legends':                        'Classic TV',
+    'that girl':                             'Classic TV',
+    'the addams family':                     'Classic TV',
+    # Comedy
+    '40 y 20':                               'Comedy',
+    'are we there yet?':                     'Comedy',
+    'corner gas':                            'Comedy',
+    'creator tv':                            'Comedy',
+    'family ties':                           'Comedy',
+    'fluffy tv':                             'Comedy',
+    'ghosts':                                'Comedy',
+    'great comedy':                          'Comedy',
+    'hit sitcoms':                           'Comedy',
+    "it's showtime at the apollo":           'Comedy',
+    'johnny carson tv':                      'Comedy',
+    "kim's convenience":                     'Comedy',
+    'leave it to beaver':                    'Comedy',
+    'mythical 24/7':                         'Comedy',
+    'nosotros los guapos':                   'Comedy',
+    'pink panther':                          'Comedy',
+    'the dick van dyke show':                'Comedy',
+    'the ed sullivan show':                  'Comedy',
+    'una familia de diez':                   'Comedy',
+    'vecinos':                               'Comedy',
+    'whose line is it anyway':               'Comedy',
+    # Documentary
+    'discovering china':                     'Documentary',
+    'docs & historias':                      'Documentary',
+    # Drama
+    '21 jump street':                        'Drama',
+    'amor real':                             'Drama',
+    'angelique':                             'Drama',
+    'bbc drama classics':                    'Drama',
+    'canal vix':                             'Drama',
+    'cj enm k-stories':                      'Drama',
+    'heartland classic':                     'Drama',
+    'historias de corazón':                  'Drama',
+    'in the heat of the night':              'Drama',
+    'la fea mas bella':                      'Drama',
+    'la rosa de guadalupe':                  'Drama',
+    'los asesinatos de midsomer':            'Drama',
+    'novelas de siempre':                    'Drama',
+    'supernatural drama':                    'Drama',
+    # Entertainment
+    'bet pluto tv':                          'Entertainment',
+    'cindie tv':                             'Entertainment',
+    'et':                                    'Entertainment',
+    'fairground ai tv':                      'Entertainment',
+    'filmrise creators':                     'Entertainment',
+    'in depth with graham bensinger':        'Entertainment',
+    'jesser':                                'Entertainment',
+    # Faith
+    '3abn canada':                           'Faith',
+    'christmas plus':                        'Faith',
+    'dove channel':                          'Faith',
+    'highway to heaven':                     'Faith',
+    'pure flix tv':                          'Faith',
+    # Food
+    'best of bobby flay by food network':    'Food',
+    'delicious eats by food network':        'Food',
+    'emeril lagasse channel':                'Food',
+    'great british baking channel':          'Food',
+    'home cooking by food network':          'Food',
+    'iron chef en español':                  'Food',
+    'jamie oliver':                          'Food',
+    # Game Shows
+    'america says':                          'Game Shows',
+    'bargain hunt':                          'Game Shows',
+    # Gaming
+    'esports edge':                          'Gaming',
+    'fgteev':                                'Gaming',
+    'unspeakable':                           'Gaming',
+    # History
+    'autentic history':                      'History',
+    'history and warfare':                   'History',
+    # Home & DIY
+    'beach day':                             'Home & DIY',
+    'chip & jo: feels like home by magnolia network': 'Home & DIY',
+    'rustic retreats':                       'Home & DIY',
+    'ultimate builds':                       'Home & DIY',
+    # Horror
+    'fearstream':                            'Horror',
+    'haunt tv us':                           'Horror',
+    'i was haunted':                         'Horror',
+    'mgm presents: horror':                  'Horror',
+    'tales from the crypt':                  'Horror',
+    # International
+    'avaz':                                  'International',
+    'caribvision':                           'International',
+    # Kids
+    '123go!':                                'Kids',
+    'pbs retro':                             'Kids',
+    'sensical gaming':                       'Kids',
+    'the royalty family':                    'Kids',
+    # Lifestyle
+    'awe plus':                              'Lifestyle',
+    'dronetv':                               'Lifestyle',
+    'latinocircuit tv':                      'Lifestyle',
+    'tony robbins':                          'Lifestyle',
+    # Movies
+    'always christmas':                      'Movies',
+    'at the movies':                         'Movies',
+    'cine comedia':                          'Movies',
+    'cine en español':                       'Movies',
+    'cine estrellatv':                       'Movies',
+    'filmrise black tv':                     'Movies',
+    'filmrise mysteries':                    'Movies',
+    'free holiday movies':                   'Movies',
+    'great american romcoms':                'Movies',
+    'hallmark holiday favorites':            'Movies',
+    'ifc':                                   'Movies',
+    'jingle bells wedding bells':            'Movies',
+    'lifetime holiday movie favorites':      'Movies',
+    'lifetime movies love & drama':          'Movies',
+    'lionsgate network':                     'Movies',
+    'mercury+':                              'Movies',
+    'moovimex':                              'Movies',
+    'moviesphere':                           'Movies',
+    "pam grier's soul flix":                 'Movies',
+    'pelimex':                               'Movies',
+    'pluto tv fantastic':                    'Movies',
+    'scandal channel':                       'Movies',
+    'shades of black':                       'Movies',
+    'shout! movies':                         'Movies',
+    'slightly off ifc':                      'Movies',
+    'sooner: coming of age':                 'Movies',
+    'sooner: next gen':                      'Movies',
+    'spark tv':                              'Movies',
+    'sparktv: light & love':                 'Movies',
+    'tribeca channel':                       'Movies',
+    'urban tv + movies by tv one':           'Movies',
+    # Music
+    'billboard español tv':                  'Music',
+    'cj enm k-pop':                          'Music',
+    'mi raza canal plus':                    'Music',
+    'mtv en español':                        'Music',
+    'stingray greatest holiday hits':        'Music',
+    'stingray hot country christmas':        'Music',
+    'stingray soul storm christmas':         'Music',
+    'vevo latino':                           'Music',
+    # Nature
+    'bark tv':                               'Nature',
+    'curiosity explora':                     'Nature',
+    'dog whisperer with cesar millan':       'Nature',
+    'life below zero':                       'Nature',
+    'love the planet':                       'Nature',
+    'the jack hanna channel':                'Nature',
+    'xplore':                                'Nature',
+    # News
+    'adn noticias':                          'News',
+    'cnn headlines':                         'News',
+    'cnn noticias':                          'News',
+    'estrella news':                         'News',
+    'inside edition':                        'News',
+    'meidastouch network':                   'News',
+    'my money':                              'News',
+    'n+ univision 24/7':                     'News',
+    'nhk world-japan':                       'News',
+    'noticias univision 24/7':               'News',
+    'real america’s voice':                  'News',
+    'the daily wire tv':                     'News',
+    'tyt network':                           'News',
+    'valuetainment':                         'News',
+    # Outdoors
+    'field & stream':                        'Outdoors',
+    'outside tv':                            'Outdoors',
+    'xtreme outdoor presented by history':   'Outdoors',
+    # Reality TV
+    'american pickers plus by history':      'Reality TV',
+    'ax men':                                'Reality TV',
+    'caso cerrado':                          'Reality TV',
+    'cheaters':                              'Reality TV',
+    'cheaters en español':                   'Reality TV',
+    'dr. phil envoy':                        'Reality TV',
+    'extreme expeditions':                   'Reality TV',
+    'extreme jobs':                          'Reality TV',
+    'family unscripted':                     'Reality TV',
+    "hell's kitchen":                        'Reality TV',
+    "hell's kitchen & kitchen nightmares":   'Reality TV',
+    'judge judy':                            'Reality TV',
+    'million dollar listing vault':          'Reality TV',
+    'operation repo':                        'Reality TV',
+    'pawn stars plus by history':            'Reality TV',
+    'pluto tv cars':                         'Reality TV',
+    'rig tv':                                'Reality TV',
+    'shark tank latino':                     'Reality TV',
+    'so... real':                            'Reality TV',
+    'survive or die':                        'Reality TV',
+    'the masked singer':                     'Reality TV',
+    'untold stories of the er':              'Reality TV',
+    # Sci-Fi
+    'star trek':                             'Sci-Fi',
+    'stargate':                              'Sci-Fi',
+    # Science
+    'science is amazing':                    'Science',
+    # Shopping
+    'deal zone':                             'Shopping',
+    'jtv':                                   'Shopping',
+    'qvc 365':                               'Shopping',
+    'qvc en español':                        'Shopping',
+    # Sports
+    'barça 24h':                             'Sports',
+    'bellator mma':                          'Sports',
+    'meateater':                             'Sports',
+    'nautical channel':                      'Sports',
+    'pac-12 channel':                        'Sports',
+    'poker night in america':                'Sports',
+    'shooting sports life':                  'Sports',
+    'ski & snowboard world cup':             'Sports',
+    'surfing plus':                          'Sports',
+    'swac tv':                               'Sports',
+    'the world poker tour':                  'Sports',
+    'triton poker':                          'Sports',
+    'vix deportes 24/7':                     'Sports',
+    'waypoint tv':                           'Sports',
+    'wired2fish':                            'Sports',
+    # Travel
+    'bbc adventure':                         'Travel',
+    'china travel':                          'Travel',
+    'escape tv':                             'Travel',
+    'travel & food tv':                      'Travel',
+    # True Crime
+    'a&e alaska state troopers':             'True Crime',
+    'chaos on cam by a&e':                   'True Crime',
+    'cops':                                  'True Crime',
+    'cops en español':                       'True Crime',
+    'dateline en español':                   'True Crime',
+    'jail en español':                       'True Crime',
+    'mysteria':                              'True Crime',
+    'on patrol: live':                       'True Crime',
+    'universal crime':                       'True Crime',
+    "world's wildest police videos":         'True Crime',
 }
 
 
@@ -2072,6 +2323,74 @@ def _western_is_a_place(name_lower: str, raw_category: str | None = None) -> boo
             or normalize_category(raw_category) == 'Sports')
 
 
+# ---------------------------------------------------------------------------
+# Cable networks
+# ---------------------------------------------------------------------------
+# Pay-TV lineups (DirecTV, Spectrum) send no usable genre for most cable
+# networks, so they all landed in a catch-all. Keyed on the network name with
+# any trailing "HD" / "East" / "West" removed (see _network_key), so one entry
+# covers every feed and every source. General-entertainment networks (TBS,
+# TNT, USA, FX, AMC, ...) are left out: their catch-all is already right.
+_NETWORK_SUFFIX_RE = re.compile(r'(?:\s+(?:hd|east|west|\(103a\)))+$')
+_NETWORK_CATEGORIES: dict[str, str] = {
+    # News
+    'cnbc': 'News', 'cnbc world': 'News', 'hln': 'News', 'ms now': 'News',
+    'cspan': 'News', 'cspan 2': 'News', 'c-span': 'News', 'c-span 2': 'News',
+    'c-span 3': 'News',
+    # Kids
+    'disney channel': 'Kids', 'disney xd': 'Kids', 'nickelodeon': 'Kids',
+    'cartoon network': 'Kids',
+    'discovery': 'Documentary',
+    # Nature / Documentary
+    'animal planet': 'Nature', 'nat geo wild': 'Nature',
+    'national geographic': 'Nature', 'discovery channel': 'Documentary',
+    'vice': 'Documentary',
+    # True Crime
+    'investigation discovery': 'True Crime', 'true crmz': 'True Crime',
+    'justice central': 'True Crime', 'oxygen': 'True Crime',
+    # Lifestyle-type networks with a real genre
+    'hgtv': 'Home & DIY', 'magnolia network': 'Home & DIY',
+    'magnolia': 'Home & DIY', 'military makeover channel': 'Home & DIY',
+    'food network': 'Food', 'travel channel': 'Travel',
+    'history': 'History', 'american heroes': 'History',
+    'tlc': 'Reality TV', 'we tv': 'Reality TV', 'fyi': 'Reality TV',
+    'destination america': 'Reality TV',
+    'gsn': 'Game Shows',
+    # Movies
+    'lmn': 'Movies', 'tcm': 'Movies', 'shortstv': 'Movies',
+    'sundancetv': 'Movies', 'hallmark channel': 'Movies',
+    'starz encore': 'Movies', 'starz encore action': 'Movies',
+    'starz encore black': 'Movies', 'starz encore classic': 'Movies',
+    'starz encore suspense': 'Movies', 'ebony tv': 'Movies',
+    '50 cent action channel': 'Action & Adventure',
+    # Comedy / Sci-Fi / Classic TV
+    'comedy central': 'Comedy', 'fail army': 'Comedy', 'syfy': 'Sci-Fi',
+    'tv land': 'Classic TV', 'three stooges': 'Classic TV',
+    # Music
+    'mtv': 'Music', 'cmt': 'Music', 'fuse': 'Music', 'revolt': 'Music',
+    'axs tv': 'Music',
+    # Faith
+    'daystar': 'Faith', 'daystar espanol': 'Faith', 'enlace': 'Faith',
+    'angels broadcast television': 'Faith', 'insp': 'Faith',
+    'scientology network': 'Faith', 'uptv': 'Faith', 'up tv': 'Faith',
+    # Spanish-language general networks (Univision is already Latino)
+    'galavision': 'Latino', 'telemundo': 'Latino', 'unimas': 'Latino',
+    'universo': 'Latino', 'canal once': 'Latino', 'hitn': 'Latino',
+    # Sports / Outdoors / Shopping / Lifestyle / International
+    'tudn': 'Sports', 'players tv': 'Sports',
+    'pursuit channel': 'Outdoors', 'rfd hd tv': 'Outdoors', 'rfd-tv': 'Outdoors',
+    'shop lc': 'Shopping', 'cleo tv': 'Lifestyle', 'bob ross channel': 'Lifestyle',
+    'arirang tv': 'International',
+}
+
+# DirecTV local stations: "Los Angeles 7 KABC (ABC) HD".
+_DTV_LOCAL_RE = re.compile(r'^[a-z .\'-]+ \d+ [kw][a-z]{2,3} \((?:abc|cbs|nbc|fox|cw|mynetworktv|ion)\)')
+
+
+def _network_key(name_lower: str) -> str:
+    return _NETWORK_SUFFIX_RE.sub('', name_lower).strip()
+
+
 _WWE_RE = re.compile(r'\bwwe\b')
 
 
@@ -2101,6 +2420,12 @@ def category_for_channel(name: str, raw_category: str | None, source_name: str |
     override = _NAME_OVERRIDES.get(name_lower)
     if override:
         return override
+    # A station a source calls Broadcast (a YouTube TV Telemundo local) stays one.
+    network = None if raw_category == 'Broadcast' else _NETWORK_CATEGORIES.get(_network_key(name_lower))
+    if network:
+        return network
+    if _DTV_LOCAL_RE.match(name_lower):
+        return 'Broadcast'
 
     # A YouTube TV local is a whole broadcast station, not a news stream, whatever
     # its name looks like ("ABC 6", "WOSU").
@@ -2204,6 +2529,14 @@ def explain_category(name: str, raw_category: str | None, source_name: str | Non
             'rule': 'name_override',
             'detail': 'Matched a hard-coded name override — takes priority over all scraper data.',
         }
+    if raw_category != 'Broadcast' and _network_key(name_lower) in _NETWORK_CATEGORIES:
+        return {
+            'source': 'override',
+            'rule': 'network',
+            'detail': 'Matched a cable network name (ignoring HD/East/West) → its genre.',
+        }
+    if _DTV_LOCAL_RE.match(name_lower):
+        return {'source': 'name_pattern', 'rule': 'dtv_local', 'detail': 'Local broadcast station name → Broadcast.'}
 
     # 2. High-confidence name patterns
     if name_lower.startswith('xite '):
