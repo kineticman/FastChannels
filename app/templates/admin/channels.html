@@ -529,6 +529,9 @@
       color: var(--text-strong);
       margin: 0;
     }
+    .dup-keep-rules { margin-bottom: 0.9rem; }
+    .dup-keep-rules ol { margin: 0.4rem 0 0 1.2rem; padding: 0; }
+    .dup-keep-rules li { margin: 0.1rem 0; }
     .dup-section-note {
       font-size: 0.8rem;
       color: var(--text-soft);
@@ -4252,7 +4255,7 @@
       if (_dupSources.length) {
         const bestGn = Math.max(..._dupSources.map(s => s.gn_pct));
         const items = _dupSources.map((s, i) => {
-          const isRec = s.gn_pct === bestGn && bestGn > 0 && !s.epg_only;
+          const isRec = s.gn_pct === bestGn && bestGn > 0 && !s.epg_only && !s.drm_pct;
           return `
             <li class="priority-item" draggable="true" data-idx="${i}"
                 ondragstart="onDragStart(event)" ondragover="onDragOver(event)"
@@ -4262,7 +4265,7 @@
               <span class="src-name">${s.display_name}</span>
               ${isRec ? '<span class="rec-badge">RECOMMENDED</span>' : ''}
               ${s.epg_only ? '<span class="badge-epg-only" title="EPG-only source — cannot serve streams">EPG</span>' : ''}
-              <span class="src-meta">${s.dup_count} ch · ${s.gn_pct}% EPG</span>
+              <span class="src-meta">${s.dup_count} ch · ${s.gn_pct}% EPG${s.drm_pct ? ` · ${s.drm_pct}% DRM` : ''}</span>
             </li>`;
         }).join('');
         const willDisable = data.total_affected - data.total_groups;
@@ -4298,7 +4301,6 @@
               Will keep <strong>${data.total_groups}</strong> channel${data.total_groups !== 1 ? 's' : ''}
               and disable <strong>${willDisable}</strong> duplicate${willDisable !== 1 ? 's' : ''}
               across <strong>${strictSources}</strong> source${strictSources !== 1 ? 's' : ''}.
-              The copy kept is the one that plays, then the one with a Gracenote ID, then the one with guide data. Your source order only decides when those are equal.
             </div>
             <div class="modal-actions" style="margin-top:0.75rem">
               <button class="btn-confirm" onclick="confirmResolve(this)">Disable Extra Copies</button>
@@ -4364,7 +4366,7 @@
             </div>
             <div class="dup-soft-list">${softItems}</div>
             <div class="modal-preview" id="soft-dup-preview" style="margin-top:0.75rem;margin-bottom:0">
-              Selected <strong>${selectedCount}</strong> of <strong>${softGroups.length}</strong> group${softGroups.length !== 1 ? 's' : ''}. The copy kept is chosen the same way as above.
+              Selected <strong>${selectedCount}</strong> of <strong>${softGroups.length}</strong> group${softGroups.length !== 1 ? 's' : ''}.
             </div>
             <div class="modal-actions" style="margin-top:0.75rem">
               <button class="btn-confirm" id="soft-dup-confirm-btn" type="button" onclick="confirmSoftResolve(this)" ${selectedCount ? '' : 'disabled'}>Disable Extra Copies in Selected</button>
@@ -4372,7 +4374,20 @@
           </section>`;
       }
 
+      const keepRules = `
+        <div class="modal-preview dup-keep-rules">
+          <strong>Which copy is kept.</strong> In each group, the first copy that wins down this list stays on and the rest are disabled:
+          <ol>
+            <li>It plays (not dead, VOD-only or DRM-blocked)</li>
+            <li>It has a Gracenote ID</li>
+            <li>It has the fullest guide data</li>
+            <li>It plays without a DRM bridge</li>
+            <li>Its source is higher in your order below</li>
+          </ol>
+        </div>`;
+
       body.innerHTML = `
+        ${keepRules}
         ${strictSection || ''}
         ${softSection || ''}
         <div class="modal-actions" style="margin-top:0.9rem">
@@ -4411,7 +4426,7 @@
       const disableCountEl = document.getElementById('soft-dup-disable-count');
       if (disableCountEl) disableCountEl.textContent = String(_softDupDisableCount(groups));
       if (previewEl) {
-        previewEl.innerHTML = `Selected <strong>${selectedCount}</strong> of <strong>${groups.length}</strong> group${groups.length !== 1 ? 's' : ''}. The copy kept is chosen the same way as above.`;
+        previewEl.innerHTML = `Selected <strong>${selectedCount}</strong> of <strong>${groups.length}</strong> group${groups.length !== 1 ? 's' : ''}.`;
       }
       if (confirmBtn) confirmBtn.disabled = selectedCount === 0;
       if (toggleAllBtn && groups.length) {

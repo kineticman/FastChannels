@@ -230,7 +230,7 @@ def duplicate_summary():
         .all()
     }
 
-    stats = defaultdict(lambda: {'display_name': '', 'total': 0, 'with_epg': 0, 'epg_only': False})
+    stats = defaultdict(lambda: {'display_name': '', 'total': 0, 'with_epg': 0, 'drm': 0, 'epg_only': False})
     for ch in dup_channels:
         s = stats[ch.source.name]
         s['display_name'] = ch.source.display_name
@@ -238,6 +238,8 @@ def duplicate_summary():
         s['total'] += 1
         if ch.id in channels_with_epg:
             s['with_epg'] += 1
+        if ch.requires_drm_bridge:
+            s['drm'] += 1
 
     sources = []
     for name, s in stats.items():
@@ -247,11 +249,15 @@ def duplicate_summary():
             'display_name': s['display_name'],
             'dup_count':    s['total'],
             'gn_pct':       pct,
+            'drm_pct':      round(100 * s['drm'] / s['total']) if s['total'] else 0,
             'epg_only':     s['epg_only'],
         })
 
-    # EPG-only sources always rank last; within each tier sort by EPG coverage descending
-    sources.sort(key=lambda x: (1 if x['epg_only'] else 0, -x['gn_pct']))
+    # EPG-only sources always rank last; within each tier sort by EPG coverage
+    # descending, then sources whose copies need the DRM bridge go below clear
+    # ones (many sources tie at 100% EPG), then the source covering the most
+    # duplicates, with name last only so the order is stable.
+    sources.sort(key=lambda x: (1 if x['epg_only'] else 0, -x['gn_pct'], x['drm_pct'], -x['dup_count'], x['display_name'].casefold()))
 
     return jsonify({
         'sources':       sources,
@@ -328,6 +334,9 @@ def resolve_duplicates():
             1 if is_unhealthy(ch) else 0,
             0 if has_gracenote(ch) else 1,
             epg_score(ch),
+            # Bridge-only DRM copies play, but need PrismCast/a bridge and are
+            # heavier and less reliable — a clear copy wins an otherwise even match.
+            1 if ch.requires_drm_bridge else 0,
             source_rank,
         )
 
