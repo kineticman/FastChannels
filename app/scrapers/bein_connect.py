@@ -188,7 +188,8 @@ class BeinConnectScraper(BaseScraper):
     display_name = 'beIN SPORTS CONNECT'
     source_category = 'tve'
     is_premium = True
-    is_beta = True
+    is_beta = False
+    added_in = '6.3.0'
     scrape_interval = 720
     stream_audit_enabled = True
 

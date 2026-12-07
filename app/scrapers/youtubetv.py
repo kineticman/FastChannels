@@ -47,7 +47,8 @@ class YouTubeTVScraper(BaseScraper):
     display_name = 'YouTube TV'
     source_category = 'premium'
     is_premium = True
-    is_beta = True
+    is_beta = False
+    added_in = '6.3.0'
     scrape_interval = 360
     epg_quality = 'full'
     # Marks the channels as bridge-only DRM. No license proxy exists: nothing but the

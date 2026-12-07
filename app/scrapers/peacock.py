@@ -202,8 +202,8 @@ class PeacockScraper(BaseScraper):
     # league filter + playout), but never verified decrypting on an entitled
     # account (free/trial only — see project_peacock_scoped.md). Still open:
     # FAST/vodChannel channels need per-programme playout, not built yet.
-    under_development = True
-    added_in = None
+    under_development = False
+    added_in = '6.3.0'
     account_signup = 'otp'
     license_url = f'{OVP}/drm/widevine/acquirelicense'  # truthy marker; get_license_url() below is the real one
 
