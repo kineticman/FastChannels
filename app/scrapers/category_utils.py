@@ -1974,13 +1974,26 @@ _NAME_OVERRIDES: dict[str, str] = {
     'cozi tv':                              'Classic TV',
     'daystar television network':           'Faith',
     'house of creators':                    'Entertainment',
+    # Bare network names, as imported playlists label them (no upstream genre).
+    'cbc':                                  'Broadcast',
+    'bbc one':                              'Broadcast',
+    'itv1':                                 'Broadcast',
+    'fox':                                  'Broadcast',
+    'cbs':                                  'Broadcast',
+    'abc':                                  'Broadcast',
+    'cw':                                   'Broadcast',
+    'cnbc':                                 'News',
+    'discovery':                            'Documentary',
+    'fuse':                                 'Music',
+    'adult swim':                           'Comedy',
+    'bravo':                                'Entertainment',
+    'hbo':                                  'Movies',
 }
 
 
 # Philo's guide omits genres for these channels. Keep these corrections scoped
 # to Philo so a custom playlist entry with the same name is never reclassified.
 _PHILO_NAME_OVERRIDES: dict[str, str] = {
-    'bravo':                 'Entertainment',
     'halloween plus':        'Horror',
     'strangely addicting':   'Reality TV',
     'hbo':                   'Movies',
@@ -2059,6 +2072,9 @@ def _western_is_a_place(name_lower: str, raw_category: str | None = None) -> boo
             or normalize_category(raw_category) == 'Sports')
 
 
+_WWE_RE = re.compile(r'\bwwe\b')
+
+
 def category_for_channel(name: str, raw_category: str | None, source_name: str | None = None) -> str | None:
     """Return the canonical category for a channel, applying hard overrides first.
 
@@ -2101,6 +2117,8 @@ def category_for_channel(name: str, raw_category: str | None, source_name: str |
         return 'News'
     if 'k-drama' in name_lower or 'kdrama' in name_lower:
         return 'Drama'
+    if _WWE_RE.search(name_lower):
+        return 'Sports'
     if name_lower.endswith(' westerns') or name_lower.endswith(' western'):
         return 'Westerns'
     if (name_lower.startswith('western ') or ' western ' in name_lower) and not _western_is_a_place(name_lower, raw_category):
@@ -2194,6 +2212,8 @@ def explain_category(name: str, raw_category: str | None, source_name: str | Non
         return {'source': 'name_pattern', 'rule': 'fox_business', 'detail': 'Name starts with "Fox Business" → News.'}
     if 'k-drama' in name_lower or 'kdrama' in name_lower:
         return {'source': 'name_pattern', 'rule': 'kdrama', 'detail': 'Name contains "K-Drama" or "KDrama" → Drama.'}
+    if _WWE_RE.search(name_lower):
+        return {'source': 'name_pattern', 'rule': 'wwe', 'detail': 'Name contains "WWE" → Sports.'}
     if (name_lower.endswith(' westerns') or name_lower.endswith(' western')
             or ((name_lower.startswith('western ') or ' western ' in name_lower)
                 and not _western_is_a_place(name_lower, raw_category))):
