@@ -252,11 +252,6 @@ class FreecastScraper(BaseScraper):
             })
         return self._anon
 
-    def _get_json_anon(self, url: str, params=None) -> Any:
-        r = self._anon_session().get(url, params=params, timeout=30)
-        r.raise_for_status()
-        return r.json()
-
     @staticmethod
     def _category_counts(rows: list) -> dict[str, int]:
         return dict(Counter(str(r.get('category_slug') or 'none') for r in rows if isinstance(r, dict)))
@@ -279,7 +274,15 @@ class FreecastScraper(BaseScraper):
             last = 0
         rows: list = []
         for attempt in range(_CHANNEL_FETCH_TRIES):
-            rows = self._get_json_anon(f'{_LIVE_BASE}/packages/{_PACKAGE}/channels/')
+            # The list sits behind a shared CloudFront cache (and an origin-side
+            # cache): a short lineup cached for someone else is served to every
+            # caller, so plain retries just get the same truncated copy back.
+            # The query string is part of both cache keys; a unique value forces
+            # a fresh build (verified: Miss from cloudfront, full 520 rows).
+            r = self._anon_session().get(f'{_LIVE_BASE}/packages/{_PACKAGE}/channels/',
+                                         params={'_': time.time_ns()}, timeout=30)
+            r.raise_for_status()
+            rows = r.json()
             if not isinstance(rows, list):
                 raise RuntimeError('FreeCast channel list returned unexpected payload')
             if not last or len(rows) >= last * _CHANNEL_SHRINK_FLOOR:
@@ -289,6 +292,9 @@ class FreecastScraper(BaseScraper):
             logger.warning('[freecast] channel list returned %d rows, last good was %d (attempt %d/%d)',
                            len(rows), last, attempt + 1, _CHANNEL_FETCH_TRIES)
             self._log_category_drop(rows)
+            logger.debug('[freecast] short list response: x-cache=%s age=%s x-country-code=%s x-total-time=%s',
+                         r.headers.get('x-cache'), r.headers.get('age'),
+                         r.headers.get('x-country-code'), r.headers.get('x-total-time'))
             if attempt + 1 < _CHANNEL_FETCH_TRIES:
                 time.sleep(5 * (attempt + 1))
         raise ScrapeSkipError(f'FreeCast channel list looks truncated ({len(rows)} rows vs {last} last time); '
