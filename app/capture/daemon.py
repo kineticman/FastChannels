@@ -52,7 +52,8 @@ from . import (CHROME_BIN, DAEMON_HOST, DAEMON_PORT, PROFILES_DIR, HOME_DIR,
                deb_arch, docker_desktop_vm, no_gpu_reason,
                STARTUP_PRESETS, SITE_SOURCES, SITE_STREAM_LIMITS, site_stream_limit,
                WSL_MESA_MIN_MAJOR, WSL_VAAPI_ENV, wsl_gpu, wsl_libs_present,
-               nvidia_libs, nvidia_present)
+               nvidia_libs, nvidia_present, nvidia_lib_paths, gpu_signs,
+               read_gpu_last_good, write_gpu_last_good)
 from . import installer, pageurl, sites
 
 logger = logging.getLogger('app.capture')
@@ -373,6 +374,14 @@ def _vaapi_test_args(device: str, low_power: bool) -> list[str]:
 
 
 def detect_encoder(uid: int, gid: int, setting: str) -> dict:
+    """_detect_encoder(), remembering the setup a GPU encode last passed on."""
+    enc = _detect_encoder(uid, gid, setting)
+    if enc.get('kind') in ('vaapi', 'nvenc'):
+        _record_gpu_success(enc)
+    return enc
+
+
+def _detect_encoder(uid: int, gid: int, setting: str) -> dict:
     """GPU encoding when a GPU was passed into the container and it really works for
     the capture user, else x264 with the reason shown on the Bridge page:
 
@@ -846,6 +855,20 @@ def _diagnose_cpu_only(uid: int, gid: int, reason: str) -> dict:
     # A virtual machine's "pass the GPU through" advice doesn't apply here.
     facts = [f for f in facts if f['label'] not in ('Container type', 'Driver packages')]
     facts.append(_fact('GPU', 'info', f'not used: {reason}'))
+    # The "no GPU possible here" call is a guess from the kernel name. If a GPU was
+    # passed in anyway (a Docker Desktop update can change the VM), say so and show
+    # the NVIDIA checks, rather than a report with nothing in it to go on.
+    # ARM is out on its own terms (Pi boards always have a render node), so only here.
+    signs = gpu_signs() if docker_desktop_vm() else []
+    if signs:
+        facts.append(_fact('GPU passed in?', 'warn',
+                           f'{", ".join(signs[:4])} found, but this host was classed as "{reason}" '
+                           f'(kernel {os.uname().release}). If GPU encoding used to work here, '
+                           'copy this report when asking for help.'))
+        facts += _nvidia_facts(nvidia_present(), wsl_gpu())
+    last_good = _last_good_fact({'kind': 'x264'}, cfg.get('encoder', 'auto'))
+    if last_good:
+        facts.append(last_good)
     facts.append(_fact('FFmpeg', 'info', _first_line(['ffmpeg', '-version']) or 'not found'))
     with SERVICE.lock:
         pool_error, tuner_states = SERVICE.pool_error, [t.state for t in SERVICE.tuners]
@@ -865,6 +888,9 @@ def _diagnose_cpu_only(uid: int, gid: int, reason: str) -> dict:
         facts.append(_fact('Speed: CPU', 'info', f'{_speed(err):.1f}x real time at 720p60 (x264){note}'))
     result = {'kind': 'x264', 'reason': reason}
     hint = (f"The tuners couldn't start: {pool_error}. Copy this report when asking for help." if pool_error
+            else f'{reason}, so video is encoded on the CPU, but a GPU appears to be passed in '
+                 'and FastChannels may have misjudged this host. Copy this report when asking for help.'
+            if signs or last_good
             else f'{reason}, so video is encoded on the CPU. There is nothing to fix. '
                  'If your compose file passes in a GPU, you can remove those lines.')
     return {'facts': facts, 'tests': trace, 'tuners_running': bool(tuner_states) and not pool_error,
@@ -990,6 +1016,9 @@ def diagnose_gpu(uid: int, gid: int) -> dict:
             t['why'] = _vaapi_reason(t.get('output') or '')
 
     _add_gpu_failure(facts, trace)
+    last_good = _last_good_fact(enc, setting)
+    if last_good:
+        facts.append(last_good)
     vainfo = None if _nvenc_only(node) else _vainfo_report(uid, gid, node, on_wsl)
     with SERVICE.lock:
         pool_error, tuner_states = SERVICE.pool_error, [t.state for t in SERVICE.tuners]
@@ -1035,6 +1064,8 @@ def diagnose_gpu(uid: int, gid: int) -> dict:
     vi = next((f for f in facts if f['label'] == 'vainfo' and f['status'] == 'fail'), None)
     if vi and enc.get('kind') not in ('vaapi', 'nvenc'):
         hint = vi['detail'][0].upper() + vi['detail'][1:] + '. Copy this report when asking for help.'
+    if last_good and enc.get('kind') not in ('vaapi', 'nvenc'):
+        hint = f"GPU encoding worked here before ({last_good['detail']}) " + hint
     if pool_error:
         # Nothing about the GPU matters until the tuners run.
         hint = f"The tuners couldn't start: {pool_error}. Copy this report when asking for help."
@@ -1053,7 +1084,8 @@ def diagnose_gpu(uid: int, gid: int) -> dict:
 def _nvidia_facts(nv: bool, on_wsl: bool) -> list[dict]:
     """What shows an NVIDIA GPU reached the container. Also reported on Windows
     when none was detected, so a missed one can be seen from the report."""
-    if not nv and not on_wsl:
+    on_disk = nvidia_lib_paths()
+    if not nv and not on_wsl and not on_disk:
         return []
     libs = nvidia_libs()
     env = os.environ.get
@@ -1063,11 +1095,67 @@ def _nvidia_facts(nv: bool, on_wsl: bool) -> list[dict]:
                  + f' · libraries: {", ".join(libs) or "none"}'
                  + f' · NVIDIA_VISIBLE_DEVICES={env("NVIDIA_VISIBLE_DEVICES") or "unset"}'
                  + f' · capabilities={env("NVIDIA_DRIVER_CAPABILITIES") or "unset"}')]
-    if nv:
-        name = _first_line(['nvidia-smi', '--query-gpu=name,driver_version', '--format=csv,noheader'])
+    # The encode library present on disk but not registered: FFmpeg can't load it,
+    # so NVIDIA is missed even though the runtime did hand the driver over.
+    if on_disk and 'libnvidia-encode.so.1' not in libs:
+        out.append(_fact('NVIDIA libraries on disk', 'warn',
+                         f'{", ".join(on_disk[:3])}: found, but not registered with ldconfig, so FFmpeg '
+                         "can't load it and the NVIDIA GPU isn't used. The container runtime mounted the "
+                         'driver somewhere new; copy this report when asking for help.'))
+    elif on_disk:
+        out.append(_fact('NVIDIA libraries on disk', 'info', ', '.join(on_disk[:3])))
+    if nv or on_disk:
+        name = _nvidia_smi()
         if name:
             out.append(_fact('NVIDIA card', 'info', name))
     return out
+
+
+def _nvidia_smi() -> str:
+    """'name, driver version' of the NVIDIA card, or ''. Docker on Windows puts
+    nvidia-smi in /usr/lib/wsl/lib, which isn't on PATH."""
+    for exe in ('nvidia-smi', '/usr/lib/wsl/lib/nvidia-smi'):
+        line = _first_line([exe, '--query-gpu=name,driver_version', '--format=csv,noheader'])
+        if line:
+            return line
+    return ''
+
+
+def _gpu_setup_now() -> dict:
+    """What a GPU encode depends on outside FastChannels, to compare across upgrades."""
+    from ..config import VERSION
+    return {'kernel': os.uname().release, 'nvidia': _nvidia_smi() if nvidia_present() else '',
+            'fastchannels': VERSION}
+
+
+def _record_gpu_success(enc: dict) -> None:
+    try:
+        write_gpu_last_good({'when': time.strftime('%Y-%m-%d %H:%M %Z'), 'kind': enc.get('kind'),
+                             'driver': enc.get('driver') or '', **_gpu_setup_now()})
+    except Exception as e:   # a diagnostics nicety: never let it break encoder detection
+        logger.debug('[capture] could not record GPU last-good: %s', e)
+
+
+def _gpu_changes_since(good: dict) -> list[str]:
+    """What differs now from the last setup GPU encoding worked on."""
+    now = _gpu_setup_now()
+    names = {'kernel': 'kernel', 'nvidia': 'NVIDIA card/driver', 'fastchannels': 'FastChannels'}
+    return [f'{names[k]} {good.get(k) or "none"} → {now[k] or "none"}'
+            for k in names if (good.get(k) or '') != (now[k] or '') and (good.get(k) or now[k])]
+
+
+def _last_good_fact(enc: dict, setting: str) -> dict | None:
+    """When the GPU isn't used now but was once: when, on what, and what changed since."""
+    good = read_gpu_last_good()
+    if not good.get('when') or setting == 'cpu' or enc.get('kind') in ('vaapi', 'nvenc'):
+        return None
+    changes = _gpu_changes_since(good)
+    return _fact('GPU last worked', 'warn',
+                 f"{good['when']} with {good.get('driver') or good.get('kind')}, kernel {good.get('kernel')}"
+                 + (f", card {good['nvidia']}" if good.get('nvidia') else '')
+                 + f", FastChannels {good.get('fastchannels')}. "
+                 + ('Changed since: ' + '; '.join(changes) if changes
+                    else 'Nothing FastChannels can see has changed since (the host driver or Docker settings may have).'))
 
 
 def _huc_may_help(enc: dict, trace: list[dict], node: str | None) -> bool:

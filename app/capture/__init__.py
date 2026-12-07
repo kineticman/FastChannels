@@ -197,6 +197,46 @@ def nvidia_libs() -> list[str]:
     return sorted(set(re.findall(r'\b(libnvidia-(?:encode|ml)\.so\.1)\b', out or '')))
 
 
+# Where a container runtime may put NVIDIA's encode library without registering it
+# with ldconfig: Docker on Windows mounts the Windows driver store under /usr/lib/wsl.
+_NVIDIA_LIB_GLOBS = ('/usr/lib/wsl/lib/libnvidia-encode.so*', '/usr/lib/wsl/drivers/*/libnvidia-encode.so*',
+                     '/usr/local/nvidia/lib*/libnvidia-encode.so*', '/usr/lib/*-linux-gnu/libnvidia-encode.so*')
+
+
+def nvidia_lib_paths() -> list[str]:
+    """Every libnvidia-encode found on disk, registered with ldconfig or not. For
+    diagnostics only: detection goes by nvidia_libs(), which is what FFmpeg loads."""
+    import glob
+    return sorted({p for g in _NVIDIA_LIB_GLOBS for p in glob.glob(g)})
+
+
+def gpu_signs() -> list[str]:
+    """What suggests a GPU was passed into the container, read without trusting
+    no_gpu_reason(), so a wrong "no GPU possible" call can be seen in the report."""
+    signs = [p for p in ('/dev/dxg', '/dev/nvidiactl') if os.path.exists(p)]
+    try:
+        signs += [f'/dev/dri/{n}' for n in sorted(os.listdir('/dev/dri')) if n.startswith('renderD')]
+    except OSError:
+        pass
+    if nvidia_visible_devices():
+        signs.append(f'NVIDIA_VISIBLE_DEVICES={nvidia_visible_devices()}')
+    signs += nvidia_libs()
+    return signs
+
+
+# The last setup GPU encoding passed its test on, so a report after an upgrade can say
+# what changed since (Docker Desktop updates bring a new kernel and driver mounts).
+GPU_LAST_GOOD_PATH = os.path.join(ADDON_DIR, 'gpu_last_good.json')
+
+
+def read_gpu_last_good() -> dict:
+    return _read_json(GPU_LAST_GOOD_PATH)
+
+
+def write_gpu_last_good(data: dict) -> None:
+    _write_json(GPU_LAST_GOOD_PATH, data)
+
+
 def nvidia_visible_devices() -> str:
     """NVIDIA_VISIBLE_DEVICES when it names a GPU, else ''."""
     value = os.environ.get('NVIDIA_VISIBLE_DEVICES') or ''
