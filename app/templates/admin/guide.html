@@ -328,6 +328,12 @@
       top: 18px;
       bottom: 0;
     }
+    /* One line spans every row, rather than a copy in each programs track.
+       Offset past the 180px channel column, then scale across the tracks. */
+    .guide-rows { position: relative; }
+    .guide-rows > .now-line {
+      left: calc(180px + (100% - 180px) * var(--now-pct) / 100);
+    }
 
     /* ── Program blocks ── */
     .program-block {
@@ -619,18 +625,17 @@
             </div>
           </div>
 
-          <!-- Channel rows -->
-          {% for row in guide_rows %}
-          <div class="guide-row{% if not row.is_enabled %} ch-disabled{% endif %}" data-channel-id="{{ row.channel.id }}" data-sort-letter="{{ row.sort_letter }}">
-            <div class="ch-cell" onclick="openGuideChannelModal({{ row.channel.id }}, this.closest('.guide-row'))">
-              {% if row.channel.logo_url %}<img src="{{ row.channel.logo_display_url or row.channel.logo_url }}" alt="" class="ch-logo" loading="lazy" decoding="async">{% endif %}
-              <span class="ch-name">{% if is_event_channel(row.channel) %}<svg class="guide-event-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Event channel" title="Event channel"><rect x="2" y="3.5" width="12" height="10.5" rx="1.5"/><path d="M5 2v3M11 2v3M2 7h12M5 10h2"/></svg>{% endif %}{{ row.channel.name }}{% if not row.is_enabled %} <span class="ch-disabled-tag">disabled</span>{% endif %}</span>
-            </div>
-            <div class="programs-track" data-channel-id="{{ row.channel.id }}">
-              <div class="now-line" style="left:{{ now_pct }}%"></div>
-            </div>
+          <!-- Channel rows. Kept lean: ~10k rows on a big install, so no
+               per-row now-line or onclick (one overlay line, one delegated
+               click handler) and no whitespace between rows. -->
+          <div class="guide-rows" id="guide-rows">
+          {%- if guide_rows %}<div class="now-line" style="--now-pct:{{ now_pct }}"></div>{% endif %}
+          {%- for row in guide_rows %}
+<div class="guide-row{% if not row.is_enabled %} ch-disabled{% endif %}" data-channel-id="{{ row.channel.id }}" data-sort-letter="{{ row.sort_letter }}"><div class="ch-cell">
+{%- if row.channel.logo_url %}<img src="{{ row.channel.logo_display_url or row.channel.logo_url }}" alt="" class="ch-logo" loading="lazy" decoding="async">{% endif -%}
+<span class="ch-name">{% if is_event_channel(row.channel) %}<svg class="guide-event-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Event channel" title="Event channel"><rect x="2" y="3.5" width="12" height="10.5" rx="1.5"/><path d="M5 2v3M11 2v3M2 7h12M5 10h2"/></svg>{% endif %}{{ row.channel.name }}{% if not row.is_enabled %} <span class="ch-disabled-tag">disabled</span>{% endif %}</span></div><div class="programs-track" data-channel-id="{{ row.channel.id }}"></div></div>
+          {%- endfor %}
           </div>
-          {% endfor %}
 
           {% if not guide_rows %}
           <div style="padding: 2rem; text-align: center; color: var(--text-muted); font-size: 0.9rem;">
@@ -1063,6 +1068,15 @@
       const prog = currentBlock ? extractProgData(currentBlock) : null;
       openGuideModal(channelId, prog);
     }
+    // One listener for every channel cell (rows carry no onclick). The drag
+    // guard on #guide-outer swallows post-drag clicks in the capture phase,
+    // so they never reach this.
+    document.getElementById('guide-rows')?.addEventListener('click', e => {
+      const cell = e.target.closest('.ch-cell');
+      if (!cell) return;
+      const row = cell.closest('.guide-row');
+      openGuideChannelModal(parseInt(row.dataset.channelId, 10), row);
+    });
 
     // ── Open modal: program block click ──────────────────────────────
     function openGuideProgModal(el) {

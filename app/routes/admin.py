@@ -1502,7 +1502,7 @@ def guide():
 
     q = Channel.query.options(load_only(
         Channel.id, Channel.name, Channel.logo_url, Channel.number, Channel.source_id,
-        Channel.is_enabled,
+        Channel.is_enabled, Channel.tags,  # tags: is_event_channel() in the template
     )).filter(Channel.is_active == True)
     q = channels_for_ui(q)
     if state == 'enabled':
