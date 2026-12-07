@@ -2381,6 +2381,11 @@ _NETWORK_CATEGORIES: dict[str, str] = {
     'pursuit channel': 'Outdoors', 'rfd hd tv': 'Outdoors', 'rfd-tv': 'Outdoors',
     'shop lc': 'Shopping', 'cleo tv': 'Lifestyle', 'bob ross channel': 'Lifestyle',
     'arirang tv': 'International',
+    # General entertainment, where some sources say Lifestyle, Movies, etc.
+    'bravo': 'Entertainment', 'e!': 'Entertainment', 'lifetime': 'Entertainment',
+    'pop': 'Entertainment', 'tv one': 'Entertainment', 'fox soul': 'Entertainment',
+    'freeform': 'Entertainment', 'ryan trahan': 'Entertainment',
+    'mi raza canal': 'Entertainment',
 }
 
 # DirecTV local stations: "Los Angeles 7 KABC (ABC) HD".
