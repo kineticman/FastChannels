@@ -205,9 +205,26 @@ _NVIDIA_LIB_GLOBS = ('/usr/lib/wsl/lib/libnvidia-encode.so*', '/usr/lib/wsl/driv
 
 def nvidia_lib_paths() -> list[str]:
     """Every libnvidia-encode found on disk, registered with ldconfig or not. For
-    diagnostics only: detection goes by nvidia_libs(), which is what FFmpeg loads."""
+    detection on Windows and for nvidia_env(), which points FFmpeg at unregistered ones."""
     import glob
     return sorted({p for g in _NVIDIA_LIB_GLOBS for p in glob.glob(g)})
+
+
+def nvidia_env() -> dict:
+    """Extra environment FFmpeg needs to load NVENC: {} normally. Docker Desktop
+    4.102 (NVIDIA Container Toolkit 1.20) mounts the Windows driver store under
+    /usr/lib/wsl/drivers without registering it with ldconfig (forum #4288), so
+    FFmpeg's dlopen of libnvidia-encode.so.1 / libcuda.so.1 fails. Point the
+    loader at the folders the libraries are in, WSL's own lib dir first (libcuda
+    there forwards to the driver store and needs libdxcore beside it)."""
+    if 'libnvidia-encode.so.1' in nvidia_libs():
+        return {}
+    dirs = [os.path.dirname(p) for p in nvidia_lib_paths()]
+    if not dirs:
+        return {}
+    if os.path.isdir(WSL_LIB_DIR):
+        dirs.insert(0, WSL_LIB_DIR)
+    return {'LD_LIBRARY_PATH': ':'.join(dict.fromkeys(dirs))}
 
 
 def gpu_signs() -> list[str]:
@@ -247,10 +264,11 @@ def nvidia_present() -> bool:
     """An NVIDIA GPU handed to the container (runtime: nvidia, --gpus or a compose
     device reservation). Linux creates /dev/nvidiactl. Docker Desktop on Windows
     doesn't (the GPU comes through /dev/dxg) and may leave NVIDIA_VISIBLE_DEVICES
-    unset or 'void', so there the injected driver libraries are the sign."""
+    unset or 'void', so there the injected driver libraries are the sign, registered
+    with ldconfig or not (nvidia_env() covers the unregistered case)."""
     if os.path.exists('/dev/nvidiactl') or nvidia_visible_devices():
         return True
-    return os.path.exists('/dev/dxg') and bool(nvidia_libs())
+    return os.path.exists('/dev/dxg') and bool(nvidia_libs() or nvidia_lib_paths())
 
 
 _PCI_VENDORS = {'0x8086': 'Intel', '0x1002': 'AMD', '0x10de': 'NVIDIA'}

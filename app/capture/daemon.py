@@ -52,7 +52,7 @@ from . import (CHROME_BIN, DAEMON_HOST, DAEMON_PORT, PROFILES_DIR, HOME_DIR,
                deb_arch, docker_desktop_vm, no_gpu_reason,
                STARTUP_PRESETS, SITE_SOURCES, SITE_STREAM_LIMITS, site_stream_limit,
                WSL_MESA_MIN_MAJOR, WSL_VAAPI_ENV, wsl_gpu, wsl_libs_present,
-               nvidia_libs, nvidia_present, nvidia_lib_paths, gpu_signs,
+               nvidia_libs, nvidia_present, nvidia_lib_paths, nvidia_env, gpu_signs,
                read_gpu_last_good, write_gpu_last_good)
 from . import installer, pageurl, sites
 
@@ -280,7 +280,9 @@ def _trace_add(video_args: list[str], ok: bool, stderr: str, env: dict | None = 
     lines = [l for l in (stderr or '').splitlines() if l.strip()]
     # The driver override goes last: callers match tests by how they start.
     driver = (env or {}).get('LIBVA_DRIVER_NAME')
-    _trace.append({'test': ' '.join(video_args) + (f'  [LIBVA_DRIVER_NAME={driver}]' if driver else ''), 'ok': ok, 'output': '\n'.join(lines[-25:])[-3000:]})
+    libs = (env or {}).get('LD_LIBRARY_PATH') if not driver else None
+    _trace.append({'test': ' '.join(video_args) + (f'  [LIBVA_DRIVER_NAME={driver}]' if driver else '')
+                   + (f'  [LD_LIBRARY_PATH={libs}]' if libs else ''), 'ok': ok, 'output': '\n'.join(lines[-25:])[-3000:]})
 
 
 def _try_encoder(uid: int, gid: int, groups: list[int], video_args: list[str],
@@ -438,10 +440,12 @@ def _detect_encoder(uid: int, gid: int, setting: str) -> dict:
         logger.debug('[capture] VA-API encode test ffmpeg output:\n%s', err)
     if nvidia_present():
         groups = _nvidia_gids()
-        ok, err = _try_encoder(uid, gid, groups, _session_test_args({'kind': 'nvenc'}))
+        nv_env = nvidia_env()
+        ok, err = _try_encoder(uid, gid, groups, _session_test_args({'kind': 'nvenc'}), extra_env=nv_env)
         if ok:
-            logger.info('[capture] GPU encoding on NVIDIA (NVENC, experimental)')
-            return {'kind': 'nvenc', 'driver': 'NVIDIA NVENC', 'groups': groups, 'reason': ''}
+            logger.info('[capture] GPU encoding on NVIDIA (NVENC, experimental%s)',
+                        f', libraries from {nv_env["LD_LIBRARY_PATH"]}' if nv_env else '')
+            return {'kind': 'nvenc', 'driver': 'NVIDIA NVENC', 'groups': groups, 'reason': '', 'env': nv_env}
         reasons.append(f'NVIDIA encode test failed: {_nvenc_reason(err)}')
         logger.warning('[capture] NVENC encode test failed, using CPU: %s', _nvenc_reason(err))
     if not reasons:
@@ -1095,13 +1099,12 @@ def _nvidia_facts(nv: bool, on_wsl: bool) -> list[dict]:
                  + f' · libraries: {", ".join(libs) or "none"}'
                  + f' · NVIDIA_VISIBLE_DEVICES={env("NVIDIA_VISIBLE_DEVICES") or "unset"}'
                  + f' · capabilities={env("NVIDIA_DRIVER_CAPABILITIES") or "unset"}')]
-    # The encode library present on disk but not registered: FFmpeg can't load it,
-    # so NVIDIA is missed even though the runtime did hand the driver over.
+    # The encode library present on disk but not registered (Docker Desktop 4.102's
+    # driver-store mount): FFmpeg only finds it through nvidia_env()'s LD_LIBRARY_PATH.
     if on_disk and 'libnvidia-encode.so.1' not in libs:
-        out.append(_fact('NVIDIA libraries on disk', 'warn',
-                         f'{", ".join(on_disk[:3])}: found, but not registered with ldconfig, so FFmpeg '
-                         "can't load it and the NVIDIA GPU isn't used. The container runtime mounted the "
-                         'driver somewhere new; copy this report when asking for help.'))
+        out.append(_fact('NVIDIA libraries on disk', 'info',
+                         f'{", ".join(on_disk[:3])}: not registered with ldconfig (Docker Desktop 4.102+), '
+                         f'so FFmpeg is pointed at them with LD_LIBRARY_PATH={nvidia_env().get("LD_LIBRARY_PATH", "")}'))
     elif on_disk:
         out.append(_fact('NVIDIA libraries on disk', 'info', ', '.join(on_disk[:3])))
     if nv or on_disk:
@@ -1263,7 +1266,7 @@ def _self_help(facts: list[dict], enc: dict, setting: str, on_wsl: bool, node: s
             add('NVIDIA: the video capability is missing',
                 ['The encoder is only available inside the container when NVIDIA_DRIVER_CAPABILITIES includes video. '
                  'Set it and recreate the container:'], '    environment:\n      - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility')
-        elif not os.path.exists('/dev/nvidiactl') and not nvidia_libs():
+        elif not os.path.exists('/dev/nvidiactl') and not nvidia_libs() and not nvidia_lib_paths():
             add('NVIDIA: the GPU was not passed in',
                 ['Install the NVIDIA Container Toolkit (Linux) or a current NVIDIA driver (Windows) and add the NVIDIA settings '
                  'to the service.'], _NVIDIA_COMPOSE_WSL if on_wsl else _NVIDIA_COMPOSE_LINUX)
