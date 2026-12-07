@@ -459,6 +459,103 @@ async function saveFcPlayerAh4cSettings() {
   }
 }
 
+// ADBTuner card (app/templates/admin/bridge/adbtuner.html, app/adbtuner.py).
+async function saveAdbtunerToggle() {
+  const enabled = document.getElementById('adbtuner-enabled').checked;
+  // Reload: the method's state, the rail and the Feeds playlists depend on it.
+  if (await saveSettings({adbtuner_enabled: enabled}, 'adbtuner-status')) setTimeout(() => location.reload(), 700);
+}
+
+async function saveAdbtunerSettings() {
+  const body = {adbtuner_url: document.getElementById('adbtuner-url').value.trim() || null};
+  const key = document.getElementById('adbtuner-api-key').value.trim();
+  const clear = document.getElementById('adbtuner-api-key-clear');
+  if (key) body.adbtuner_api_key = key;
+  else if (clear && clear.checked) body.adbtuner_api_key = null;
+  if (await saveSettings(body, 'adbtuner-status')) setTimeout(() => location.reload(), 700);
+}
+
+async function setUpAdbtuner() {
+  const status = document.getElementById('adbtuner-setup-status');
+  const btn = document.getElementById('adbtuner-setup-btn');
+  status.className = 'save-status';
+  status.textContent = 'Setting up ADBTuner…';
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/settings/adbtuner/setup', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({fastchannels_url: document.getElementById('adbtuner-fastchannels-url').value.trim()}),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.ok) throw new Error(data.message || `HTTP ${r.status}`);
+    const count = Number(data.channel_count) || 0;
+    status.className = 'save-status ok';
+    status.textContent = `✓ Done. ADBTuner list ${data.list_id} has ${count} channel${count === 1 ? '' : 's'}.`
+      + (data.last_fetch_error ? ` ADBTuner reported: ${data.last_fetch_error}` : '');
+    setTimeout(() => location.reload(), 1800);
+  } catch (e) {
+    status.className = 'save-status error';
+    status.textContent = '✕ ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function loadAdbtunerStatus() {
+  const grid = document.getElementById('adbtuner-tuners');
+  if (!grid) return;
+  const summary = document.getElementById('adbtuner-summary');
+  summary.textContent = 'Checking…';
+  let data;
+  try {
+    data = await (await fetch('/api/settings/adbtuner/status')).json();
+  } catch (e) {
+    data = {ok: false, message: "Couldn't load ADBTuner's tuners."};
+  }
+  grid.replaceChildren();
+  if (!data.ok) {
+    summary.textContent = data.message || 'Unavailable';
+    return;
+  }
+  const tuners = data.tuners || [];
+  const list = data.list;
+  let text = `${tuners.length} tuner${tuners.length === 1 ? '' : 's'}`;
+  if (list) text += ` · list ${list.id}: ${list.channel_count} channel${list.channel_count === 1 ? '' : 's'}`;
+  if (list && list.last_fetch_error) text += ` · last fetch failed: ${list.last_fetch_error}`;
+  if (data.list_missing) text += ' · the FastChannels list is gone from ADBTuner: run setup again';
+  summary.textContent = text;
+  if (!tuners.length) {
+    const empty = document.createElement('div');
+    empty.className = 'fc-devices-empty';
+    empty.textContent = 'ADBTuner has no tuners yet. Add them in ADBTuner.';
+    grid.appendChild(empty);
+    return;
+  }
+  for (const t of tuners) {
+    const card = document.createElement('div');
+    card.className = 'fc-device';
+    card.innerHTML = '<div class="fc-device-head"><span class="fc-device-dot" aria-hidden="true"></span><div class="fc-device-ident"><div class="fc-device-name"></div><div class="fc-device-sub"></div></div></div><dl class="fc-device-facts"></dl>';
+    card.querySelector('.fc-device-name').textContent = t.name || `Tuner ${t.id}`;
+    card.querySelector('.fc-device-sub').textContent = t.device || 'No device address';
+    const facts = card.querySelector('.fc-device-facts');
+    for (const [label, value] of [['Encoder', t.encoder], ['Priority', t.priority]]) {
+      if (value === null || value === undefined || value === '') continue;
+      const dt = document.createElement('dt');
+      dt.textContent = label;
+      const dd = document.createElement('dd');
+      dd.textContent = String(value);
+      facts.append(dt, dd);
+    }
+    grid.appendChild(card);
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const grid = document.getElementById('adbtuner-tuners');
+  if (grid && grid.dataset.load) loadAdbtunerStatus();
+});
+
 async function saveAh4cCaptureFallover() {
   const enabled = document.getElementById('ah4c-capture-fallover').checked;
   await saveSettings({ah4c_capture_fallover: enabled}, 'ah4c-capture-fallover-status');

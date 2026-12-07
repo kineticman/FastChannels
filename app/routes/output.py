@@ -882,6 +882,80 @@ def feed_m3u_fc_player_ah4c_mixed(slug):
     return _feed_bridge_mixed_artifact(slug, 'fc-player-ah4c', 'FastChannels Player ah4c')
 
 
+def _adbtuner_bridge_ready() -> bool:
+    """ADBTuner's DVR playlists need the method on and Set up done (the list id)."""
+    from .. import fc_player_bridge
+    return fc_player_bridge.adbtuner_bridge_active()
+
+
+def _adbtuner_not_configured():
+    return Response(
+        'ADBTuner is not turned on or not set up. Set it up on the Bridge page.\n',
+        status=409,
+        mimetype='text/plain',
+    )
+
+
+@output_bp.route('/m3u/fc-player/adbtuner-source')
+def m3u_fc_player_adbtuner_source():
+    """The playlist ADBTuner's passthrough list polls (app/adbtuner.py): every
+    bridge channel, both guide types, at its /play/fc-player/... URL. ADBTuner
+    keys each channel on its channel-id and serves it at
+    /stream/passthrough/<list_id>/<channel-id>; the DVR uses the ADBTuner
+    playlists below, not this one. Built live if the artifact isn't there yet,
+    because ADBTuner fetches it while Set up creates the list."""
+    from ..models import AppSettings
+    settings = AppSettings.get()
+    if not (settings.bridge_enabled and settings.fc_player_bridge_enabled
+            and settings.effective_adbtuner_url()):
+        return _adbtuner_not_configured()
+    path = _artifact('master-fc-player-adbtuner-source-m3u', ext='m3u')
+    if path is None:
+        return Response(generate_fc_player_m3u({}, base_url=public_base_url(), gracenote=None),
+                        mimetype='application/x-mpegurl')
+    return _send_feed_artifact(path, mimetype='application/x-mpegurl',
+                               download_name='fastchannels-adbtuner-source.m3u')
+
+
+def _feed_adbtuner_artifact(slug: str, key: str, filename: str):
+    feed = Feed.query.filter_by(slug=slug, is_enabled=True).first_or_404()
+    path = _artifact(f'feed-{slug}-{key}', ext='m3u')
+    if path is None:
+        return Response(
+            f'FastChannels Player ADBTuner M3U artifact for {feed.slug} is warming. Retry shortly.',
+            status=503,
+            mimetype='text/plain',
+            headers={'Retry-After': '15'},
+        )
+    return _send_feed_artifact(path, mimetype='application/x-mpegurl', download_name=filename)
+
+
+@output_bp.route('/feeds/<slug>/m3u/fc-player/adbtuner')
+def feed_m3u_fc_player_adbtuner(slug):
+    """ADBTuner-routed FastChannels Player bridge M3U for a feed: every entry is
+    ADBTuner's /stream/passthrough/... URL. Pair with /feeds/<slug>/epg.xml."""
+    if not _adbtuner_bridge_ready():
+        return _adbtuner_not_configured()
+    return _feed_adbtuner_artifact(slug, 'fc-player-adbtuner-m3u', f'{slug}-fc-player-adbtuner.m3u')
+
+
+@output_bp.route('/feeds/<slug>/m3u/fc-player/adbtuner/gracenote')
+def feed_m3u_fc_player_adbtuner_gracenote(slug):
+    """Gracenote half of the ADBTuner-routed bridge M3U (split guide mode)."""
+    if not _adbtuner_bridge_ready():
+        return _adbtuner_not_configured()
+    return _feed_adbtuner_artifact(slug, 'fc-player-adbtuner-gracenote-m3u',
+                                   f'{slug}-fc-player-adbtuner-gracenote.m3u')
+
+
+@output_bp.route('/feeds/<slug>/m3u/fc-player/adbtuner/mixed')
+def feed_m3u_fc_player_adbtuner_mixed(slug):
+    """Mixed-guide ADBTuner-routed bridge M3U for a feed. Pair with /feeds/<slug>/epg.xml."""
+    if not _adbtuner_bridge_ready():
+        return _adbtuner_not_configured()
+    return _feed_bridge_mixed_artifact(slug, 'fc-player-adbtuner', 'FastChannels Player ADBTuner')
+
+
 @output_bp.route('/feeds/<slug>/m3u/combined/ah4c')
 def feed_m3u_combined_ah4c(slug):
     """Whole feed in one playlist: mixed-guide standard channels plus the bridge

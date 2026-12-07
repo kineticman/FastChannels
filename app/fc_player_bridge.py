@@ -359,6 +359,19 @@ def ah4c_capture_configured(settings=None) -> bool:
     )
 
 
+def adbtuner_capture_configured(settings=None) -> bool:
+    """Whether the ADBTuner Capture path is usable: the method is on, and Set up
+    has created the passthrough list whose id the ADBTuner playlists need. Like
+    ah4c, ADBTuner passes the device's address on every tune (?adb=), so no saved
+    device IP is needed."""
+    settings = settings or AppSettings.get()
+    return bool(
+        settings.fc_player_bridge_enabled
+        and settings.effective_adbtuner_url()
+        and settings.adbtuner_list_id
+    )
+
+
 EXTERNAL_PLAYER_TOKEN_ENV = 'FC_EXTERNAL_PLAYER_TOKEN'
 
 
@@ -397,11 +410,12 @@ def external_player_configured(settings=None) -> bool:
 
 def hardware_capture_configured(settings=None) -> bool:
     """Whether any hardware capture path can actually accept a tune: HDMI
-    Capture or ah4c through our adb trigger, or an external tuner launching the
-    Player itself. Counting the external tuner keeps DRM channels active and
-    marked for bridge output on installs that have no adb device at all."""
+    Capture, ah4c or ADBTuner through our adb trigger, or an external tuner
+    launching the Player itself. Counting the external tuner keeps DRM channels
+    active and marked for bridge output on installs that have no adb device at all."""
     settings = settings or AppSettings.get()
     return (hdmi_capture_configured(settings) or ah4c_capture_configured(settings)
+            or adbtuner_capture_configured(settings)
             or external_player_configured(settings))
 
 
@@ -415,6 +429,12 @@ def hdmi_bridge_active(settings=None) -> bool:
     """Whether the global policy and fixed HDMI Capture path are both on."""
     settings = settings or AppSettings.get()
     return bool(settings.bridge_enabled and hdmi_capture_configured(settings))
+
+
+def adbtuner_bridge_active(settings=None) -> bool:
+    """Whether the global policy and usable ADBTuner Capture path are both on."""
+    settings = settings or AppSettings.get()
+    return bool(settings.bridge_enabled and adbtuner_capture_configured(settings))
 
 
 def ah4c_bridge_active(settings=None) -> bool:

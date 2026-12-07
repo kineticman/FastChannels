@@ -4061,9 +4061,12 @@ def play_fc_player_bridge(source_name: str, channel_id: str):
         channel_key=f'{source_name}:{channel_id}',
         adb_address=adb_override,
     )
-    if adb_override and request.args.get('retune') != '1':
-        # ?adb= means ah4c's bmitune.sh made this call; remember which script set
-        # it's running so the Bridge page can flag tuners that need a re-export.
+    via_adbtuner = request.args.get('via') == 'adbtuner'
+    if adb_override and request.args.get('retune') != '1' and not via_adbtuner:
+        # ?adb= without via=adbtuner means ah4c's bmitune.sh made this call;
+        # remember which script set it's running so the Bridge page can flag
+        # tuners that need a re-export. ADBTuner's configuration (app/adbtuner.py)
+        # sends via=adbtuner and has no script set.
         from ..ah4c_export import SCRIPTS_VERSION_RE
         from ..bridge_devices import note_ah4c_scripts_version
         reported = (request.args.get('scripts') or '').strip()
@@ -4073,8 +4076,12 @@ def play_fc_player_bridge(source_name: str, channel_id: str):
         getattr(g, 'request_id', '-'), _client_ip(), source_name, channel_id, channel.name,
         log_numbers(channel),
         adb_override or 'default', triggered,
-        'encoder' if encoder_url else 'ah4c (trigger-only)',
+        'adbtuner (trigger-only)' if via_adbtuner else 'encoder' if encoder_url else 'ah4c (trigger-only)',
     )
+    if via_adbtuner:
+        # ADBTuner relays its own encoder and confirms playback itself (focus,
+        # then an active video decoder); it only needs the trigger acknowledged.
+        return Response('', status=204)
     if encoder_url:
         return redirect(encoder_url, 302)
     # ah4c-only setup: ah4c is already relaying its own HDMI capture and calls this

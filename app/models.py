@@ -538,6 +538,10 @@ class AppSettings(db.Model):
     ah4c_capture_fallover         = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # play_auto: send a tune to Built-in Capture when every ah4c tuner is busy (app/ah4c_routing.py)
     external_player_enabled       = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))  # Bridge → External tuners: /api/external-player/v1 for tuners like APITuner (app/routes/external_player.py)
     external_player_token         = db.Column(db.Text, nullable=True)  # bearer token for that API, generated when it's turned on; FC_EXTERNAL_PLAYER_TOKEN overrides it
+    adbtuner_enabled              = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))  # Bridge → ADBTuner: ADBTuner manages the devices and encoders and calls /play/fc-player/...?adb= (app/adbtuner.py)
+    adbtuner_url                  = db.Column(db.Text, nullable=True)  # ADBTuner's base URL, e.g. http://192.168.1.30:7968
+    adbtuner_api_key              = db.Column(db.Text, nullable=True)  # ADBTuner's API key (x-api-key), only needed when its authentication is on
+    adbtuner_list_id              = db.Column(db.Integer, nullable=True)  # id of the passthrough list Set up created in ADBTuner; part of every ADBTuner stream URL
     # JSON snapshot of the Fire TV's display settings immediately before FastChannels
     # first applies its headless preset. Lets the Device Controls modal restore the
     # user's own values instead of guessing what “normal” means for their device.
@@ -670,6 +674,13 @@ class AppSettings(db.Model):
             return None
         value = (self.fc_player_bridge_ah4c_url or '').strip().rstrip('/')
         return value or self.env_fc_player_bridge_ah4c_url()
+
+    def effective_adbtuner_url(self) -> str | None:
+        """ADBTuner's base URL, None unless the ADBTuner method is on (same
+        contract as effective_fc_player_bridge_ah4c_url)."""
+        if not self.adbtuner_enabled:
+            return None
+        return (self.adbtuner_url or '').strip().rstrip('/') or None
 
     _DEFAULT_GRACENOTE_MAP_URL = (
         'https://gist.githubusercontent.com/kineticman/'

@@ -406,19 +406,32 @@ def app_settings():
             row.external_player_enabled = bool(data['external_player_enabled'])
             if row.external_player_enabled and not (row.external_player_token or '').strip():
                 row.external_player_token = fc_player_bridge.new_external_player_token()
-        # Both hardware methods run through the FastChannels Player app, so switching
+        if 'adbtuner_enabled' in data:
+            row.adbtuner_enabled = bool(data['adbtuner_enabled'])
+        if 'adbtuner_url' in data:
+            new_url = _normalize_server_url(data['adbtuner_url'], default_port=None)
+            if (new_url or '') != (row.adbtuner_url or ''):
+                # A list id belongs to one ADBTuner; Set up makes one on the new one.
+                row.adbtuner_list_id = None
+            row.adbtuner_url = new_url
+        if 'adbtuner_api_key' in data:
+            row.adbtuner_api_key = (data['adbtuner_api_key'] or '').strip() or None
+        # The hardware methods run through the FastChannels Player app, so switching
         # either one on switches the shared hardware-capture toggle on with it — a
         # method toggle that silently does nothing is the trap this avoids. Turning
         # hardware capture off still leaves the method toggles as they were.
-        if ((data.get('fc_player_hdmi_enabled') is True or data.get('fc_player_ah4c_enabled') is True)
+        if ((data.get('fc_player_hdmi_enabled') is True or data.get('fc_player_ah4c_enabled') is True
+                or data.get('adbtuner_enabled') is True)
                 and not row.fc_player_bridge_enabled):
             row.fc_player_bridge_enabled = True
             bridge_mode_changed = True
         # ...and the reverse: with both switched off nothing uses the Player through
         # adb, so the shared flag goes off too. The Bridge page has no separate master
         # switch any more; the method toggles are the whole story.
-        if (('fc_player_hdmi_enabled' in data or 'fc_player_ah4c_enabled' in data)
+        if (('fc_player_hdmi_enabled' in data or 'fc_player_ah4c_enabled' in data
+             or 'adbtuner_enabled' in data)
                 and not row.fc_player_bridge_hdmi_enabled and not row.fc_player_bridge_ah4c_enabled
+                and not row.adbtuner_enabled
                 and row.fc_player_bridge_enabled):
             row.fc_player_bridge_enabled = False
             bridge_mode_changed = True
@@ -472,6 +485,10 @@ def app_settings():
         'fc_player_ah4c_enabled': bool(row.fc_player_bridge_ah4c_enabled),
         'fc_player_ah4c_url': row.fc_player_bridge_ah4c_url or '',
         'ah4c_capture_fallover': bool(row.ah4c_capture_fallover),
+        'adbtuner_enabled': bool(row.adbtuner_enabled),
+        'adbtuner_url': row.adbtuner_url or '',
+        'adbtuner_api_key_set': bool((row.adbtuner_api_key or '').strip()),
+        'adbtuner_list_id': row.adbtuner_list_id,
         **_external_player_state(row),
         'channels_dvr_url_source': 'db' if (row.channels_dvr_url or '').strip() else ('env' if row.env_channels_dvr_url() is not None else 'unset'),
         'public_base_url_source': 'db' if (row.public_base_url or '').strip() else ('env' if row.effective_public_base_url() else 'unset'),
@@ -1337,6 +1354,52 @@ def get_ah4c_activity():
         return jsonify({'ok': False, 'message': 'ah4c returned invalid status data.'}), 502
     except _req.RequestException:
         return jsonify({'ok': False, 'message': 'Could not reach ah4c. Check its server URL and availability.'}), 502
+
+
+@settings_bp.route('/settings/adbtuner/setup', methods=['POST'])
+def adbtuner_setup():
+    """Install the FastChannels Player configuration in ADBTuner and create (or
+    update) the passthrough list that polls our bridge playlist (app/adbtuner.py).
+    Safe to run again: it replaces the configuration and keeps the list's id."""
+    from .. import adbtuner
+    data = request.get_json(force=True) or {}
+    fastchannels_url = _normalize_server_url(data.get('fastchannels_url'))
+    row = AppSettings.get()
+    if not row.adbtuner_enabled:
+        return jsonify({'ok': False, 'message': 'Turn ADBTuner on first.'}), 400
+    if not (row.adbtuner_url or '').strip():
+        return jsonify({'ok': False, 'message': 'Save the ADBTuner URL first.'}), 400
+    if not fastchannels_url:
+        return jsonify({'ok': False, 'message': 'Enter the FastChannels address ADBTuner should use.'}), 400
+    hardware_capture_was_active = fc_player_bridge.hardware_bridge_active(row)
+    # ADBTuner fetches the bridge playlist while the list is created, and that
+    # playlist only exists with hardware capture on (turning the method on did that).
+    row.fc_player_bridge_enabled = True
+    db.session.commit()
+    try:
+        result = adbtuner.set_up(row, fastchannels_url)
+    except adbtuner.AdbtunerError as e:
+        return jsonify({'ok': False, 'message': str(e)}), 502
+    row = AppSettings.get()
+    if hardware_capture_was_active != fc_player_bridge.hardware_bridge_active(row):
+        _reconcile_drm_bridge_mode()
+        db.session.commit()
+    _invalidate_and_refresh_xml()
+    return jsonify({'ok': True, **result})
+
+
+@settings_bp.route('/settings/adbtuner/status', methods=['GET'])
+def adbtuner_status():
+    """ADBTuner's tuners and our passthrough list, for the Bridge card."""
+    from .. import adbtuner
+    row = AppSettings.get()
+    if not (row.adbtuner_url or '').strip():
+        # Not an error: the card asks before a URL is saved.
+        return jsonify({'ok': False, 'message': 'Save the ADBTuner URL to see its tuners.'})
+    try:
+        return jsonify({'ok': True, **adbtuner.status(row)})
+    except adbtuner.AdbtunerError as e:
+        return jsonify({'ok': False, 'message': str(e)}), 502
 
 
 @settings_bp.route('/fc-player/heartbeat', methods=['POST'])

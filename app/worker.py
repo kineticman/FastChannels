@@ -1915,6 +1915,13 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
         fc_player_ready = _fc_player_bridge.hdmi_bridge_active(_settings)
         ah4c_url = ((_settings.effective_fc_player_bridge_ah4c_url() or '').strip().rstrip('/')
                     if _fc_player_bridge.ah4c_bridge_active(_settings) else '')
+        # ADBTuner: the playlist it polls exists as soon as the method is on (Set up
+        # needs it to create the list); the DVR playlists also need that list's id.
+        adbtuner_source_ready = bool(_settings.bridge_enabled and _settings.fc_player_bridge_enabled
+                                     and _settings.effective_adbtuner_url())
+        adbtuner_url = (_settings.effective_adbtuner_url() or ''
+                        if _fc_player_bridge.adbtuner_bridge_active(_settings) else '')
+        adbtuner_kw = {'adbtuner_base_url': adbtuner_url, 'adbtuner_list_id': _settings.adbtuner_list_id}
         # Built-in capture add-on: installed, switched on, and Bridge mode on.
         capture_ready = bool(_settings.bridge_enabled) and _capture.is_active()
         m3u_artifacts: list[tuple[str, Callable]] = [
@@ -1938,6 +1945,11 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
             m3u_artifacts.append((
                 'master-capture-m3u',
                 lambda fp: fp.write(generate_capture_m3u({}, base_url=base_url)),
+            ))
+        if adbtuner_source_ready:
+            m3u_artifacts.append((
+                'master-fc-player-adbtuner-source-m3u',
+                lambda fp: fp.write(generate_fc_player_m3u({}, base_url=base_url, gracenote=None)),
             ))
         if ah4c_url:
             m3u_artifacts.append((
@@ -2061,6 +2073,13 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
                         generate_fc_player_m3u(filters, base_url=base_url, ah4c_base_url=ah4c_url, **std_kw)
                     ),
                 ))
+            if adbtuner_url:
+                m3u_artifacts.append((
+                    f'feed-{feed.slug}-fc-player-adbtuner-m3u',
+                    lambda fp, filters=filters, std_kw=std_kw: fp.write(
+                        generate_fc_player_m3u(filters, base_url=base_url, **adbtuner_kw, **std_kw)
+                    ),
+                ))
             # Mixed guide mode: one bridge playlist per method instead of a
             # standard + Gracenote pair (see generate_mixed_m3u).
             if (feed.guide_mode or 'split') == 'mixed':
@@ -2110,6 +2129,14 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
                                                    ah4c_base_url=ah4c_url, **std_kw)
                         ),
                     ))
+                if adbtuner_url:
+                    m3u_artifacts.append((
+                        f'feed-{feed.slug}-fc-player-adbtuner-mixed-m3u',
+                        lambda fp, filters=filters, std_kw=std_kw: fp.write(
+                            generate_fc_player_m3u(filters, base_url=base_url, gracenote=None,
+                                                   **adbtuner_kw, **std_kw)
+                        ),
+                    ))
             # Gracenote halves only exist for split guide mode: a mixed-mode feed's
             # DVR sources use the mixed playlists, so building these is wasted work.
             if (feed.guide_mode or 'split') != 'mixed':
@@ -2148,6 +2175,13 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
                         f'feed-{feed.slug}-fc-player-ah4c-gracenote-m3u',
                         lambda fp, filters=filters, gn_kw=gn_kw: fp.write(
                             generate_fc_player_m3u(filters, base_url=base_url, gracenote=True, ah4c_base_url=ah4c_url, **gn_kw)
+                        ),
+                    ))
+                if adbtuner_url:
+                    m3u_artifacts.append((
+                        f'feed-{feed.slug}-fc-player-adbtuner-gracenote-m3u',
+                        lambda fp, filters=filters, gn_kw=gn_kw: fp.write(
+                            generate_fc_player_m3u(filters, base_url=base_url, gracenote=True, **adbtuner_kw, **gn_kw)
                         ),
                     ))
 

@@ -815,7 +815,7 @@
       {% set bridged_total = split.get('bridged_count', 0) %}
       {% set android_bridge_total = split.get('drm_bridge_count', 0) + split.get('drm_bridge_gracenote_count', 0) %}
       {% set capture_total = split.get('capture_count', 0) + split.get('capture_gracenote_count', 0) %}
-      {% set any_bridge = prismcast_enabled or fc_player_enabled or fc_player_ah4c_configured or capture_enabled %}
+      {% set any_bridge = prismcast_enabled or fc_player_enabled or fc_player_ah4c_configured or adbtuner_configured or capture_enabled %}
       {% set bridge_only_feed = standard_total == 0 and bridged_total > 0 %}
       {# The bridge lane shows whenever the feed has bridge channels, and on an empty
          feed too: an events-only feed sits at 0/0 between games and shouldn't lose
@@ -874,6 +874,7 @@
             <p class="lane-sub">{% if bridge_only_feed %}This feed's channels play through a capture bridge. Pick the one you use.{% else %}Add this <em>as well as</em> the standard playlist. Pick the bridge you use.{% endif %}</p>
             <div class="bridge-tabs" role="tablist">
               {% if fc_player_ah4c_configured %}<button type="button" role="tab" class="bridge-tab" data-bridge="ah4c" onclick="selectBridgeTab(this)">ah4c <span class="tab-n">{{ android_bridge_total }}</span></button>{% endif %}
+              {% if adbtuner_configured %}<button type="button" role="tab" class="bridge-tab" data-bridge="adbtuner" onclick="selectBridgeTab(this)">ADBTuner <span class="tab-n">{{ android_bridge_total }}</span></button>{% endif %}
               {% if fc_player_enabled %}<button type="button" role="tab" class="bridge-tab" data-bridge="hdmi" onclick="selectBridgeTab(this)">Single-port <span class="tab-n">{{ android_bridge_total }}</span></button>{% endif %}
               {% if capture_enabled %}<button type="button" role="tab" class="bridge-tab" data-bridge="capture" onclick="selectBridgeTab(this)">Built-in <span class="tab-n">{{ capture_total }}</span></button>{% endif %}
               {% if prismcast_enabled %}<button type="button" role="tab" class="bridge-tab" data-bridge="prismcast" onclick="selectBridgeTab(this)">PrismCast <span class="tab-n">{{ bridged_total }}</span></button>{% endif %}
@@ -911,6 +912,21 @@
                 <p class="help">Replaces the standard source plus the ah4c one. ah4c turns a tune away when all its tuners are busy, so no stream limit is needed. Registered as MPEG-TS.</p>
               </div>
               {% endif %}
+            </div>
+            {% endif %}
+
+            {% if adbtuner_configured %}
+            <div class="bridge-panel" data-bridge="adbtuner" role="tabpanel">
+              <div class="feed-urls">
+                {% if mixed_guide %}
+                {{ url_chip('ADBTuner Mixed (' ~ android_bridge_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player/adbtuner/mixed') }}
+                {% else %}
+                {{ url_chip('ADBTuner (' ~ split.get('drm_bridge_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player/adbtuner') }}
+                {% if split.get('drm_bridge_gracenote_count', 0) %}{{ url_chip('ADBTuner Gracenote (' ~ split.get('drm_bridge_gracenote_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player/adbtuner/gracenote') }}{% endif %}
+                {% endif %}
+                {{ url_chip('EPG', base_url ~ feed_epg_path) }}
+              </div>
+              <p class="help">FastChannels Player across ADBTuner's tuners, several streams at once. Each channel points at ADBTuner's <code>/stream/passthrough/...</code>. Add it to Channels DVR as an MPEG-TS custom source with the EPG above. Same channels as ah4c and single-port: if you use more than one, import only one.</p>
             </div>
             {% endif %}
 

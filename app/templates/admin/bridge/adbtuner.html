@@ -1,0 +1,58 @@
+<!-- ADBTuner card (issue #120): app/adbtuner.py -->
+<div class="source-card bridge-panel-card" id="bridge-card-adbtuner">
+  <div class="source-body open">
+    <div class="fields-grid" style="max-width:640px">
+      <div class="field field-full">
+        <label for="adbtuner-url">ADBTuner URL</label>
+        <input type="text" id="adbtuner-url" placeholder="http://192.168.1.30:7968" value="{{ adbtuner_url }}">
+        <div class="help">Where ADBTuner is running.</div>
+      </div>
+      <div class="field field-full">
+        <label for="adbtuner-api-key">API key <span class="help">(only if ADBTuner's authentication is on)</span></label>
+        <input type="password" id="adbtuner-api-key" autocomplete="off"
+               placeholder="{{ 'Saved. Leave blank to keep it' if adbtuner_api_key_set else 'From ADBTuner Settings' }}">
+        {% if adbtuner_api_key_set %}
+        <label class="help" style="display:inline-flex;gap:0.35rem;align-items:center;margin-top:0.35rem">
+          <input type="checkbox" id="adbtuner-api-key-clear"> Remove the saved key
+        </label>
+        {% endif %}
+      </div>
+    </div>
+    <div class="field-actions">
+      <span class="save-status" id="adbtuner-status"></span>
+      <button class="btn btn-primary" onclick="saveAdbtunerSettings()">Save</button>
+    </div>
+
+    <div class="ah4c-block">
+      <h3 class="bridge-subhead">Setup</h3>
+      <div class="field" style="max-width:640px">
+        <label for="adbtuner-fastchannels-url">FastChannels address for ADBTuner</label>
+        <input type="text" id="adbtuner-fastchannels-url" value="{{ ah4c_scripts_default_url }}">
+        <div class="help">ADBTuner and your Android TV devices must both be able to reach this address.</div>
+      </div>
+      <div class="help">
+        Installs the <strong>FastChannels Player</strong> configuration in ADBTuner and adds a passthrough list,
+        <strong>FastChannels Bridge</strong>, with your bridge channels. ADBTuner keeps the list up to date by itself.
+        Running it again replaces the configuration and keeps the same list.
+      </div>
+      <div class="ah4c-actions">
+        <button class="btn btn-secondary" id="adbtuner-setup-btn" onclick="setUpAdbtuner()">{{ 'Run setup again' if adbtuner_list_id else 'Set up ADBTuner' }}</button>
+      </div>
+      <span class="save-status" id="adbtuner-setup-status"></span>
+      {% if adbtuner_list_id %}
+      <div class="help">Then add a feed's <strong>ADBTuner</strong> playlist from <a href="/admin/feeds">Feeds</a> to your DVR.</div>
+      {% endif %}
+    </div>
+
+    <div class="ah4c-block">
+      <div class="fc-devices-toolbar">
+        <h3 class="bridge-subhead">Tuners <span class="help" id="adbtuner-summary">{{ 'Checking…' if adbtuner_url else 'Save the ADBTuner URL to see its tuners.' }}</span></h3>
+        <div class="fc-devices-toolbar-actions">
+          <a class="btn btn-secondary" id="adbtuner-open-link" target="_blank" rel="noopener noreferrer" {% if not adbtuner_url %}hidden{% endif %} href="{{ adbtuner_url }}">Open ADBTuner</a>
+          <button class="btn btn-secondary" onclick="loadAdbtunerStatus()">Refresh</button>
+        </div>
+      </div>
+      <div class="fc-devices-grid" id="adbtuner-tuners" aria-live="polite" data-load="{{ '1' if adbtuner_url else '' }}"></div>
+    </div>
+  </div>
+</div>

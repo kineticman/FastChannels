@@ -1912,6 +1912,7 @@ def feeds():
                            prismcast_enabled=app_settings.prismcast_capture_configured(),
                            fc_player_enabled=_fc_player_bridge.hdmi_bridge_active(app_settings),
                            fc_player_ah4c_configured=_fc_player_bridge.ah4c_bridge_active(app_settings),
+                           adbtuner_configured=_fc_player_bridge.adbtuner_bridge_active(app_settings),
                            capture_enabled=bool(app_settings.bridge_enabled) and _capture_is_active(),
                            native_output_enabled=bool(app_settings.native_output_enabled),
                            feed_summary=feed_summary,
@@ -1962,6 +1963,7 @@ def _bridge_methods(settings) -> list[dict]:
     # Raw values: the effective_ getters return None while their toggle is off.
     encoder_url = settings.saved_fc_player_bridge_encoder_url()
     ah4c_url = (settings.fc_player_bridge_ah4c_url or '').strip()
+    adbtuner_url = (settings.adbtuner_url or '').strip()
 
     def _missing(pairs) -> str:
         return ', '.join(label for label, ok in pairs if not ok)
@@ -1985,6 +1987,16 @@ def _bridge_methods(settings) -> list[dict]:
                                  ('capture stream URL', encoder_url)]),
             'enabled': bool(settings.fc_player_bridge_hdmi_enabled),
             'paused': bool(settings.fc_player_bridge_hdmi_enabled) and not player_on,
+        },
+        {
+            'key': 'adbtuner',
+            'label': 'ADBTuner',
+            'state': _state(bool(settings.adbtuner_enabled or adbtuner_url),
+                            _fc_player_bridge.adbtuner_capture_configured(settings)),
+            'missing': _missing([('ADBTuner URL', adbtuner_url),
+                                 ('Set up (button below)', settings.adbtuner_list_id)]),
+            'enabled': bool(settings.adbtuner_enabled),
+            'paused': bool(settings.adbtuner_enabled) and not player_on,
         },
         {
             'key': 'external',
@@ -2062,14 +2074,14 @@ def _bridge_coverage(methods: list[dict]) -> dict:
 
     def _cells(name: str, enabled: bool) -> dict:
         cells = {}
-        for key in ('prismcast', 'capture', 'hdmi', 'ah4c', 'external'):
+        for key in ('prismcast', 'capture', 'hdmi', 'ah4c', 'adbtuner', 'external'):
             # Built-in capture is PrismCast's approach inside FC, minus the sources
             # whose license servers refuse Linux Chrome; the Player methods need the
             # per-source verified list.
             if (key == 'capture' and name in _capture.INCOMPATIBLE_SOURCES) or (
                     key != 'capture' and name in _capture.SITE_SOURCES):
                 cells[key] = 'na'
-            elif key in ('hdmi', 'ah4c', 'external') and name not in DRM_BRIDGE_TRUSTED_SOURCES:
+            elif key in ('hdmi', 'ah4c', 'adbtuner', 'external') and name not in DRM_BRIDGE_TRUSTED_SOURCES:
                 cells[key] = 'na'
             elif not enabled:
                 cells[key] = 'supported'
@@ -2250,6 +2262,9 @@ def bridge():
         fc_player_ah4c_enabled=bool(app_settings.fc_player_bridge_ah4c_enabled),
         fc_player_ah4c_url=app_settings.fc_player_bridge_ah4c_url or '',
         ah4c_capture_fallover=bool(app_settings.ah4c_capture_fallover),
+        adbtuner_url=app_settings.adbtuner_url or '',
+        adbtuner_api_key_set=bool((app_settings.adbtuner_api_key or '').strip()),
+        adbtuner_list_id=app_settings.adbtuner_list_id,
         capture_available=_capture_is_active(),
         external_player_enabled=_fc_player_bridge.external_player_configured(app_settings),
         external_player_token=_fc_player_bridge.external_player_token(app_settings),

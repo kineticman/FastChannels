@@ -40,6 +40,9 @@ do that:
   encoder) and ADB-controlled devices. Use this if your capture hardware isn't
   the one this guide documents. See [ah4c Capture](#ah4c-capture-multi-tuner) below —
   it's a genuine alternative to Step 1, not an add-on to it.
+- **ADBTuner** via [ADBTuner](https://adbtuner.github.io/) — another separate
+  tuner manager that drives ADB devices and HDMI encoders. If you already run
+  it, FastChannels can set it up for you. See [ADBTuner](#adbtuner) below.
 
 If your devices are driven by a separate tuner that doesn't use ADB, such as
 APITuner, that tuner launches the Player and captures the picture itself, and
@@ -486,6 +489,51 @@ ah4c-only (bridge outputs) playlists point straight at ah4c and don't fall over.
 - ah4c counts a tuner as free even if its encoder is down or unconfigured, so
   remove unused tuners from ah4c (`NUMBER_TUNERS`), or tunes will keep going to
   them instead of falling over.
+
+## ADBTuner
+
+[ADBTuner](https://adbtuner.github.io/) is a separate project, not part of
+FastChannels. Like ah4c, it manages several Android TV / Fire TV devices and
+HDMI encoders, picks a free one for each tune and relays that encoder's stream.
+Use this if you already run ADBTuner, for example alongside channels from other
+apps.
+
+FastChannels sets ADBTuner up through ADBTuner's API:
+
+- a **FastChannels Player** configuration. On a tune it asks FastChannels to
+  start the Player on the device ADBTuner picked, waits for the Player to come to
+  the front, and afterwards stops the Player and goes to the home screen;
+- a passthrough list, **FastChannels Bridge**, that polls FastChannels'
+  `/m3u/fc-player/adbtuner-source` playlist. ADBTuner keeps it up to date, so new
+  and removed channels (event channels included) need nothing from you.
+
+Then you add a feed's ADBTuner playlist to Channels DVR. Each of its channels
+points at ADBTuner's `/stream/passthrough/<list>/<channel>`.
+
+1. Set up ADBTuner itself and add your tuners (device + encoder) there.
+   Install FastChannels Player on those devices (Step 4) and make sure the
+   FastChannels server can reach them over ADB (Step 2): FastChannels starts the
+   Player, so it needs the same ADB access ah4c setups do.
+2. On the **Bridge** page, open **ADBTuner** and turn it on. Enter the ADBTuner
+   URL (for example `http://192.168.1.30:7968`) and **Save**. If ADBTuner's
+   authentication is on, also enter its API key (ADBTuner **Settings**).
+3. Check **FastChannels address for ADBTuner**. ADBTuner and the devices must
+   both reach it, so use a LAN address, not `localhost`. Click
+   **Set up ADBTuner**. The card then lists ADBTuner's tuners and how many
+   channels the list has.
+4. Turn on **Bridge mode** if it isn't, and run the Stream Audit of your DRM
+   sources so their channels are marked for the bridge.
+5. On **Feeds**, pick the **ADBTuner** tab of a feed and add its playlist to
+   Channels DVR as an **MPEG-TS** custom source, with the feed's EPG.
+
+Run **Set up** again after changing the FastChannels address. It updates the
+same configuration and list, so the channel URLs in your DVR stay the same.
+Pointing FastChannels at a different ADBTuner makes a new list there, so re-add
+the playlist in that case.
+
+ADBTuner checks playback itself (the Player in front, then an active video
+decoder), so FastChannels doesn't need its device list for these tunes, and
+ADBTuner tuners don't appear as ah4c tuners on the Bridge page.
 
 ## 5. Add the feed to Channels DVR
 

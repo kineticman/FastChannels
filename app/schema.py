@@ -587,6 +587,15 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
                 conn.execute(text("ALTER TABLE app_settings ADD COLUMN external_player_enabled BOOLEAN NOT NULL DEFAULT 0"))
             if "external_player_token" not in cols:
                 conn.execute(text("ALTER TABLE app_settings ADD COLUMN external_player_token TEXT"))
+            if "adbtuner_enabled" not in cols:
+                # Default off — ADBTuner (issue #120) is opt-in like the other capture methods.
+                conn.execute(text("ALTER TABLE app_settings ADD COLUMN adbtuner_enabled BOOLEAN NOT NULL DEFAULT 0"))
+            if "adbtuner_url" not in cols:
+                conn.execute(text("ALTER TABLE app_settings ADD COLUMN adbtuner_url TEXT"))
+            if "adbtuner_api_key" not in cols:
+                conn.execute(text("ALTER TABLE app_settings ADD COLUMN adbtuner_api_key TEXT"))
+            if "adbtuner_list_id" not in cols:
+                conn.execute(text("ALTER TABLE app_settings ADD COLUMN adbtuner_list_id INTEGER"))
             if "fc_player_bridge_ah4c_enabled" not in cols:
                 # Default off — ah4c (github.com/sullrich/ah4c) is an alternate HDMI-capture
                 # front end for the bridge; unrelated installs shouldn't get a new M3U/DVR-push

@@ -1,0 +1,221 @@
+"""ADBTuner (issue #120) as a FastChannels Player capture method.
+
+ADBTuner manages Android TV / Fire TV devices and HDMI encoders, like ah4c. It
+plays bridge channels through a "passthrough list": a playlist URL it polls and
+re-serves at /stream/passthrough/<list_id>/<key>. On a tune it reserves a free
+encoder, runs our configuration's tune commands and relays the encoder:
+
+  1. GET <the channel's URL from our playlist>?adb=<device>&via=adbtuner, which is
+     play_fc_player_bridge: FastChannels starts the Player on that device;
+  2. WAIT_FOR_FOCUS until com.fastchannels.player is in front;
+  3. after the tune, warm-stop the Player and go home.
+
+So FastChannels never talks to ADBTuner while tuning. This module only sets
+ADBTuner up through its REST API (/api/v1, x-api-key when its authentication is
+on): the configuration above, the passthrough list, and a read of its tuners.
+
+The key for a passthrough channel is its playlist entry's channel-id attribute
+(ADBTuner falls back to tvg-id, then the URL). Our bridge playlists write
+channel-id="<_tvg_id(ch)>", so FastChannels can build each channel's ADBTuner
+URL itself: see stream_url().
+"""
+from __future__ import annotations
+
+import logging
+from urllib.parse import quote
+
+import requests
+
+from .fc_player_bridge import PLAYER_PACKAGE
+
+logger = logging.getLogger(__name__)
+
+# Fixed, so re-running Set up updates the same configuration in place (ADBTuner's
+# import replaces a user configuration with the same uuid) instead of adding one.
+CONFIGURATION_UUID = 'fa57c4a1-0000-4000-8000-fc0000000120'
+CONFIGURATION_NAME = 'FastChannels Player'
+LIST_NAME = 'FastChannels Bridge'
+# The bridge playlist ADBTuner polls: every bridge channel, both guide types, at
+# its /play/fc-player/... URL (app/routes/output.py m3u_fc_player_adbtuner_source).
+SOURCE_PLAYLIST_PATH = '/m3u/fc-player/adbtuner-source'
+
+_TIMEOUT = 15
+# Creating the list makes ADBTuner fetch our playlist before it answers.
+_LIST_TIMEOUT = 60
+
+
+class AdbtunerError(Exception):
+    """A user-facing reason an ADBTuner request failed."""
+
+
+def configuration() -> dict:
+    """ADBTuner configuration that tunes through play_fc_player_bridge.
+
+    ?adb= gets the tuner's bare IP; FastChannels adds adb's default port (a tuner
+    stored as ip:port would otherwise end up as ip:port:5555). via=adbtuner keeps
+    these tunes out of the ah4c script-version tracking."""
+    return {
+        'uuid': CONFIGURATION_UUID,
+        'name': CONFIGURATION_NAME,
+        'description': 'Plays FastChannels bridge channels in FastChannels Player. '
+                       'Installed by FastChannels (Bridge > ADBTuner > Set up); '
+                       'running Set up again replaces it.',
+        'author': 'FastChannels',
+        'version': '1',
+        'global_options': {
+            'wait_for_video_playback_detection': True,
+            'use_fixed_delay': False,
+        },
+        'pre_tune_commands': [],
+        'tune_commands': [
+            {'HTTP': {
+                'method': 'GET',
+                'action': '||TARGET_URL_OR_IDENTIFIER||?adb=||TARGET_DEVICE_IP_ADDRESS||&via=adbtuner',
+                'timeout': 30,
+            }},
+            {'WAIT_FOR_FOCUS': {'package_name': '||TARGET_PACKAGE_NAME||'}},
+        ],
+        'tune_match_text_commands': [],
+        'post_playback_start_commands': [],
+        'post_tune_commands': [
+            f'am start -n {PLAYER_PACKAGE}/.PlaybackActivity --es command warm_stop',
+            'input keyevent KEYCODE_HOME',
+        ],
+        'timed_keep_active_commands': [],
+    }
+
+
+def stream_url(adbtuner_url: str, list_id: int, key: str) -> str:
+    """ADBTuner's URL for one passthrough channel (its PassthroughChannel.stream_path)."""
+    return f"{adbtuner_url.rstrip('/')}/stream/passthrough/{int(list_id)}/{quote(key, safe='')}"
+
+
+class Client:
+    def __init__(self, base_url: str, api_key: str | None = None):
+        self.base_url = (base_url or '').strip().rstrip('/')
+        if not self.base_url:
+            raise AdbtunerError('Enter the ADBTuner URL first.')
+        self.headers = {'Accept': 'application/json'}
+        if (api_key or '').strip():
+            self.headers['x-api-key'] = api_key.strip()
+
+    def _request(self, method: str, path: str, *, json=None, timeout=_TIMEOUT):
+        url = f'{self.base_url}/api/v1/{path}'
+        try:
+            resp = requests.request(method, url, headers=self.headers, json=json, timeout=timeout)
+        except requests.RequestException as e:
+            raise AdbtunerError(f"Couldn't reach ADBTuner at {self.base_url}: {e}") from e
+        if resp.status_code in (401, 403):
+            raise AdbtunerError('ADBTuner refused the request. Its authentication is on: '
+                                'enter its API key (ADBTuner Settings).')
+        if resp.status_code >= 400:
+            detail = ''
+            try:
+                detail = resp.json().get('detail') or ''
+            except ValueError:
+                pass
+            raise AdbtunerError(f'ADBTuner answered {resp.status_code} for {method} /api/v1/{path}'
+                                + (f': {detail}' if detail else ''))
+        try:
+            return resp.json()
+        except ValueError as e:
+            raise AdbtunerError(f"ADBTuner's answer to /api/v1/{path} wasn't JSON. "
+                                'Is that the ADBTuner URL?') from e
+
+    def health(self) -> dict:
+        return self._request('GET', 'health')
+
+    def tuners(self) -> list[dict]:
+        rows = self._request('GET', 'tuners')
+        return rows if isinstance(rows, list) else []
+
+    def lists(self) -> list[dict]:
+        rows = self._request('GET', 'passthrough-channel-lists')
+        return rows if isinstance(rows, list) else []
+
+    def install_configuration(self) -> dict:
+        return self._request('POST', 'configurations/import',
+                             json={'configurations': [configuration()], 'delete_existing': False})
+
+    def ensure_list(self, playlist_url: str, known_id: int | None = None) -> dict:
+        """Create our passthrough list, or update the one we made before.
+
+        Found by id (from the last Set up), then by our playlist URL, then by
+        name, so moving FastChannels to a new address updates the list instead
+        of leaving a dead one behind. Updating keeps the id, which every ADBTuner
+        stream URL contains."""
+        body = {
+            'name': LIST_NAME,
+            'remote_url': playlist_url,
+            'configuration_uuid': CONFIGURATION_UUID,
+            'package_name': PLAYER_PACKAGE,
+            'alternate_package_name': None,
+        }
+        existing = self.lists()
+        match = (next((r for r in existing if known_id and r.get('id') == known_id), None)
+                 or next((r for r in existing if r.get('remote_url') == playlist_url), None)
+                 or next((r for r in existing if r.get('name') == LIST_NAME), None))
+        if match:
+            return self._request('PUT', f"passthrough-channel-lists/{int(match['id'])}",
+                                 json=body, timeout=_LIST_TIMEOUT)
+        return self._request('POST', 'passthrough-channel-lists', json=body, timeout=_LIST_TIMEOUT)
+
+
+def client_from_settings(settings) -> Client:
+    """Client for the saved URL and key, whether or not the method is on yet:
+    Set up and the tuner list are used before it's turned on."""
+    return Client(settings.adbtuner_url, settings.adbtuner_api_key)
+
+
+def set_up(settings, fastchannels_url: str) -> dict:
+    """Install the configuration and create or update the passthrough list.
+
+    fastchannels_url is the address ADBTuner (and the devices: they fetch the
+    manifest from it) use to reach FastChannels. Saves the list id to settings."""
+    from .extensions import db
+
+    fastchannels_url = (fastchannels_url or '').strip().rstrip('/')
+    if not fastchannels_url.startswith(('http://', 'https://')):
+        raise AdbtunerError('Enter the FastChannels address ADBTuner should use, starting with http://')
+    client = client_from_settings(settings)
+    client.health()
+    imported = client.install_configuration()
+    playlist_url = f'{fastchannels_url}{SOURCE_PLAYLIST_PATH}'
+    row = client.ensure_list(playlist_url, known_id=settings.adbtuner_list_id)
+    list_id = row.get('id')
+    if not isinstance(list_id, int):
+        raise AdbtunerError("ADBTuner didn't return the passthrough list's id.")
+    settings.adbtuner_list_id = list_id
+    db.session.commit()
+    logger.info('[adbtuner] set up at %s: configuration %s, list %s (%s channels) -> %s',
+                client.base_url, 'updated' if imported.get('updated') else 'added',
+                list_id, row.get('channel_count'), playlist_url)
+    return {
+        'list_id': list_id,
+        'channel_count': row.get('channel_count') or 0,
+        'last_fetch_error': row.get('last_fetch_error'),
+        'configuration': 'updated' if imported.get('updated') else 'added',
+        'playlist_url': playlist_url,
+    }
+
+
+def status(settings) -> dict:
+    """Tuners and our list as ADBTuner reports them, for the Bridge card."""
+    client = client_from_settings(settings)
+    tuners = [{
+        'id': t.get('id'),
+        'name': t.get('name') or '',
+        'device': t.get('device_ip_address') or '',
+        'encoder': t.get('streaming_endpoint') or '',
+        'priority': t.get('priority'),
+    } for t in client.tuners()]
+    tuners.sort(key=lambda t: (t['priority'] is None, t['priority'] or 0, t['name']))
+    our_list = next((r for r in client.lists() if r.get('id') == settings.adbtuner_list_id), None)
+    return {
+        'url': client.base_url,
+        'tuners': tuners,
+        'list': ({'id': our_list.get('id'), 'channel_count': our_list.get('channel_count') or 0,
+                  'last_fetch_error': our_list.get('last_fetch_error'),
+                  'remote_url': our_list.get('remote_url')} if our_list else None),
+        'list_missing': bool(settings.adbtuner_list_id and not our_list),
+    }

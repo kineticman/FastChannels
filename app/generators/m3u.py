@@ -1125,7 +1125,8 @@ def generate_m3u(filters: dict = None, base_url: str = None,
 def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
                             feed_chnum_start: int = None, namespace_start: int = None,
                             feed_id: int = None, gracenote: bool | None = False,
-                            ah4c_base_url: str = None) -> str:
+                            ah4c_base_url: str = None, adbtuner_base_url: str = None,
+                            adbtuner_list_id: int = None) -> str:
     """
     FastChannels Player (app/fc_player/) DRM-bridge playlist.
 
@@ -1151,10 +1152,17 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
                     (see _ah4c_play_url) instead of our /play/fc-player/... route, so
                     playback routes through ah4c's HDMI capture instead of the single
                     fixed encoder_url. Channel selection/guide data is unaffected.
+    adbtuner_base_url + adbtuner_list_id — the same, through ADBTuner's
+                    /stream/passthrough/<list_id>/<channel-id> (app/adbtuner.py).
+                    ADBTuner keys its passthrough channels on the channel-id
+                    attribute of the playlist it polls, which this writes.
     """
     filters  = filters or {}
     base_url = (base_url or '').rstrip('/')
     ah4c_base_url = (ah4c_base_url or '').rstrip('/') or None
+    adbtuner_base_url = (adbtuner_base_url or '').rstrip('/') or None
+    if adbtuner_base_url and not adbtuner_list_id:
+        raise ValueError('adbtuner_base_url needs adbtuner_list_id')
 
     _s = AppSettings.get()
     _image_proxy = _s.image_proxy_enabled if _s.image_proxy_enabled is not None else True
@@ -1227,7 +1235,13 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
             attrs.append(f'tvc-guide-categories="{guide_cat}"')
         _append_experimental_stream_attrs(attrs, _s)
         lines.append(f'#EXTINF:-1 {" ".join(attrs)},{_sanitize(display_name)}')
-        lines.append(_ah4c_play_url(ch, ah4c_base_url) if ah4c_base_url else _fc_player_play_url(ch, base_url))
+        if adbtuner_base_url:
+            from ..adbtuner import stream_url as _adbtuner_stream_url
+            lines.append(_adbtuner_stream_url(adbtuner_base_url, adbtuner_list_id, tvg_id))
+        elif ah4c_base_url:
+            lines.append(_ah4c_play_url(ch, ah4c_base_url))
+        else:
+            lines.append(_fc_player_play_url(ch, base_url))
 
     return '\n'.join(lines)
 
