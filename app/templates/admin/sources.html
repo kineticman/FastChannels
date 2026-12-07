@@ -5463,7 +5463,9 @@
     }
     function renderParamountConfig(sourceId, schema, values, cfg) {
       const info = (cfg && cfg.paramount) || {};
-      const detail = info.signed_in ? 'Signed in' : (info.signin_error || '');
+      const detail = info.signed_in
+        ? (info.access_error ? `Signed in, but ${info.access_error}` : 'Signed in')
+        : (info.signin_error || '');
       const showtime = info.showtime_available === true
         ? 'Includes Showtime East and West.'
         : (info.showtime_available === false

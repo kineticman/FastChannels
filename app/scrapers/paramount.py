@@ -146,8 +146,17 @@ _LINK_TIMEOUT = 600
 _LINK_POLL_SECONDS = 5.0
 
 LINK_STATUS_KEY = 'paramount:link:status'
-SIGNIN_CONFIG_KEYS = ('cookies', 'user_id', 'signed_in_at', 'account_status', 'status_at', 'plan')
+SIGNIN_CONFIG_KEYS = ('cookies', 'user_id', 'signed_in_at', 'account_status', 'status_at', 'plan',
+                      'provider', 'access_error')
 _SIGNIN_LOST = 'The Paramount+ sign-in expired or was removed — sign in again.'
+_NO_PLAN = 'Paramount+ shows no active plan for this account.'
+# A plan billed through a TV provider (packageSource MVPD) carries an endDate
+# that Paramount+ pushes forward when the provider link is re-checked. If it
+# passes, the account stays signed in with no active package, and every
+# channel answers with no stream (issue #121). Signing in to FastChannels
+# again doesn't help; reconnecting the provider on paramountplus.com does.
+_NO_PLAN_PROVIDER = ('Paramount+ shows no active plan: the link to {provider} has lapsed. Reconnect it at '
+                     'paramountplus.com → Account → TV Provider. Signing in here again won\'t fix it.')
 
 # contentId → (Authorization header value, expiry epoch). Per process; a miss
 # costs one metadata.json fetch.
@@ -241,8 +250,25 @@ def account_status(cookies: dict) -> dict:
     data = r.json() or {}
     return {'logged_in': bool(data.get('isLoggedIn')),
             'plan': _active_plan(data),
+            'provider': _provider(data),
             'status': (data.get('userStatus') or {}).get('description'),
             'user_id': data.get('userId')}
+
+
+def _provider(status: dict) -> str | None:
+    """The TV provider a plan is billed through (packageSource MVPD), active
+    or not, e.g. 'Spectrum'; None for a plan bought directly."""
+    for p in status.get('cbsPackageInfo') or []:
+        if isinstance(p, dict) and str(p.get('packageSource') or '').upper() == 'MVPD':
+            return str(p.get('vendorCode') or '').strip() or 'your TV provider'
+    return None
+
+
+def access_error(status: dict) -> str | None:
+    """What to tell a signed-in account with no active plan, or None."""
+    if not status.get('logged_in') or status.get('plan'):
+        return None
+    return _NO_PLAN_PROVIDER.format(provider=status['provider']) if status.get('provider') else _NO_PLAN
 
 
 def _active_plan(status: dict) -> str | None:
@@ -261,7 +287,8 @@ def _active_plan(status: dict) -> str | None:
 def _signin_config(cookies: dict, status: dict) -> dict:
     now = int(time.time())
     return {'cookies': cookies, 'user_id': status.get('user_id'), 'signed_in_at': now,
-            'account_status': status.get('status'), 'status_at': now, 'plan': status.get('plan')}
+            'account_status': status.get('status'), 'status_at': now, 'plan': status.get('plan'),
+            'provider': status.get('provider'), 'access_error': access_error(status)}
 
 
 def local_station(cookies: dict) -> dict:
@@ -493,17 +520,41 @@ class ParamountScraper(BaseScraper):
     def _flag(self, key: str) -> bool:
         return str(self.config.get(key, 'true')).strip().lower() in ('1', 'true', 'yes', 'on')
 
-    def _refresh_status(self) -> None:
-        """Re-check the saved sign-in every 6 hours."""
-        if not self._signed_in() or time.time() - float(self.config.get('status_at') or 0) < _STATUS_TTL:
+    def _refresh_status(self, force: bool = False) -> None:
+        """Re-check the saved sign-in every 6 hours, or now when forced."""
+        if not self._signed_in():
+            return
+        if not force and time.time() - float(self.config.get('status_at') or 0) < _STATUS_TTL:
             return
         status = account_status(self._cookies())
         if not status['logged_in']:
             self._signin_lost()
             return
+        error = access_error(status)
+        if error and error != self.config.get('access_error'):
+            logger.warning('[paramount] %s', error)
         self._update_config('account_status', status.get('status'))
         self._update_config('plan', status.get('plan'))
+        self._update_config('provider', status.get('provider'))
+        self._update_config('access_error', error)
         self._update_config('status_at', int(time.time()))
+
+    def _drm_session(self, content_id: str) -> dict:
+        """drm_session(), but a refusal re-checks the account first: an
+        account with no active plan is refused for every channel, and that
+        needs its own message, not "this channel isn't available"."""
+        try:
+            session = drm_session(self._cookies(), content_id)
+            if self.config.get('access_error'):
+                self._refresh_status(force=True)   # plan is back (provider reconnected)
+            return session
+        except ParamountAuthError:
+            self._refresh_status(force=True)
+            if not self._signed_in():
+                raise ParamountAuthError(_SIGNIN_LOST) from None
+            if self.config.get('access_error'):
+                raise ParamountAuthError(self.config['access_error']) from None
+            raise
 
     def _signin_lost(self) -> None:
         logger.warning('[paramount] %s', _SIGNIN_LOST)
@@ -571,8 +622,10 @@ class ParamountScraper(BaseScraper):
             chan.setdefault('channelName', name)
             chan['channelCategorySlugs'] = ['showtime']
             try:
-                manifest = drm_session(self._cookies(), chan['videoContentId'])['manifest']
+                manifest = self._drm_session(chan['videoContentId'])['manifest']
             except ParamountAuthError:
+                if self.config.get('access_error') or not self._signed_in():
+                    return out   # no plan at all: don't record "no Showtime"
                 continue   # signed in, but the plan has no Showtime
             except requests.RequestException as exc:
                 logger.warning('[paramount] %s check failed: %s', slug, exc)
@@ -1040,7 +1093,7 @@ class ParamountScraper(BaseScraper):
         """A Paramount+ Channels DASH manifest (Widevine; bridge-only)."""
         content_id, _ = parse_channel_url(raw_url)
         self._require_signed_in()
-        return drm_session(self._cookies(), content_id)['manifest']
+        return self._drm_session(content_id)['manifest']
 
     # ── DRM license proxy wiring ──
 
