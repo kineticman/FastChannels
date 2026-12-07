@@ -819,6 +819,7 @@
     })();
 
     let _guideShaka = null;
+    let _guideCaptureChannel = null;   // capture channel the preview is playing, if any
     let _guideDetectingFor = null;
     let _guideChannelList = null;
     let _guideChannelIndex = -1;
@@ -1089,7 +1090,17 @@
       if (_guideShaka) { _guideShaka.destroy(); _guideShaka = null; }
       const v = document.getElementById('gm-player');
       if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
+      _releaseGuideCapture();
     }
+
+    // Built-in Capture: tell the daemon this viewer left, so its tuner (and a
+    // single-stream source like YouTube TV) is free for the next channel at once.
+    function _releaseGuideCapture() {
+      if (!_guideCaptureChannel) return;
+      navigator.sendBeacon(`/api/capture/channels/${_guideCaptureChannel}/release`);
+      _guideCaptureChannel = null;
+    }
+    window.addEventListener('pagehide', _releaseGuideCapture);
 
     function _handleLeavePipCleanup() {
       // Only destroy if the modal wasn't re-opened to a new channel before PIP closed.
@@ -1309,6 +1320,8 @@
       _destroyGuidePlayer();
       _stopGuideStatsLoop();
       _guideDroppedFrames0 = null;
+      const capMatch = /^\/play\/capture\/(\d+)\.m3u8/.exec(url);
+      _guideCaptureChannel = capMatch ? capMatch[1] : null;
 
       _guideShaka = FCPlayer.load({
         video,

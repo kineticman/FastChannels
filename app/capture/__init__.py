@@ -73,9 +73,10 @@ INCOMPATIBLE_SOURCES = frozenset()
 # leave them out.
 SITE_SOURCES = frozenset({'youtubetv'})
 
-# Most captures of one such source at once. YouTube TV: one until sharing a sign-in
-# between tuners (or one sign-in per tuner) has been tried.
-SITE_STREAM_LIMITS = {'youtubetv': 1}
+# Most captures of one such source at once. YouTube TV: the base plan's 3 simultaneous
+# streams (4K Plus is unlimited at home, but 3 is the safe floor). Each stream also
+# needs its own signed-in tuner: signing in again on the Sources card adds one.
+SITE_STREAM_LIMITS = {'youtubetv': 3}
 
 # Which tuners are signed in to which site, and the watch links seen for its
 # channels. Written only by the daemon.

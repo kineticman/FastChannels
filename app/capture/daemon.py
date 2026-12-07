@@ -11,6 +11,7 @@ FastChannels serves that HLS itself (app/routes/capture.py), so this process
 only answers short control calls on 127.0.0.1:
     GET  /health             install state, config, tuners, sessions
     POST /sessions           {"channel_id": N[, "site", "key"]} -> start or keep alive a session
+    POST /sessions/release   {"channel_id": N} -> a browser viewer left: free its tuner now
     POST /sites/<site>/signin, .../signin/input, .../signin/stop, .../signout
     GET  /sites/<site>/signin, .../signin/shot
     POST /sites/<site>/guide channel list and guide from a signed-in tuner
@@ -67,6 +68,9 @@ TUNER_RETRY_SECONDS = 30
 PULSE_START_SECONDS = 30   # generous: a 2-core NAS is slow right after an install
 POOL_RETRY_SECONDS = 60    # after a failed pool start, doubling up to 10 minutes
 PREEMPT_IDLE_SECONDS = 6   # unpolled this long + another channel wants the tuner = client is gone
+# A released session (its preview was closed) stops once unpolled this much longer than
+# PREEMPT_IDLE_SECONDS: time for any other viewer of it (polling every ~2 s) to re-touch it.
+RELEASE_GRACE_SECONDS = 4
 STALL_RELOAD_SECONDS = 20
 _STALL_STATE_KEYS = ('current_time', 'decoded', 'dropped', 'ready_state', 'paused', 'muted', 'buffer_s',
                      'video_size', 'keys')
@@ -1560,6 +1564,7 @@ class Session:
         self.created = time.time()
         self.live_at: float | None = None
         self.last_touch = time.monotonic()
+        self.released = False          # a viewer said it left; cleared by the next poll
         self.ended_at: float | None = None
         self.ffmpeg: subprocess.Popen | None = None
         self.reloads = 0
@@ -1578,6 +1583,7 @@ class Session:
 
     def touch(self) -> None:
         self.last_touch = time.monotonic()
+        self.released = False
 
     @property
     def watch_url(self) -> str:
@@ -2421,6 +2427,24 @@ class CaptureService:
                         s.tuner.state = 'idle'
                         s.tuner.idle_since = time.monotonic()
 
+    def release_channel(self, channel_id: int) -> int:
+        """A browser preview of this channel closed. Its session counts as abandoned
+        at once (the next tune may take the tuner without waiting out
+        PREEMPT_IDLE_SECONDS), and reap() stops it unless some other viewer polls it
+        within RELEASE_GRACE_SECONDS. Not a hard stop: Channels DVR may be watching
+        the same session."""
+        backdated = time.monotonic() - PREEMPT_IDLE_SECONDS - 1
+        n = 0
+        with self.lock:
+            for s in self.sessions.values():
+                if s.channel_id == channel_id and s.state in ('tuning', 'live'):
+                    s.released = True
+                    s.last_touch = min(s.last_touch, backdated)
+                    n += 1
+        if n:
+            logger.info('[capture] channel id %s released by its viewer', channel_id)
+        return n
+
     def stop_session(self, session_id: str) -> bool:
         with self.lock:
             s = self.sessions.get(session_id)
@@ -2631,6 +2655,11 @@ class CaptureService:
                     logger.info('[capture] session %s channel id %s idle %ds — stopping',
                                 s.id, s.channel_id, int(now - s.last_touch))
                     s.stop()
+                elif s.state in ('tuning', 'live') and s.released \
+                        and now - s.last_touch > PREEMPT_IDLE_SECONDS + RELEASE_GRACE_SECONDS:
+                    logger.info('[capture] session %s channel id %s released and not polled since — stopping',
+                                s.id, s.channel_id)
+                    s.stop()
                 elif s.state in ('ended', 'failed') and s.ended_at and now - s.ended_at > FAILED_SESSION_TTL:
                     del self.sessions[sid]
 
@@ -2785,6 +2814,12 @@ class Handler(BaseHTTPRequestHandler):
             code, body = SERVICE.open_session(channel_id, site, str(data.get('key') or ''),
                                               page_url, pageurl.clean_wait(data.get('wait')))
             return self._json(code, body)
+        if self.path == '/sessions/release':
+            try:
+                channel_id = int(self._body().get('channel_id'))
+            except (TypeError, ValueError):
+                return self._json(400, {'error': 'channel_id required'})
+            return self._json(200, {'released': SERVICE.release_channel(channel_id)})
         site, action = self._site()
         if site:
             if action == 'signin':

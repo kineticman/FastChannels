@@ -533,6 +533,16 @@ def capture_gpu_diagnostics():
     return jsonify(body)
 
 
+@capture_bp.post('/api/capture/channels/<int:channel_id>/release')
+def capture_release_channel(channel_id: int):
+    """Sent (navigator.sendBeacon) when a browser preview of a capture channel closes,
+    so the next channel needn't wait for the session to look abandoned. The daemon
+    stops it shortly after unless another viewer is still polling it."""
+    code, body = capture.daemon_request('POST', '/sessions/release',
+                                        json={'channel_id': channel_id}, timeout=3)
+    return jsonify(body), (200 if code == 200 else 503)
+
+
 @capture_bp.post('/api/capture/sessions/<session_id>/stop')
 def capture_stop_session(session_id: str):
     if not session_id.isalnum():
