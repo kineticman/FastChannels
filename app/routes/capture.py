@@ -31,10 +31,10 @@ import requests
 from flask import Blueprint, Response, abort, jsonify, request, send_file
 
 from .. import capture
-from ..capture.pageurl import check_page_url, is_page_channel, page_wait
+from ..capture.pageurl import check_page_url, is_page_channel, note_self_urls, page_wait, self_urls
 from ..log_numbers import log_numbers
 from ..models import AppSettings, Channel
-from ..url import public_base_url
+from ..url import fastchannels_urls, public_base_url
 
 logger = logging.getLogger(__name__)
 
@@ -217,6 +217,7 @@ def capture_playlist(channel_id: int):
         return _text('Built-in capture is not installed or is turned off.', 503)
     channel = Channel.query.get_or_404(channel_id)
     if is_page_channel(channel):
+        note_self_urls(fastchannels_urls())
         why = check_page_url(channel.stream_url)
         if why:
             return _text(f'{channel.name}: page not allowed ({why}).', 422)
@@ -323,7 +324,10 @@ def _session_request(channel) -> dict:
     """What the daemon needs to start (or keep alive) this channel's capture."""
     want = {'channel_id': channel.id}
     if is_page_channel(channel):
-        want.update(page_url=channel.stream_url, wait=page_wait(channel))
+        # The daemon cannot see the host's published address: tell it, so a
+        # redirect to FastChannels itself is refused there too.
+        note_self_urls(fastchannels_urls())
+        want.update(page_url=channel.stream_url, wait=page_wait(channel), self_urls=self_urls())
         return want
     if channel.source and channel.source.name in capture.SITE_SOURCES:
         # The site's own station id, from 'yttv://<id>': an event-feed slot's

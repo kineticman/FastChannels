@@ -63,6 +63,7 @@ DISPLAY_BASE = 70          # tuner n uses X display :70+n (Camoufox sign-ins use
 CDP_PORT_BASE = 9470       # tuner n's DevTools port, bound to 127.0.0.1
 WIDEVINE_SETTLE_SECONDS = 6
 TUNE_TIMEOUT_SECONDS = 40
+NAVIGATE_RETRY_SECONDS = 20   # second try at a page load Chrome was slow to answer (_navigate)
 SESSION_IDLE_SECONDS = 45
 TUNER_RETRY_SECONDS = 30
 PULSE_START_SECONDS = 30   # generous: a 2-core NAS is slow right after an install
@@ -111,8 +112,23 @@ def _cdp_call(port: int, method: str, params: dict | None = None, timeout: float
     raise TimeoutError(f'CDP {method} timed out')
 
 
-def _navigate(port: int, url: str) -> None:
-    _cdp_call(port, 'Page.navigate', {'url': url})
+def _navigate(port: int, url: str, retry: bool = True) -> None:
+    """Load a URL in the tuner's tab. Leaving a YouTube TV page right after its capture
+    was stopped sometimes took Chrome past 10 s to answer (2 of 7 takeovers on test,
+    2026-12-07), which failed the tune. Dismiss any "leave site?" dialog and ask again
+    with longer to answer, still inside TUNE_TIMEOUT_SECONDS."""
+    try:
+        _cdp_call(port, 'Page.navigate', {'url': url})
+        return
+    except TimeoutError:
+        if not retry:
+            raise
+    logger.info('[capture] browser slow to leave its page for %s; trying again', url.split('?', 1)[0][:120])
+    try:
+        _cdp_call(port, 'Page.handleJavaScriptDialog', {'accept': True}, timeout=3)
+    except Exception:
+        pass        # no dialog open: the usual case
+    _cdp_call(port, 'Page.navigate', {'url': url}, timeout=NAVIGATE_RETRY_SECONDS)
 
 
 def _page_state(port: int) -> dict | None:
@@ -1533,7 +1549,8 @@ class Tuner:
 
     def blank(self) -> None:
         try:
-            _navigate(self.cdp_port, 'about:blank')
+            # No retry: reap() blanks parked tuners while holding the pool lock.
+            _navigate(self.cdp_port, 'about:blank', retry=False)
         except Exception as e:
             logger.warning('[capture] tuner %d: could not blank page (%s)', self.index, e)
 
@@ -2808,6 +2825,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {'error': 'unknown site or channel'})
             page_url = str(data.get('page_url') or '')
             if page_url:
+                urls = data.get('self_urls')
+                pageurl.note_self_urls(urls if isinstance(urls, list) else [])
                 why = 'a page channel is not a site channel' if site else pageurl.check_page_url(page_url)
                 if why:
                     return self._json(400, {'error': f'page not allowed ({why})'})

@@ -574,7 +574,7 @@ Things to know:
 - Built-in Capture must be installed and turned on. Otherwise the channel answers with an error saying so.
 - Each viewer uses a capture tuner and the same CPU or GPU as any other capture. Quality is the global capture setting.
 - Pages that need a click to start or unmute do not work yet. Sound is recorded only if the page plays it by itself.
-- Only `http` and `https` pages are allowed. The capture browser runs inside the FastChannels container, so pages on this machine itself (loopback and this container's own addresses) are refused, including when a page redirects there. Other machines on your network are allowed.
+- Only `http` and `https` pages are allowed. The capture browser runs inside the FastChannels container, so pages on this machine itself (loopback and this container's own addresses) are refused, and so is FastChannels' own address and port as you reach it (for example `http://192.168.1.10:5523`), including when a page redirects there. Other machines on your network are allowed, and so are other services on the same machine (a different port).
 - A page channel can run on a tuner that is signed in to a provider such as YouTube TV (unsigned tuners are tried first), so only add pages you trust.
 - There is no video to watch, so the capture only reloads the page if the tab stops answering.
 - Stream Audit skips these channels.

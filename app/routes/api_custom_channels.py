@@ -35,7 +35,9 @@ def _page_channel_error(stream_type: str, stream_url: str) -> str | None:
     """Why a web-page channel's URL is refused (None = fine or not a page channel)."""
     if stream_type != 'page':
         return None
-    from ..capture.pageurl import check_page_url
+    from ..capture.pageurl import check_page_url, note_self_urls
+    from ..url import fastchannels_urls
+    note_self_urls(fastchannels_urls())
     why = check_page_url(stream_url)
     return f'This page cannot be used: {why}.' if why else None
 

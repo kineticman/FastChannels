@@ -50,6 +50,16 @@ def detected_base_url() -> str:
     return f"{parsed.scheme}://{lan_ip}{port}"
 
 
+def fastchannels_urls() -> list[str]:
+    """Addresses FastChannels is reached at: this request's host and the Public Base
+    URL. Page channels may not show these (app/capture/pageurl.py)."""
+    urls = [request.host_url]
+    configured = (AppSettings.get().effective_public_base_url() or '').strip()
+    if configured:
+        urls.append(configured)
+    return urls
+
+
 _LOGO_CACHE_ROOT   = '/data/logo_cache/logos'
 _POSTER_CACHE_ROOT = '/data/logo_cache/posters'
 

@@ -4,7 +4,9 @@ The capture browser runs inside the FastChannels container: it reaches FastChann
 itself on loopback, and whatever it shows ends up in a stream. So only http(s) pages,
 and never this host: loopback, link-local (cloud metadata), unspecified, multicast and
 this machine's own addresses. LAN addresses are allowed (status boards and dashboards
-are the likely use). No Flask here: the daemon imports it too.
+are the likely use), except FastChannels' own published address and port, learned from
+the requests that reach it (note_self_urls). Other services on the Docker host stay
+allowed. No Flask here: the daemon imports it too.
 """
 from __future__ import annotations
 
@@ -36,6 +38,51 @@ def _blocked(ip: str, own: set[str]) -> bool:
             or addr.is_multicast or addr.is_reserved or str(addr) in own)
 
 
+_DEFAULT_PORTS = {'http': 80, 'https': 443}
+_SELF_LIMIT = 16
+_self_urls: list[str] = []      # addresses FastChannels was reached at, newest last
+
+
+def note_self_urls(urls) -> None:
+    """Remember addresses FastChannels is reached at (the request's own host, the
+    Public Base URL). Behind Docker port mapping the host's LAN IP and published port
+    are only known from these, and a page there would show FastChannels itself."""
+    for url in urls or ():
+        url = str(url or '').strip().rstrip('/')
+        if not url or url in _self_urls:
+            continue
+        _self_urls.append(url)
+        del _self_urls[:-_SELF_LIMIT]
+
+
+def self_urls() -> list[str]:
+    return list(_self_urls)
+
+
+def _endpoint(url: str) -> tuple[set[str], int] | None:
+    """The addresses and port a URL reaches, or None if it cannot be resolved."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port or _DEFAULT_PORTS.get(parts.scheme)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if not host or not port:
+        return None
+    try:
+        return {i[4][0] for i in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}, port
+    except OSError:
+        return None
+
+
+def _is_fastchannels(found: set[str], port: int) -> bool:
+    for url in _self_urls:
+        mine = _endpoint(url)
+        if mine and mine[1] == port and found & mine[0]:
+            return True
+    return False
+
+
 def check_page_url(url: str) -> str | None:
     """None when the page may be loaded, else why not. Resolves the host, so call it
     again on the address the browser ends up at after redirects."""
@@ -57,6 +104,8 @@ def check_page_url(url: str) -> str | None:
     own = _own_addresses()
     if not found or any(_blocked(ip, own) for ip in found):
         return f'{host} is this machine or a reserved address, which page channels cannot show'
+    if _is_fastchannels(found, port or _DEFAULT_PORTS[parts.scheme]):
+        return f'{parts.netloc} is FastChannels itself, which page channels cannot show'
     return None
 
 
