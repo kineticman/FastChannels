@@ -42,6 +42,7 @@ from datetime import datetime, timedelta, timezone
 
 from .base import (BaseScraper, ChannelData, ConfigField, EVENT_CHANNEL_TAG, ProgramData,
                    infer_language_from_metadata)
+from ..tve.adobe_pass import TVENotAuthorizedError
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +212,7 @@ class PeacockScraper(BaseScraper):
     ]
     config_required = True
     audit_requires_config = ['user_token']
+    stream_audit_enabled = True
 
     # ── Sign-in ──────────────────────────────────────────────────────────────
 
@@ -524,6 +526,9 @@ class PeacockScraper(BaseScraper):
 
     def resolve(self, raw_url: str) -> str:
         channel_id = (raw_url or '').removeprefix(SCHEME)
+        # Scrapes are hours apart but the userToken lives ~hours; refresh here
+        # too or playout 400s with OVP_00007 "Expired OTT user token".
+        self.pre_run_setup()
         user_token = self.config.get('user_token')
         if not user_token:
             raise RuntimeError('Peacock: not signed in — add the account email and verify the emailed code.')
@@ -557,6 +562,13 @@ class PeacockScraper(BaseScraper):
         }
         headers['x-sky-signature'] = sky_signature('POST', path, '', headers, body)
         r = self.session.post(f'{OVP}{path}', data=body, headers=headers, timeout=15)
+        if not r.ok:
+            logger.warning('[peacock] playout %s -> HTTP %s: %s', path, r.status_code, r.text[:300])
+            if 'OVP_00007' in r.text:
+                # token rejected despite a not-yet-expired stamp: force a re-mint next time
+                self._update_config('token_expiry', None)
+        if r.status_code == 403 and 'OVP_00005' in r.text:
+            raise TVENotAuthorizedError('Peacock: this account is not entitled to this channel (plan too low)')
         r.raise_for_status()
         j = r.json()
         asset = j.get('asset') or {}
