@@ -301,7 +301,48 @@
    * null when playback is handled natively (direct video / native HLS) or cannot
    * proceed (unsupported browser / insecure DRM context).
    */
+  // Built-in Capture: a preview of a capture channel holds one of a few tuners (and,
+  // for YouTube TV, one of the account's streams). Tell the server as soon as the
+  // player goes away, so the next channel needn't wait for the session to look
+  // abandoned (app/routes/capture.py capture_release_channel). Every page's preview
+  // goes through here, so none of them has to remember to.
+  const CAPTURE_URL = /^(?:https?:\/\/[^/]+)?\/play\/capture\/(\d+)\.m3u8/;
+  const captureHeld = new Map();   // <video> -> capture channel id it is playing
+  function releaseCapture(id) {
+    if (id) navigator.sendBeacon('/api/capture/channels/' + id + '/release');
+  }
+  window.addEventListener('pagehide', () => {
+    captureHeld.forEach(releaseCapture);
+    captureHeld.clear();
+  });
+
   function load(opts) {
+    const video = opts && opts.video;
+    const m = video ? CAPTURE_URL.exec(String(opts.url || '')) : null;
+    if (video && captureHeld.has(video)) {
+      // Native playback has no destroy(): a new load on the element ends the old one.
+      const prev = captureHeld.get(video);
+      captureHeld.delete(video);
+      if (!m || m[1] !== prev) releaseCapture(prev);
+    }
+    const player = loadStream(opts);
+    if (m) {
+      captureHeld.set(video, m[1]);
+      if (player) {
+        const destroy = player.destroy.bind(player);
+        player.destroy = function () {
+          if (captureHeld.get(video) === m[1]) {
+            captureHeld.delete(video);
+            releaseCapture(m[1]);
+          }
+          return destroy();
+        };
+      }
+    }
+    return player;
+  }
+
+  function loadStream(opts) {
     const video = opts.video;
     const url = opts.url;
     if (!video || !url) return null;

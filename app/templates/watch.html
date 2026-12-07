@@ -457,15 +457,6 @@
     }
     initPlayer();
 
-    // Watching a Built-in Capture channel here: on leaving, tell the daemon so its
-    // tuner (and a single-stream source like YouTube TV) is free for the next channel
-    // at once. Never in capture mode: then this page IS the tuner.
-    const _captureWatch = !CAPTURE_MODE && /^(?:https?:\/\/[^/]+)?\/play\/capture\/(\d+)\.m3u8/.exec(PLAY_URL || '');
-    if (_captureWatch) {
-      window.addEventListener('pagehide', () =>
-        navigator.sendBeacon(`/api/capture/channels/${_captureWatch[1]}/release`));
-    }
-
     // FastChannels Player idle-stop watchdog's other signal (app/fc_player_bridge.py's
     // note_web_heartbeat): Channels DVR's own activity polling has no visibility into
     // someone watching this exact channel through our own /watch page instead of
