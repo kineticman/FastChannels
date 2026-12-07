@@ -1957,12 +1957,30 @@ _NAME_OVERRIDES: dict[str, str] = {
     'mtv pluto tv':                         'Reality TV',
     'w3':                                    'Lifestyle',
     'ontv4u':                                'Shopping',
+    # ── 2026-12-07 audit: channels with no upstream genre (NULL bucket) ─────
+    'ironboar':                             'Reality TV',
+    'live from zeam studios':               'Ambiance',
+    'pluto tv rocky + creed':               'Movies',
+    'shift tv':                             'Automotive',
+    'eastenders':                           'Drama',
+    'tribunal justice':                     'Entertainment',
+    'vikings':                              'Action & Adventure',
+    'santa tracker live':                   'Kids',
+    'faithope':                             'Faith',
+    'itn’s creatureverse':                  'Nature',
+    "itn's creatureverse":                  'Nature',
+    'yule log tv':                          'Ambiance',
+    'cozi':                                 'Classic TV',
+    'cozi tv':                              'Classic TV',
+    'daystar television network':           'Faith',
+    'house of creators':                    'Entertainment',
 }
 
 
 # Philo's guide omits genres for these channels. Keep these corrections scoped
 # to Philo so a custom playlist entry with the same name is never reclassified.
 _PHILO_NAME_OVERRIDES: dict[str, str] = {
+    'bravo':                 'Entertainment',
     'halloween plus':        'Horror',
     'strangely addicting':   'Reality TV',
     'hbo':                   'Movies',
