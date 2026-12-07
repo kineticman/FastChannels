@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tempfile
 import time
 from collections import Counter
@@ -297,16 +298,25 @@ def _split_values(raw: str) -> list[str]:
     return [part.strip() for part in raw.replace(';', ',').split(',') if part.strip()]
 
 
+_GROUP_SPLIT_RE = re.compile(r'\s*[;|:]\s*|\s+-\s+')
+
+
 def _raw_category(group: str, genres: list[str]) -> str | None:
-    """The raw category handed to category_for_channel(). Some playlists put
-    several genres in one group-title ("Movies;Series"); that string as a whole
-    normalises to nothing, so prefer the first part that does."""
+    """The raw category handed to category_for_channel().
+
+    Group-titles often wrap a genre in other text: several genres
+    ("Movies;Series"), a provider suffix ("NBA - SomeIPTV") or a region
+    prefix ("UK: Sports"). The whole string then normalises to nothing, so
+    prefer the first part that does. A group naming only a league or sport
+    ("NBA", "Serie A") is Sports. Otherwise the group goes through as-is."""
     from .category_utils import normalize_category
-    parts = [p.strip() for p in group.split(';') if p.strip()]
-    if len(parts) > 1:
-        for part in parts:
+    if group and not normalize_category(group):
+        parts = [p for p in _GROUP_SPLIT_RE.split(group) if p]
+        for part in parts if len(parts) > 1 else ():
             if normalize_category(part):
                 return part
+        if infer_sport([group]):
+            return 'Sports'
     return group or (genres[0] if genres else None)
 
 
