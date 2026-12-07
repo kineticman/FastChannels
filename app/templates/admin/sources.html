@@ -5463,8 +5463,15 @@
     }
     function renderParamountConfig(sourceId, schema, values, cfg) {
       const info = (cfg && cfg.paramount) || {};
+      // A TV-provider plan's end date, shown within 3 days of it (#121).
+      // Paramount+ may renew it on its own, so this informs rather than warns.
+      const until = Number(info.provider_until) || 0;
+      const providerNote = info.provider && until && until * 1000 - Date.now() < 3 * 86400000
+        ? `. Paramount+ lists your ${info.provider} link as ending ${new Date(until * 1000).toLocaleString()}.`
+          + ' If channels stop playing after that, reconnect it at paramountplus.com → Account → TV Provider.'
+        : '';
       const detail = info.signed_in
-        ? (info.access_error ? `Signed in, but ${info.access_error}` : 'Signed in')
+        ? (info.access_error ? `Signed in, but ${info.access_error}` : `Signed in${providerNote}`)
         : (info.signin_error || '');
       const showtime = info.showtime_available === true
         ? 'Includes Showtime East and West.'

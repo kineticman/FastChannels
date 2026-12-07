@@ -576,6 +576,8 @@ def get_source_config(source_id):
                               'showtime_available': saved.get('showtime_available'),
                               'plan': saved.get('plan'),
                               'access_error': saved.get('access_error'),
+                              'provider': saved.get('provider'),
+                              'provider_until': saved.get('provider_until'),
                               'signin_error': saved.get('signin_error')}
     from ..scrapers.viewlift_tve import VIEWLIFT_SOURCES
     if source.name in VIEWLIFT_SOURCES and scraper_cls:
