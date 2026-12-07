@@ -53,6 +53,35 @@ def set_signed_in(site: str, tuner: int, value: bool) -> None:
     _update(site, change)
 
 
+def master(site: str) -> int | None:
+    """The tuner the user signed in on. Every other tuner plays the site on a copy of
+    its profile (daemon._clone_signin). Installs from before copying had no master:
+    their lowest signed-in tuner is it."""
+    e = _load(site)
+    if isinstance(e.get('master'), int):
+        return e['master']
+    tuners = e.get('tuners') or []
+    return min(tuners) if tuners else None
+
+
+def set_master(site: str, tuner: int) -> None:
+    """A new sign-in on this tuner. Other tuners' copies are of the old one: they
+    drop out until they get a fresh copy."""
+    def change(e):
+        e['master'] = tuner
+        e['tuners'] = [tuner]
+    _update(site, change)
+
+
+def sign_out_all(site: str) -> None:
+    """The sign-in itself ended (signed out, or the master found itself signed out):
+    every copy of it is gone with it."""
+    def change(e):
+        e['tuners'] = []
+        e['master'] = None
+    _update(site, change)
+
+
 def watch_url(site: str, station: str) -> str | None:
     video = (_load(site).get('watch') or {}).get(station)
     return f'https://tv.youtube.com/watch/{video}' if video else None

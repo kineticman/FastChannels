@@ -83,6 +83,14 @@ SIGNIN_TIMEOUT_SECONDS = 600
 GUIDE_TIMEOUT_SECONDS = 90
 SITE_SWITCH_SECONDS = 6       # an in-page channel change slower than this: load the page
 SITE_PARK_SECONDS = 60        # a paused site page is closed after this, giving up its stream
+# Site sign-in copies (_clone_signin): a copy older than this is renewed when its tuner
+# is idle, so it never drifts far from the master's (Google rotates sign-in cookies).
+CLONE_REFRESH_SECONDS = 6 * 3600
+CLONE_RETRY_SECONDS = 300     # after a copy failed, before trying that tuner again
+# A copy this new that finds itself signed out means the sign-in itself is gone.
+CLONE_FRESH_SECONDS = 600
+_CLONE_SKIP_DIRS = frozenset({'Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache',
+                              'GrShaderCache', 'ShaderCache'})
 
 
 # ── DevTools protocol (just enough: navigate + evaluate) ──────────────────────
@@ -1378,6 +1386,99 @@ def _kill_found(find) -> None:
             time.sleep(0.1)
 
 
+def _clone_skip(name: str) -> bool:
+    return (name.startswith(('Singleton', 'LOCK', 'LOG')) or name.endswith('-journal')
+            or name.endswith('-wal') or name.endswith('-shm'))
+
+
+def _copy_tree(src: str, dst: str) -> None:
+    """Copy a profile directory that a running Chrome may be writing: files that
+    vanish mid-copy (temp files) are skipped, not an error."""
+    for root, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if d not in _CLONE_SKIP_DIRS]
+        out = os.path.join(dst, os.path.relpath(root, src))
+        os.makedirs(out, exist_ok=True)
+        for name in files:
+            if _clone_skip(name):
+                continue
+            try:
+                shutil.copy2(os.path.join(root, name), os.path.join(out, name))
+            except (FileNotFoundError, IsADirectoryError):
+                pass
+
+
+def _copy_sqlite(src: str, dst: str) -> None:
+    """A consistent copy of a SQLite file the master's Chrome may be writing (the
+    plain copy can catch it mid-transaction). Keeps the plain copy if Chrome holds
+    the file locked."""
+    import sqlite3
+    if not os.path.exists(src):
+        return
+    tmp = dst + '.bak'
+    try:
+        with sqlite3.connect(f'file:{src}?mode=ro', uri=True, timeout=2) as a, sqlite3.connect(tmp) as b:
+            a.backup(b)
+        os.replace(tmp, dst)
+    except sqlite3.Error as e:
+        logger.debug('[capture] consistent copy of %s failed (%s); keeping the plain copy', src, e)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _clone_signin(t: 'Tuner') -> int | None:
+    """Before this tuner's Chrome starts: give it a copy of the master tuner's whole
+    profile (its site sign-in), and count it signed in. Returns the master's index,
+    or None when there is nothing to copy.
+
+    The way Charon shares one sign-in across its tuners. Only a whole profile, and
+    only into a stopped Chrome: copying just the cookies into a running tuner got
+    the sign-in revoked when tested (2026-12-07). One site at a time: every
+    SITE_SOURCES site would share the one profile, and YouTube TV is the only one."""
+    for site in sorted(SITE_SOURCES):
+        m = sites.master(site)
+        if m is None or m == t.index or m not in sites.signed_in_tuners(site):
+            continue
+        src = os.path.join(PROFILES_DIR, f't{m}')
+        if not os.path.isdir(os.path.join(src, 'Default')):
+            continue
+        default = os.path.join(t.profile, 'Default')
+        fresh = default + '.clone'
+        shutil.rmtree(fresh, ignore_errors=True)
+        _copy_tree(os.path.join(src, 'Default'), fresh)
+        for cookies in ('Cookies', os.path.join('Network', 'Cookies')):
+            if os.path.exists(os.path.join(fresh, cookies)):
+                _copy_sqlite(os.path.join(src, 'Default', cookies), os.path.join(fresh, cookies))
+        shutil.rmtree(default, ignore_errors=True)
+        os.replace(fresh, default)
+        if os.path.exists(os.path.join(src, 'Local State')):
+            shutil.copy2(os.path.join(src, 'Local State'), os.path.join(t.profile, 'Local State'))
+        for root, dirs, files in os.walk(t.profile):
+            for name in dirs + files:
+                os.lchown(os.path.join(root, name), t.uid, t.gid)
+        sites.set_signed_in(site, t.index, True)
+        return m
+    return None
+
+
+def _note_signed_out(site: str, t: 'Tuner') -> str:
+    """A tuner found itself signed out of a site. The master (or a copy just made
+    from it) means the sign-in itself is gone: every tuner is out. An older copy has
+    only gone stale: it drops out, and _reclone() gives it a fresh one."""
+    name = sites.SITE_NAMES[site]
+    fresh_copy = t.clone_of is not None and time.monotonic() - t.cloned_at < CLONE_FRESH_SECONDS
+    if t.index == sites.master(site) or fresh_copy:
+        sites.sign_out_all(site)
+        logger.warning('[capture] %s signed out (found on tuner %d): sign in again on its card',
+                       name, t.index)
+        return f'{name} signed out. Sign in again on its card on the Sources page.'
+    sites.set_signed_in(site, t.index, False)
+    logger.info('[capture] tuner %d: its copy of the %s sign-in went stale; renewing it', t.index, name)
+    return (f"{name}: this tuner's copy of the sign-in went stale and is being renewed. "
+            'Try again in a few seconds.')
+
+
 class Tuner:
     def __init__(self, index: int, quality: str, uid: int, gid: int):
         self.index = index
@@ -1398,6 +1499,9 @@ class Tuner:
         self.retired = threading.Event()
         self.in_pool_start = False   # the pool logs one summary for these
         self._spawn_lock = threading.Lock()   # orders a spawn against retire()
+        self.clone_of: int | None = None      # master tuner whose sign-in this has a copy of
+        self.cloned_at = 0.0
+        self.clone_tried_at = -CLONE_RETRY_SECONDS
 
     @property
     def env(self) -> dict:
@@ -1414,6 +1518,15 @@ class Tuner:
             self._kill_leftovers()
         os.makedirs(self.profile, exist_ok=True)
         os.chown(self.profile, self.uid, self.gid)
+        self.clone_of = None
+        try:
+            self.clone_of = _clone_signin(self)
+        except Exception as e:
+            self.clone_tried_at = time.monotonic()      # _reclone() waits before trying again
+            logger.warning('[capture] tuner %d: could not copy the site sign-in (%s)', self.index, e)
+        if self.clone_of is not None:
+            self.cloned_at = time.monotonic()
+            logger.info('[capture] tuner %d: copied the sign-in from tuner %d', self.index, self.clone_of)
         # Drop the HTTP/code caches: the profile persists for Widevine, and a cached
         # copy of fc_player.js from an older FastChannels must never drive a capture.
         for cache in ('Cache', 'Code Cache', 'GPUCache'):
@@ -1558,6 +1671,7 @@ class Tuner:
         s = self.session
         return {'index': self.index, 'state': self.state, 'error': self.error,
                 'signed_in': sorted(x for x in SITE_SOURCES if self.index in sites.signed_in_tuners(x)),
+                'signin_copy_of': self.clone_of,
                 'channel_id': s.channel_id if s else None, 'session': s.id if s else None}
 
 
@@ -1743,9 +1857,7 @@ class Session:
             if not self._stop.is_set():
                 self.state, self.error = 'failed', str(e)[:300]
                 if self.site and sites.SIGNED_OUT in str(e):
-                    sites.set_signed_in(self.site, t.index, False)
-                    self.error = (f'{sites.SITE_NAMES[self.site]} signed out. Sign in again on its card '
-                                  'on the Sources page.')
+                    self.error = _note_signed_out(self.site, t)
                 logger.warning('[capture] session %s channel id %s failed: %s', self.id, self.channel_id, self.error)
                 if is_restricted_error(str(e)):
                     # Deterministic: the license server only lets hardware players show
@@ -2111,6 +2223,7 @@ class CaptureService:
                 if not (desired and self.pool_error and time.monotonic() >= self.pool_retry_at):
                     self._restart_dead_tuners()
                     self._apply_warmth()
+                    self._reclone()
                     return
                 # The last start failed: try again.
                 logger.info('[capture] retrying after: %s', self.pool_error)
@@ -2138,6 +2251,35 @@ class CaptureService:
                     t.session.stop()
                 t.stop()
                 threading.Thread(target=self._start_tuner, args=(t,), daemon=True).start()
+
+    def _reclone(self) -> None:
+        """Idle tuners without a current copy of the site sign-in (just signed in on
+        another tuner, a copy gone stale, or one older than CLONE_REFRESH_SECONDS)
+        restart: the copy is made while Chrome is stopped. Called under self.lock."""
+        now = time.monotonic()
+        for site in SITE_SOURCES:
+            m = sites.master(site)
+            signed = sites.signed_in_tuners(site)
+            if m is None or m not in signed:
+                continue
+            for t in self.tuners:
+                if (t.index == m or t.state != 'idle' or t.session is not None or t.parked_at
+                        or t.retired.is_set() or now - t.clone_tried_at < CLONE_RETRY_SECONDS):
+                    continue
+                missing = t.index not in signed
+                old = t.clone_of is not None and now - t.cloned_at > CLONE_REFRESH_SECONDS
+                if not (missing or old):
+                    continue
+                logger.info('[capture] tuner %d: restarting to copy the %s sign-in from tuner %d',
+                            t.index, sites.SITE_NAMES[site], m)
+                t.state = 'starting'
+                threading.Thread(target=self._restart_tuner, args=(t,), daemon=True).start()
+
+    def _restart_tuner(self, t: Tuner) -> None:
+        _kill(t.chrome)
+        _kill(t.xvfb)
+        t.chrome = t.xvfb = None
+        self._start_tuner(t)
 
     def _apply_warmth(self) -> None:
         """keep_warm off: close tuners idle for COLD_IDLE_SECONDS. On: start any that
@@ -2426,7 +2568,14 @@ class CaptureService:
                              and x.tuner in eligible]
                 if allow_preempt and abandoned:
                     return 0, {}, max(abandoned, key=lambda x: now - x.last_touch)
-                return 503, {'error': f'all {len(self.tuners)} capture tuner(s) are busy', 'retry_after': 10, 'reason': 'busy'}, None
+                if site:
+                    # Only tuners signed in to the site count: "all 4 busy" misleads
+                    # when 3 of them are idle but signed out.
+                    why = (f'the only tuner signed in to {sites.SITE_NAMES[site]} is busy' if len(eligible) == 1
+                           else f'all {len(eligible)} tuners signed in to {sites.SITE_NAMES[site]} are busy')
+                else:
+                    why = f'all {len(self.tuners)} capture tuner(s) are busy'
+                return 503, {'error': why, 'retry_after': 10, 'reason': 'busy'}, None
             s = Session(channel_id, idle, site, key, page_url, page_wait)
             idle.state, idle.session = 'busy', s
             self.sessions[s.id] = s
@@ -2541,7 +2690,7 @@ class CaptureService:
                 except Exception:
                     continue    # mid-navigation
                 if done:
-                    sites.set_signed_in(site, t.index, True)
+                    sites.set_master(site, t.index)     # the other tuners get copies of it
                     view['state'] = 'signed_in'
                     logger.info('[capture] signed in to %s on tuner %d', name, t.index)
                     try:        # learn the watch links while we are on the site
@@ -2558,7 +2707,8 @@ class CaptureService:
     def signin_status(self, site: str) -> dict:
         view = self.signin if self.signin and self.signin['site'] == site else None
         return {'view': view['state'] if view else '', 'error': view['error'] if view else '',
-                'signed_in': len(sites.signed_in_tuners(site) & {t.index for t in self.tuners})}
+                'signed_in': len(sites.signed_in_tuners(site) & {t.index for t in self.tuners}),
+                'tuners': len(self.tuners), 'limit': SITE_STREAM_LIMITS.get(site, 1)}
 
     def _open_view(self, site: str) -> dict | None:
         view = self.signin
@@ -2628,6 +2778,7 @@ class CaptureService:
             finally:
                 self._release_tuner(claimed, 'guide')
             sites.set_signed_in(site, t.index, False)
+        sites.sign_out_all(site)
         logger.info('[capture] signed out of %s', sites.SITE_NAMES[site])
         return 200, {'ok': True}
 
@@ -2653,7 +2804,7 @@ class CaptureService:
             return 200, {'stations': _fetch_guide(site, tuner.cdp_port)}
         except Exception as e:
             if sites.SIGNED_OUT in str(e):
-                sites.set_signed_in(site, tuner.index, False)
+                _note_signed_out(site, tuner)
                 return 503, {'error': 'not signed in'}
             return 502, {'error': str(e)[:300]}
         finally:

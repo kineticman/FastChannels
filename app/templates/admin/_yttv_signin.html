@@ -30,7 +30,12 @@
         if (r.ok) st = await r.json();
       } catch (e) { /* shown below */ }
       if (!st) { state.textContent = 'The capture service isn\'t running.'; return; }
-      state.textContent = st.signed_in ? '✓ Signed in' : 'Not signed in';
+      // The sign-in is copied to every capture tuner as each one (re)starts.
+      const streams = Math.min(st.limit || 1, st.tuners || 1);
+      state.textContent = !st.signed_in ? 'Not signed in'
+        : '✓ Signed in' + (st.tuners > 1
+            ? ` · ready on ${st.signed_in} of ${st.tuners} tuners, up to ${streams} channel${streams === 1 ? '' : 's'} at once`
+            : '');
       state.style.color = st.signed_in ? 'var(--success-soft)' : '';
       state.style.fontWeight = st.signed_in ? '600' : '';
       $('capture-yttv-in').hidden = st.signed_in > 0;
