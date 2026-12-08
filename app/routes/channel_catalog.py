@@ -9,7 +9,8 @@
 # stream_type="page" makes it a web-page channel recorded by Built-in Capture
 # (needs capture installed); page_wait is the settle time in seconds and
 # page_clicks the buttons pressed after that, by text or aria-label. A button
-# that never shows up is skipped.
+# that never shows up is skipped. page_webgl=True runs it on a Chrome with
+# WebGL turned on (software, restarted for that session only).
 #
 # Community TV: public, educational and government access channels streamed
 # by their own operators (Cablecast and TelVue hosts), found via iptv-org's
@@ -56,8 +57,10 @@ CHANNEL_CATALOG = [
                 "language": "en",
                 "note": "Retro local forecast with music, recorded from the web page. Needs Built-in Capture.",
                 "stream_type": "page",
-                "page_wait": 5,
+                "page_wait": 0,     # the button press waits for the page itself
                 "page_clicks": ["Start RetroCast", "Unmute audio"],
+                # Radar and regional maps are Mapbox (WebGL).
+                "page_webgl": True,
             },
         ],
     },

@@ -31,7 +31,7 @@ import requests
 from flask import Blueprint, Response, abort, jsonify, request, send_file
 
 from .. import capture
-from ..capture.pageurl import check_page_url, is_page_channel, note_self_urls, page_clicks, page_wait, self_urls
+from ..capture.pageurl import check_page_url, is_page_channel, note_self_urls, page_clicks, page_wait, page_webgl, self_urls
 from ..log_numbers import log_numbers
 from ..models import AppSettings, Channel
 from ..url import fastchannels_urls, public_base_url
@@ -328,7 +328,8 @@ def _session_request(channel) -> dict:
         # redirect to FastChannels itself is refused there too.
         note_self_urls(fastchannels_urls())
         want.update(page_url=channel.stream_url, wait=page_wait(channel), self_urls=self_urls(),
-                    clicks=page_clicks(channel), tz=AppSettings.get().effective_timezone_name())
+                    clicks=page_clicks(channel), tz=AppSettings.get().effective_timezone_name(),
+                    webgl=page_webgl(channel))
         return want
     if channel.source and channel.source.name in capture.SITE_SOURCES:
         # The site's own station id, from 'yttv://<id>': an event-feed slot's

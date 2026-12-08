@@ -42,9 +42,10 @@ def _page_channel_error(stream_type: str, stream_url: str) -> str | None:
     return f'This page cannot be used: {why}.' if why else None
 
 
-def _page_headers(stream_type: str, headers, wait, clicks=None) -> dict:
+def _page_headers(stream_type: str, headers, wait, clicks=None, webgl=False) -> dict:
     """A page channel keeps its settle time (and any buttons to press once it has
-    settled) in custom_headers, which it has no use for otherwise (nothing is proxied)."""
+    settled, and whether it needs WebGL) in custom_headers, which it has no use for
+    otherwise (nothing is proxied)."""
     if stream_type != 'page':
         return headers or {}
     from ..capture.pageurl import clean_clicks, clean_wait
@@ -52,6 +53,8 @@ def _page_headers(stream_type: str, headers, wait, clicks=None) -> dict:
     clicks = clean_clicks(clicks)
     if clicks:
         out['_page_clicks'] = clicks
+    if webgl:
+        out['_page_webgl'] = True
     return out
 
 
@@ -484,7 +487,7 @@ def create_custom_channel():
         stream_url=stream_url,
         stream_type=stream_type,
         custom_headers=_page_headers(stream_type, data.get('custom_headers'), data.get('page_wait'),
-                                     data.get('page_clicks')),
+                                     data.get('page_clicks'), data.get('page_webgl')),
         proxy_segments=False if is_page else bool(data.get('proxy_segments', False)),
         page_url=None if is_page else page_url,
         redetect_on_play=redetect,
@@ -543,7 +546,7 @@ def create_custom_channels_batch():
             stream_url=stream_url,
             stream_type=stream_type,
             custom_headers=_page_headers(stream_type, data.get('custom_headers'), data.get('page_wait'),
-                                         data.get('page_clicks')),
+                                         data.get('page_clicks'), data.get('page_webgl')),
             proxy_segments=False if is_page else bool(data.get('proxy_segments', False)),
             page_url=page_url,
             redetect_on_play=redetect,
@@ -578,7 +581,7 @@ def update_custom_channel(channel_id):
         return jsonify({'error': 'Not a custom channel'}), 403
 
     data = request.get_json() or {}
-    old_headers = dict(channel.custom_headers or {})   # the edit form does not send _page_clicks
+    old_headers = dict(channel.custom_headers or {})   # the edit form does not send _page_clicks/_page_webgl
 
     if 'name' in data:
         name = (data['name'] or '').strip()
@@ -621,7 +624,8 @@ def update_custom_channel(channel_id):
         channel.page_url, channel.redetect_on_play, channel.proxy_segments = None, False, False
         wait = data['page_wait'] if 'page_wait' in data else (channel.custom_headers or {}).get('_page_wait')
         clicks = data['page_clicks'] if 'page_clicks' in data else old_headers.get('_page_clicks')
-        channel.custom_headers = _page_headers('page', None, wait, clicks)
+        webgl = data['page_webgl'] if 'page_webgl' in data else old_headers.get('_page_webgl')
+        channel.custom_headers = _page_headers('page', None, wait, clicks, webgl)
 
     db.session.commit()
     _invalidate_and_refresh_xml()

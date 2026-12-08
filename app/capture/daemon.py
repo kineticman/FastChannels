@@ -63,6 +63,12 @@ PULSE_SOCKET = os.path.join(RUN_DIR, 'pulse.sock')
 DISPLAY_BASE = 70          # tuner n uses X display :70+n (Camoufox sign-ins use xvfb-run's own)
 CDP_PORT_BASE = 9470       # tuner n's DevTools port, bound to 127.0.0.1
 WIDEVINE_SETTLE_SECONDS = 6
+# A page channel that draws with WebGL (Mapbox maps, for one). The container has no
+# GPU, and Chrome blocks the only renderer it finds (Mesa llvmpipe, software), so
+# WebGL is off on every tuner. These turn it on with llvmpipe while keeping the
+# window compositing on software as usual. Only the tuner running such a channel
+# gets them, and only for that session: the rest of capture never runs this way.
+WEBGL_CHROME_FLAGS = ['--ignore-gpu-blocklist', '--disable-gpu-compositing']
 TUNE_TIMEOUT_SECONDS = 40
 NAVIGATE_RETRY_SECONDS = 20   # second try at a page load Chrome was slow to answer (_navigate)
 SESSION_IDLE_SECONDS = 45
@@ -1636,6 +1642,8 @@ class Tuner:
         self.clone_of: int | None = None      # master tuner whose sign-in this has a copy of
         self.cloned_at = 0.0
         self.clone_tried_at = -CLONE_RETRY_SECONDS
+        self.webgl = False      # Chrome running with WEBGL_CHROME_FLAGS (one page session)
+        self.swapping = False   # Chrome restarting for that: not dead, leave it be
 
     @property
     def env(self) -> dict:
@@ -1697,6 +1705,14 @@ class Tuner:
             self._pause(0.1)
         if not os.path.exists(sock):
             raise RuntimeError(self._xvfb_failure(xvfb, log))
+        self._start_chrome()
+        self.idle_since = time.monotonic()
+        self.state = 'idle'
+        logger.log(logging.DEBUG if self.in_pool_start else logging.INFO,
+                   '[capture] tuner %d ready (:%d, %s)', self.index, self.display, self.quality)
+        self.in_pool_start = False
+
+    def _start_chrome(self, widevine: bool = True) -> None:
         chrome = self._spawn_part('chrome', [
             CHROME_BIN,
             '--no-sandbox',                     # no user namespaces inside Docker
@@ -1710,6 +1726,7 @@ class Tuner:
             '--disable-features=Translate,MediaRouter,GlobalMediaControls',
             '--hide-scrollbars', '--disable-notifications',
             f'--remote-debugging-port={self.cdp_port}', '--remote-debugging-address=127.0.0.1',
+            *(WEBGL_CHROME_FLAGS if self.webgl else []),
             'about:blank',
         ], nice=NICE_CHROME, log_name=f'chrome{self.index}')
         deadline = time.monotonic() + 30
@@ -1726,12 +1743,31 @@ class Tuner:
             raise RuntimeError('Chrome DevTools endpoint did not come up')
         # Widevine registers asynchronously after launch; a /watch load before that
         # fails Shaka's support check ("browser-unsupported").
-        self._pause(WIDEVINE_SETTLE_SECONDS)
-        self.idle_since = time.monotonic()
-        self.state = 'idle'
-        logger.log(logging.DEBUG if self.in_pool_start else logging.INFO,
-                   '[capture] tuner %d ready (:%d, %s)', self.index, self.display, self.quality)
-        self.in_pool_start = False
+        if widevine:
+            self._pause(WIDEVINE_SETTLE_SECONDS)
+
+    def set_webgl(self, on: bool) -> None:
+        """Restart this tuner's Chrome with or without WebGL (same screen, profile and
+        sign-ins). Called by its session, which holds the tuner busy meanwhile."""
+        if on == self.webgl and self.alive():
+            return
+        self.swapping = True
+        try:
+            _kill(self.chrome)
+            self.chrome = None
+            for name in ('SingletonLock', 'SingletonSocket', 'SingletonCookie'):
+                try:
+                    os.unlink(os.path.join(self.profile, name))
+                except OSError:
+                    pass
+            self.webgl = on
+            # A WebGL Chrome only ever shows a web page, which needs no Widevine:
+            # skipping its settle keeps the tune inside Channels DVR's patience.
+            # Going back waits it out, since the next channel may be DRM.
+            self._start_chrome(widevine=not on)
+        finally:
+            self.swapping = False
+        logger.info('[capture] tuner %d: Chrome restarted %s WebGL', self.index, 'with' if on else 'without')
 
     def _spawn_part(self, name: str, cmd: list[str], **kwargs) -> subprocess.Popen:
         """Start Xvfb or Chrome and record it as self.<name>, unless retired."""
@@ -1785,6 +1821,7 @@ class Tuner:
         _kill(self.chrome)
         _kill(self.xvfb)
         self.chrome = self.xvfb = None
+        self.webgl = False
         self.state = 'stopped'
 
     def sleep(self) -> None:
@@ -1792,6 +1829,7 @@ class Tuner:
         _kill(self.chrome)
         _kill(self.xvfb)
         self.chrome = self.xvfb = None
+        self.webgl = False
         self.state = 'asleep'
 
     def blank(self) -> None:
@@ -1813,12 +1851,14 @@ class Tuner:
 
 class Session:
     def __init__(self, channel_id: int, tuner: Tuner, site: str = '', key: str = '',
-                 page_url: str = '', page_wait: int = 0, page_clicks: list | None = None, page_tz: str = ''):
+                 page_url: str = '', page_wait: int = 0, page_clicks: list | None = None, page_tz: str = '',
+                 page_webgl: bool = False):
         self.id = secrets.token_hex(8)
         self.page_url = page_url      # a custom "web page" channel: record this page
         self.page_wait = page_wait    # seconds to let it settle once loaded
         self.page_clicks = list(page_clicks or [])   # buttons to press once settled
         self.page_tz = page_tz        # Settings time zone for the page's clock ('' = container's)
+        self.page_webgl = page_webgl  # run on a Chrome with WebGL (restarts the tuner's Chrome)
         self._page_checked = ''       # last address the browser was at that passed the URL policy
         self._page_misses = 0
         self.channel_id = channel_id
@@ -2031,6 +2071,8 @@ class Session:
         why = pageurl.check_page_url(self.page_url)
         if why:
             raise RuntimeError(f'page not allowed ({why})')
+        if self.page_webgl:
+            self.tuner.set_webgl(True)
         self._hold_timezone()
         _navigate(self.tuner.cdp_port, self.page_url)
         self._settle_page()
@@ -2090,7 +2132,7 @@ class Session:
             self._load_page_check()  # never click on a page we may not show
             if _click_labelled(self.tuner.cdp_port, label, PAGE_CLICK_SECONDS, self._stop):
                 logger.info('[capture] session %s pressed "%s"', self.id, label)
-                self._stop.wait(1)   # let the page react before the next one
+                self._stop.wait(0.3)  # let the page react; the next button is polled for anyway
             else:
                 # Optional by design: "Unmute audio" only exists while muted.
                 logger.info('[capture] session %s: no "%s" button on the page; skipped', self.id, label)
@@ -2334,6 +2376,13 @@ class Session:
         _kill(self.ffmpeg)
         self.ffmpeg = None
         self._leave_page()
+        if self.tuner.webgl:
+            # Back to the usual Chrome before the tuner is free for anything else.
+            try:
+                self.tuner.set_webgl(False)
+            except Exception as e:
+                logger.warning('[capture] tuner %d: could not restart Chrome without WebGL (%s)',
+                               self.tuner.index, e)
         if self.state != 'failed':
             self.state = 'ended'
         self.ended_at = time.monotonic()
@@ -2425,7 +2474,7 @@ class CaptureService:
             return
         desired = self._desired_pool()
         with self.lock:
-            if desired == self.pool_key and all(t.alive() or t.state in ('starting', 'error', 'asleep')
+            if desired == self.pool_key and all(t.alive() or t.swapping or t.state in ('starting', 'error', 'asleep')
                                                 for t in self.tuners):
                 if not (desired and self.pool_error and time.monotonic() >= self.pool_retry_at):
                     self._restart_dead_tuners()
@@ -2452,7 +2501,7 @@ class CaptureService:
                 t.state = 'starting'
                 threading.Thread(target=self._start_tuner, args=(t,), daemon=True).start()
                 continue
-            if t.state in ('idle', 'busy') and not t.alive():
+            if t.state in ('idle', 'busy') and not t.alive() and not t.swapping:
                 logger.warning('[capture] tuner %d died — restarting', t.index)
                 if t.session:
                     t.session.stop()
@@ -2702,14 +2751,16 @@ class CaptureService:
     # ---- sessions ----
     def open_session(self, channel_id: int, site: str = '', key: str = '',
                      page_url: str = '', page_wait: int = 0,
-                     page_clicks: list | None = None, page_tz: str = '') -> tuple[int, dict]:
+                     page_clicks: list | None = None, page_tz: str = '',
+                     page_webgl: bool = False) -> tuple[int, dict]:
         """Start or keep alive this channel's session. With every tuner busy, a
         session nobody has polled for PREEMPT_IDLE_SECONDS gives up its tuner:
         that's a client that changed channel or stopped, and making the next tune
         wait out the full idle timeout would make channel surfing on one tuner
         impossible."""
         code, body, victim = self._open_session_once(channel_id, site, key, page_url=page_url, page_wait=page_wait,
-                                                     page_clicks=page_clicks, page_tz=page_tz)
+                                                     page_clicks=page_clicks, page_tz=page_tz,
+                                                     page_webgl=page_webgl)
         if victim is None:
             return code, body
         logger.info('[capture] channel id %s takes tuner %d from abandoned session %s (channel id %s, idle %ds)',
@@ -2721,7 +2772,8 @@ class CaptureService:
             time.sleep(0.2)
         code, body, _ = self._open_session_once(channel_id, site, key, allow_preempt=False,
                                                 page_url=page_url, page_wait=page_wait,
-                                                page_clicks=page_clicks, page_tz=page_tz)
+                                                page_clicks=page_clicks, page_tz=page_tz,
+                                                page_webgl=page_webgl)
         return code, body
 
     def _eligible(self, site: str) -> list:
@@ -2735,7 +2787,8 @@ class CaptureService:
 
     def _open_session_once(self, channel_id: int, site: str = '', key: str = '',
                            allow_preempt: bool = True, page_url: str = '', page_wait: int = 0,
-                           page_clicks: list | None = None, page_tz: str = ''):
+                           page_clicks: list | None = None, page_tz: str = '',
+                           page_webgl: bool = False):
         with self.lock:
             for s in self.sessions.values():
                 if s.channel_id == channel_id and s.state in ('tuning', 'live'):
@@ -2790,7 +2843,7 @@ class CaptureService:
                 else:
                     why = f'all {len(self.tuners)} capture tuner(s) are busy'
                 return 503, {'error': why, 'retry_after': 10, 'reason': 'busy'}, None
-            s = Session(channel_id, idle, site, key, page_url, page_wait, page_clicks, page_tz)
+            s = Session(channel_id, idle, site, key, page_url, page_wait, page_clicks, page_tz, page_webgl)
             idle.state, idle.session = 'busy', s
             self.sessions[s.id] = s
         threading.Thread(target=self._run_session, args=(s,), daemon=True).start()
@@ -3199,7 +3252,8 @@ class Handler(BaseHTTPRequestHandler):
             code, body = SERVICE.open_session(channel_id, site, str(data.get('key') or ''),
                                               page_url, pageurl.clean_wait(data.get('wait')),
                                               pageurl.clean_clicks(data.get('clicks')),
-                                              pageurl.clean_timezone(data.get('tz')))
+                                              pageurl.clean_timezone(data.get('tz')),
+                                              bool(data.get('webgl')) and bool(page_url))
             return self._json(code, body)
         if self.path == '/sessions/release':
             try:

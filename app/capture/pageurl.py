@@ -129,6 +129,11 @@ def clean_wait(value) -> int:
     return max(0, min(MAX_WAIT_SECONDS, wait))
 
 
+def page_webgl(channel) -> bool:
+    """Run on a Chrome with WebGL turned on (see daemon.WEBGL_CHROME_FLAGS)."""
+    return bool((channel.custom_headers or {}).get('_page_webgl'))
+
+
 def page_clicks(channel) -> list[str]:
     return clean_clicks((channel.custom_headers or {}).get('_page_clicks'))
 

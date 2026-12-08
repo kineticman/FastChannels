@@ -1662,6 +1662,10 @@
             <label for="cc-page-wait" style="color:var(--text-soft);">Wait after loading</label>
             <input id="cc-page-wait" type="number" min="0" max="60" value="5" style="width:70px;"> seconds
           </div>
+          <label style="display:flex;align-items:center;gap:.5rem;margin-bottom:.35rem;color:var(--text-soft);cursor:pointer;">
+            <input type="checkbox" id="cc-page-webgl" style="accent-color:var(--accent-strong);cursor:pointer;">
+            Turn on WebGL, for pages whose maps or 3D come up blank (adds a few seconds to tuning)
+          </label>
           Needs Built-in Capture turned on; each viewer uses a capture tuner. Pages that need a click to start or unmute
           are not supported. Only http(s) pages on other machines or the internet are allowed, not this server itself.
         </div>
@@ -8269,6 +8273,8 @@
       document.getElementById('cc-page-toggle').checked = _isPageChannel;
       document.getElementById('cc-page-wait').value =
         _isPageChannel ? ((channelData.custom_headers || {})._page_wait ?? 5) : 5;
+      document.getElementById('cc-page-webgl').checked =
+        _isPageChannel && !!(channelData.custom_headers || {})._page_webgl;
       applyPageMode();
 
       if (_isPageChannel) {
@@ -8488,6 +8494,7 @@
           stream_type: 'page', custom_headers: {}, proxy_segments: false, page_url: null,
           redetect_on_play: false,
           page_wait: parseInt(document.getElementById('cc-page-wait').value, 10) || 0,
+          page_webgl: document.getElementById('cc-page-webgl').checked,
         });
       }
 
@@ -8728,6 +8735,7 @@
         stream_type: ch.stream_type || null,
         page_wait: ch.page_wait ?? null,
         page_clicks: ch.page_clicks || null,
+        page_webgl: ch.page_webgl || false,
       }));
 
       let added = 0;
