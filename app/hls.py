@@ -337,6 +337,38 @@ def inspect_hls_drm(manifest_text: str) -> dict | None:
 
 # ── playlist rewriting (browser proxies) ─────────────────────────────────────
 
+# Segment formats FFmpeg won't accept under a .ts name, mapped to an extension
+# it accepts for them (libavformat/hls.c test_segment(), FFmpeg 8.1).
+_FFMPEG_NON_TS_SEGMENT_EXTS = {
+    'vtt': 'vtt', 'webvtt': 'vtt',
+    'mp3': 'mp3', 'mp2': 'mp3',
+    'ac3': 'ac3', 'eac3': 'eac3', 'ec3': 'eac3',
+}
+
+
+def with_segment_extension(proxy_url: str, upstream_url: str) -> str:
+    """Make one of our segment-proxy URLs acceptable to FFmpeg 7.1+.
+
+    FFmpeg's HLS demuxer (extension_picky, on by default) refuses a segment
+    unless the text after the last "." of its URL is an allowed media
+    extension, and then requires that extension to fit what it finds in the
+    bytes. Our proxy URLs end in the percent-encoded upstream URL, so they
+    pass neither check. Append a parameter whose value ends in an extension
+    FFmpeg accepts: .ts, which it takes for MPEG-TS, every MP4/CMAF flavour and
+    AAC, unless the upstream name says WebVTT or raw MP3/AC-3/E-AC-3, which
+    .ts would not fit. The upstream extension itself is not reused, because
+    FFmpeg rejects some real ones (.m4v CMAF segments, for one) even when
+    fetched directly. The proxy routes read only their own parameters, so
+    other clients don't notice.
+    """
+    from urllib.parse import urlsplit
+
+    name = urlsplit(upstream_url).path.rsplit('/', 1)[-1]
+    ext = name.rsplit('.', 1)[-1].lower() if '.' in name else ''
+    hint = _FFMPEG_NON_TS_SEGMENT_EXTS.get(ext, 'ts')
+    return f"{proxy_url}{'&' if '?' in proxy_url else '?'}fc_ext=.{hint}"
+
+
 _URI_ATTR_RE = re.compile(r'URI="([^"]+)"')
 # Tags whose URI attribute names a playlist, a key, or an init segment.
 _URI_ATTR_KINDS = (('#EXT-X-MEDIA', 'playlist'), ('#EXT-X-I-FRAME-STREAM-INF', 'playlist'),

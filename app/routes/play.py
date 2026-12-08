@@ -24,7 +24,7 @@ from werkzeug.exceptions import HTTPException
 
 from flask import Blueprint, redirect, abort, request, Response, render_template, g, stream_with_context, current_app, jsonify
 from app.config_store import persist_source_config_updates, persist_source_cache_updates, load_source_cache
-from ..hls import inspect_hls_drm, parse_stream_info, rewrite_playlist
+from ..hls import inspect_hls_drm, parse_stream_info, rewrite_playlist, with_segment_extension
 from ..log_numbers import log_numbers
 from ..models import Channel, Source
 from ..url import public_base_url
@@ -820,7 +820,8 @@ def cspan_manifest_proxy(channel_id: str):
         # Route C-SPAN-hosted segments through the Referer-adding proxy; leave
         # anything else (should not occur) direct.
         if _host_in_cdn_suffix(seg_host, _CSPAN_CDN_HOST_SUFFIX):
-            return f'{base_url}/play/cspan/segment?url={_quote(abs_url, safe="")}'
+            return with_segment_extension(
+                f'{base_url}/play/cspan/segment?url={_quote(abs_url, safe="")}', abs_url)
         return abs_url
 
     if '#EXT-X-ENDLIST' in variant_r.text:
@@ -1767,7 +1768,7 @@ def stirr_variant_proxy():
     effective_url = r.url
 
     def _seg_proxy(abs_url: str) -> str:
-        return f'{base_url}/play/stirr/segment?url={_quote(abs_url, safe="")}'
+        return with_segment_extension(f'{base_url}/play/stirr/segment?url={_quote(abs_url, safe="")}', abs_url)
 
     def _rewrite_tag_uri(m):
         ref = m.group(1)
