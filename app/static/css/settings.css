@@ -541,6 +541,9 @@
        page and dragging the header up while switching. */
     .bridge-page .settings-content { min-height: calc(100vh - var(--settings-header-height, 80px)); }
     .bridge-page .bridge-head .subtitle { margin-bottom: 1.1rem; }
+    .bridge-head-doc { color: var(--accent-soft); text-decoration: none; white-space: nowrap; margin-left: 0.35rem; }
+    .bridge-head-doc::after { content: ' ↗'; font-size: 0.75em; opacity: 0.7; }
+    .bridge-head-doc:hover { text-decoration: underline; }
     .bridge-master {
       display: inline-flex; align-items: center; gap: 0.7rem; margin-top: 0.35rem; flex-shrink: 0;
       padding: 0.5rem 0.6rem 0.5rem 0.9rem; border: 1px solid var(--border); border-radius: 999px;
