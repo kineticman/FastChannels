@@ -76,15 +76,17 @@ def _trace_add(video_args: list[str], ok: bool, stderr: str, env: dict | None = 
 
 def _try_encoder(uid: int, gid: int, groups: list[int], video_args: list[str],
                  extra_env: dict | None = None, *, frames: int = 10, rate: int = 30,
-                 record: bool = True) -> tuple[bool, str]:
-    """Test-encode a few frames as the capture user. (ok, ffmpeg's stderr)."""
+                 record: bool = True, bench: bool = False, timeout: int = 30) -> tuple[bool, str]:
+    """Test-encode a few frames as the capture user. (ok, ffmpeg's stderr).
+    bench: have FFmpeg print its own CPU time (see _cpu_seconds)."""
     cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'verbose' if record else 'info', '-nostdin',
+           *(['-benchmark'] if bench else []),
            '-f', 'lavfi', '-i', f'testsrc2=size=1280x720:rate={rate}', '-frames:v', str(frames),
            *video_args, '-f', 'null', '-']
     try:
         proc = subprocess.run(cmd, env={**_base_env(HOME_DIR), **(extra_env or {})},
                               user=uid, group=gid, extra_groups=groups,
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=timeout)
     except Exception as e:
         if record:
             _trace_add(video_args, False, str(e), extra_env)
@@ -472,6 +474,53 @@ def _speed(stderr: str) -> float:
     return float(m[-1]) if m else 0.0
 
 
+# Speed test length: 180 frames (3 s) let a fixed startup cost (CUDA through WSL,
+# say) show as a slow encoder; 600 frames was within 2% of the steady rate on an N95.
+BENCH_FRAMES = 600
+
+
+def _cpu_seconds(stderr: str) -> float | None:
+    """CPU time FFmpeg reports for itself with -benchmark (user + system). Per process,
+    so tuners playing at the same time don't count against it."""
+    m = re.search(r'bench: utime=([\d.]+)s stime=([\d.]+)s', stderr or '')
+    return float(m[1]) + float(m[2]) if m else None
+
+
+def _bench(uid: int, gid: int, groups: list[int], args: list[str],
+           env: dict | None = None) -> tuple[float, float | None]:
+    """(x real time, CPU seconds used) for BENCH_FRAMES of 720p60 through this encoder."""
+    ok, err = _try_encoder(uid, gid, groups, args, env, frames=BENCH_FRAMES, rate=60,
+                           record=False, bench=True, timeout=90)
+    return (_speed(err), _cpu_seconds(err)) if ok else (0.0, None)
+
+
+def _cores() -> float:
+    """Cores this container may use: the cgroup limit if there is one."""
+    cpu_max = _read('/sys/fs/cgroup/cpu.max').split()
+    n = float(os.cpu_count() or 1)
+    if len(cpu_max) == 2 and cpu_max[0].isdigit():
+        n = min(n, int(cpu_max[0]) / int(cpu_max[1]))
+    return n
+
+
+def _cpu_per_tuner_fact(uid: int, gid: int, used: list[tuple[str, float | None]]) -> dict | None:
+    """'CPU per tuner': cores each encoder keeps busy while one tuner plays 720p60,
+    which is the GPU's real benefit; a fast CPU can beat it on raw speed. The test
+    pattern's own cost is taken off (it is about a third of the GPU figure), since
+    a real capture's x11grab input is the same whichever encoder runs."""
+    used = [(name, cpu) for name, cpu in used if cpu is not None]
+    if not used:
+        return None
+    _, pattern = _bench(uid, gid, [], ['-vf', 'format=bgr0'])
+    seconds = BENCH_FRAMES / 60
+    cores = _cores()
+    parts = []
+    for name, cpu in used:
+        per = max(0.0, cpu - (pattern or 0.0)) / seconds
+        parts.append(f'{name} {per:.2f} cores ({per * 100 / cores:.0f}%)')
+    return _fact('CPU per tuner', 'info', ' · '.join(parts) + ' — at 720p60, encoding only')
+
+
 def _bench_gpu_args(enc: dict) -> tuple[list[str], dict, list[int]] | None:
     if enc.get('kind') not in ('vaapi', 'nvenc'):
         return None
@@ -677,11 +726,13 @@ def _diagnose_cpu_only(uid: int, gid: int, reason: str, pool) -> dict:
     else:
         facts.append(_fact('Tuners', 'ok' if tuner_states else 'info',
                            ', '.join(tuner_states) or 'none running (Built-in Capture is off or still starting)'))
-    ok, err = _try_encoder(uid, gid, [], _session_test_args({'kind': 'x264'}),
-                           frames=180, rate=60, record=False)
-    if ok and _speed(err):
+    speed, cpu = _bench(uid, gid, [], _session_test_args({'kind': 'x264'}))
+    if speed:
         note = f' (measured with {playing} playing, so it reads low)' if playing else ''
-        facts.append(_fact('Speed: CPU', 'info', f'{_speed(err):.1f}x real time at 720p60 (x264){note}'))
+        facts.append(_fact('Speed: CPU', 'info', f'{speed:.1f}x real time at 720p60 (x264){note}'))
+    per_tuner = _cpu_per_tuner_fact(uid, gid, [('x264', cpu)])
+    if per_tuner:
+        facts.append(per_tuner)
     result = {'kind': 'x264', 'reason': reason}
     hint = (f"The tuners couldn't start: {pool_error}. Copy this report when asking for help." if pool_error
             else f'{reason}, so video is encoded on the CPU, but a GPU appears to be passed in '
@@ -842,17 +893,22 @@ def diagnose_gpu(uid: int, gid: int, pool) -> dict:
     with pool.lock:
         playing = sum(1 for x in pool.sessions.values() if x.state in ('tuning', 'live'))
     note = f' (measured with {playing} channel{"s" if playing != 1 else ""} playing, so it reads low)' if playing else ''
-    speeds = []
-    ok, err = _try_encoder(uid, gid, [], _session_test_args({'kind': 'x264'}),
-                           frames=180, rate=60, record=False)
-    if ok and _speed(err):
-        speeds.append(_fact('Speed: CPU', 'info', f'{_speed(err):.1f}x real time at 720p60 (x264){note}'))
+    speeds, used = [], []
+    speed, cpu = _bench(uid, gid, [], _session_test_args({'kind': 'x264'}))
+    if speed:
+        speeds.append(_fact('Speed: CPU', 'info', f'{speed:.1f}x real time at 720p60 (x264){note}'))
+        used.append(('x264', cpu))
     gpu_args = _bench_gpu_args(enc)
     if gpu_args:
         args, env, groups = gpu_args
-        ok, err = _try_encoder(uid, gid, groups, args, env, frames=180, rate=60, record=False)
-        if ok and _speed(err):
-            speeds.append(_fact('Speed: GPU', 'info', f'{_speed(err):.1f}x real time at 720p60 ({enc.get("driver") or enc["kind"]}){note}'))
+        speed, cpu = _bench(uid, gid, groups, args, env)
+        if speed:
+            gpu_name = enc.get('driver') or enc['kind']
+            speeds.append(_fact('Speed: GPU', 'info', f'{speed:.1f}x real time at 720p60 ({gpu_name}){note}'))
+            used.append(('GPU', cpu))
+    per_tuner = _cpu_per_tuner_fact(uid, gid, used)
+    if per_tuner:
+        speeds.append(per_tuner)
     facts += speeds
 
     in_use = {k: v for k, v in ENCODER.items() if k not in ('gid', 'gids', 'groups', 'env')}
