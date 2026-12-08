@@ -124,6 +124,14 @@ environment:
             </select>
             <div class="help" id="capture-format-help"></div>
           </div>
+          <div class="field">
+            <label for="capture-captions">Closed captions</label>
+            <select id="capture-captions" onchange="captureSaveConfig()">
+              <option value="0">Off</option>
+              <option value="1">On (experimental)</option>
+            </select>
+            <div class="help" id="capture-captions-help"></div>
+          </div>
           <div class="field field-full" id="capture-gpu-tip" hidden>
             <details class="help">
               <summary>Use much less CPU by giving FastChannels your GPU. How?</summary>
@@ -281,7 +289,11 @@ environment:
         $('capture-warm').value = cfg.keep_warm === false ? '0' : '1';
         $('capture-startup').value = cfg.startup || 'standard';
         $('capture-format').value = cfg.stream_format || 'hls';
+        $('capture-captions').value = cfg.captions ? '1' : '0';
       }
+      $('capture-captions-help').textContent = $('capture-captions').value === '1'
+        ? 'Sends the captions of the video being recorded as a closed-caption track (CEA-608) you can turn on in Channels DVR, instead of drawing them on the picture. Only for sites whose player exposes its captions to the browser. Takes effect the next time a channel starts.'
+        : 'Captions are not recorded as a track.';
       $('capture-startup-help').textContent = {
         fast: 'A picture about 3 seconds sooner, with less video held in reserve: more likely to pause on a weak network or a busy machine.',
         standard: 'Takes effect the next time a channel starts.',
@@ -685,6 +697,7 @@ environment:
         keep_warm: $('capture-warm').value === '1',
         startup: $('capture-startup').value,
         stream_format: $('capture-format').value,
+        captions: $('capture-captions').value === '1',
       };
       const r = await fetch('/api/capture/config', {method: 'POST', headers: {'Content-Type': 'application/json'},
                                                     body: JSON.stringify(body)});

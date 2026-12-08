@@ -27,6 +27,7 @@ CPU priority than FastChannels itself.
 from __future__ import annotations
 
 import base64
+import fcntl
 import glob
 import json
 import logging
@@ -49,7 +50,7 @@ from . import (CHROME_BIN, DAEMON_HOST, DAEMON_PORT, PROFILES_DIR, HOME_DIR,
                is_restricted_error, mark_restricted, read_config, read_status,
                render_node, gpu_choices, supported_platform, COLD_IDLE_SECONDS,
                STARTUP_PRESETS, SITE_SOURCES, SITE_STREAM_LIMITS, site_stream_limit, wsl_gpu)
-from . import installer, pageurl, sites
+from . import captions, installer, pageurl, sites
 from .encoder import (ENCODER, _LAST_GPU_FAILURE, _encoder_groups, _offers_newer_intel, _pulse_log,
                       _video_encoder_args, _wants_intel_nonfree, detect_encoder, diagnose_gpu)
 from .proc import PULSE_SOCKET, RUN_DIR, _base_env, _kill, _spawn
@@ -686,6 +687,10 @@ class Session:
         self.released = False          # a viewer said it left; cleared by the next poll
         self.ended_at: float | None = None
         self.ffmpeg: subprocess.Popen | None = None
+        self.hls_ffmpeg: subprocess.Popen | None = None    # captions: the HLS writer after the injector
+        # Captions (experimental, issue #123): not for web-page channels.
+        self.captions = (captions.CaptionPipeline(self.id, lambda js: _evaluate(tuner.cdp_port, js), tuner.fps)
+                         if read_config().get('captions') and not page_url else None)
         self.reloads = 0
         self.video_size = ''
         self.encoder: dict = {}
@@ -718,6 +723,7 @@ class Session:
                 'error': self.error, 'tuner': self.tuner.index, 'dir': self.dir,
                 'video_size': self.video_size, 'reloads': self.reloads,
                 'encoder': self.encoder.get('kind', ''),
+                'captions': self.captions.stats() if self.captions else None,
                 'age_s': int(time.time() - self.created),
                 'live_s': int(time.time() - self.live_at) if self.live_at else 0,
                 'idle_s': int(time.monotonic() - self.last_touch),
@@ -837,6 +843,8 @@ class Session:
                 state = self._wait_playing()
             self.video_size = state.get('video_size') or ''
             self._start_ffmpeg()
+            if self.captions:
+                self.captions.start_poller()
             self.state, self.live_at = 'live', time.time()
             logger.info('[capture] session %s channel id %s live on tuner %d (source video %s)',
                         self.id, self.channel_id, t.index, self.video_size)
@@ -1077,12 +1085,18 @@ class Session:
         t = self.tuner
         self.encoder = enc = dict(enc or ENCODER)
         pre, video = _video_encoder_args(t, enc)
+        cc = self.captions is not None
         short_keys, short_hls = [], []
         if self.short_segments:
             # Segments can only be cut on keyframes: force one a second while short.
-            short_keys = ['-force_key_frames', f'expr:lt(n_forced,{self.short_segments + 1})*gte(t,n_forced)']
+            # With captions the encoder keeps x11grab's wall-clock timestamps
+            # (-copyts), so t is the time of day: count from the last forced frame.
+            n = self.short_segments + 1
+            expr = (f'lt(n_forced,{n})*(isnan(prev_forced_t)+gte(t-prev_forced_t,1))' if cc
+                    else f'lt(n_forced,{n})*gte(t,n_forced)')
+            short_keys = ['-force_key_frames', f'expr:{expr}']
             short_hls = ['-hls_init_time', '1']
-        cmd = [
+        encode = [
             'ffmpeg', '-hide_banner', '-loglevel', 'warning', '-nostdin', *pre,
             '-thread_queue_size', '1024', '-f', 'x11grab', '-draw_mouse', '0',
             '-framerate', f'{t.fps * 1000}/1001', '-video_size', f'{t.width}x{t.height}', '-i', f':{t.display}',
@@ -1091,11 +1105,16 @@ class Session:
             # pulse opens >~100 ms later (busy box mid-tune), the offset sticks and
             # ffmpeg 7's scheduler starves x11grab for the whole session (4-12 fps
             # grabbed, the rest duplicated). Both inputs are wallclock-stamped, so
-            # isync lines audio up with video and the offset can't happen.
-            '-thread_queue_size', '1024', '-isync', '0', '-f', 'pulse', '-i', f'{t.sink}.monitor',
+            # isync lines audio up with video and the offset can't happen. With
+            # captions (-copyts) nothing is zeroed and FFmpeg refuses -isync: the two
+            # inputs' wall-clock stamps line up as they are.
+            '-thread_queue_size', '1024', *([] if cc else ['-isync', '0']),
+            '-f', 'pulse', '-i', f'{t.sink}.monitor',
             '-map', '0:v', '-map', '1:a', *video, *short_keys,
             '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-ac', '2',
             '-progress', 'pipe:1', '-stats_period', '2',
+        ]
+        hls = [
             '-f', 'hls', *short_hls, '-hls_time', '2', '-hls_list_size', '8',
             '-hls_flags', 'delete_segments+independent_segments+omit_endlist',
             '-hls_segment_filename', os.path.join(self.dir, 'seg_%06d.ts'),
@@ -1107,11 +1126,49 @@ class Session:
         self._ff_samples.clear()
         self._encoder_proven = False
         # enc['env']: Docker on Windows needs Mesa's d3d12 driver selected for ffmpeg.
-        self.ffmpeg = _spawn(cmd, uid=t.uid, gid=t.gid, env={**t.env, **(enc.get('env') or {})},
-                             nice=NICE_FFMPEG,
-                             log_name=f'ffmpeg{t.index}', stdout=subprocess.PIPE,
-                             groups=_encoder_groups(enc))
+        enc_env = {**t.env, **(enc.get('env') or {})}
+        if not cc:
+            self.ffmpeg = _spawn([*encode, *hls], uid=t.uid, gid=t.gid, env=enc_env, nice=NICE_FFMPEG,
+                                 log_name=f'ffmpeg{t.index}', stdout=subprocess.PIPE,
+                                 groups=_encoder_groups(enc))
+        else:
+            # Encoder -> MPEG-TS pipe -> caption injector (this process) -> a second
+            # FFmpeg that only copies into HLS. The encoder keeps the wall-clock
+            # timestamps with no mux delay, so a frame's PTS says when it was
+            # grabbed (cc608.wall_clock); the HLS writer rebases them as before.
+            self.hls_ffmpeg = _spawn(
+                ['ffmpeg', '-hide_banner', '-loglevel', 'warning', '-probesize', '262144',
+                 '-analyzeduration', '1000000', '-f', 'mpegts', '-i', 'pipe:0', '-map', '0', '-c', 'copy', *hls],
+                uid=t.uid, gid=t.gid, env=t.env, nice=NICE_FFMPEG, log_name=f'ffmpeg{t.index}',
+                stdin=subprocess.PIPE)
+            r, w = os.pipe()
+            try:
+                # 64 KB is ~55 ms of video: room for the injector thread to lose the
+                # GIL for a moment without the encoder ever waiting on it.
+                fcntl.fcntl(w, fcntl.F_SETPIPE_SZ, 1 << 20)
+            except OSError:
+                pass
+            try:
+                # Variable frame rate (MPEG-TS's default): a missed grab leaves a gap
+                # where the HLS path repeats a frame. -fps_mode cfr can't be used with
+                # -copyts: it fills from timestamp 0 up to the time of day.
+                self.ffmpeg = _spawn([*encode, '-copyts', '-muxdelay', '0', '-muxpreload', '0',
+                                      '-f', 'mpegts', f'pipe:{w}'],
+                                     uid=t.uid, gid=t.gid, env=enc_env, nice=NICE_FFMPEG,
+                                     log_name=f'ffmpeg{t.index}', stdout=subprocess.PIPE,
+                                     groups=_encoder_groups(enc), pass_fds=(w,))
+            except Exception:
+                os.close(r)
+                _kill(self.hls_ffmpeg)
+                raise
+            finally:
+                os.close(w)
+            self.captions.pump(r, self.hls_ffmpeg.stdin)
         threading.Thread(target=self._read_progress, args=(self.ffmpeg,), daemon=True).start()
+
+    def _kill_ffmpeg(self) -> None:
+        _kill(self.ffmpeg)
+        _kill(self.hls_ffmpeg)      # captions only; gets EOF from the pump anyway
 
     def _watch(self) -> None:
         """Keep the session healthy until it's stopped or goes idle."""
@@ -1126,6 +1183,9 @@ class Session:
                     self._fall_back_to_cpu(f'GPU encoder failed during capture (exit {self.ffmpeg.returncode})')
                     continue
                 raise RuntimeError(f'ffmpeg exited (code {self.ffmpeg.returncode}); '
+                                   f'see {RUN_DIR}/ffmpeg{self.tuner.index}.log')
+            if self.hls_ffmpeg and self.hls_ffmpeg.poll() is not None:
+                raise RuntimeError(f'ffmpeg (HLS writer) exited (code {self.hls_ffmpeg.returncode}); '
                                    f'see {RUN_DIR}/ffmpeg{self.tuner.index}.log')
             if (on_gpu and not self._encoder_proven
                     and time.monotonic() - self.ffmpeg_started > GPU_STALL_SECONDS):
@@ -1196,7 +1256,7 @@ class Session:
     def _fall_back_to_cpu(self, why: str) -> None:
         """Switch every new capture to x264 until the next pool start and restart
         this session's ffmpeg on it, keeping the session (and its tuner) alive."""
-        _kill(self.ffmpeg)
+        self._kill_ffmpeg()
         errors = self._ffmpeg_errors()
         _LAST_GPU_FAILURE.update(when=time.strftime('%Y-%m-%d %H:%M:%S'), why=why, lines=errors)
         logger.warning('[capture] %s on session %s — switching to CPU encoding. ffmpeg: %s',
@@ -1224,8 +1284,10 @@ class Session:
         self.tuner.blank()
 
     def _teardown(self) -> None:
-        _kill(self.ffmpeg)
-        self.ffmpeg = None
+        if self.captions:
+            self.captions.stop()
+        self._kill_ffmpeg()
+        self.ffmpeg = self.hls_ffmpeg = None
         self._leave_page()
         if self.tuner.webgl:
             # Back to the usual Chrome before the tuner is free for anything else.

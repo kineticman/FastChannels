@@ -13,7 +13,8 @@ PULSE_SOCKET = os.path.join(RUN_DIR, 'pulse.sock')
 
 
 def _spawn(cmd: list[str], *, uid: int, gid: int, env: dict, nice: int = 0,
-           stdout=subprocess.DEVNULL, log_name: str = '', groups=()) -> subprocess.Popen:
+           stdout=subprocess.DEVNULL, log_name: str = '', groups=(), stdin=None,
+           pass_fds=()) -> subprocess.Popen:
     def _preexec():
         os.setsid()
         if nice:
@@ -22,7 +23,8 @@ def _spawn(cmd: list[str], *, uid: int, gid: int, env: dict, nice: int = 0,
     if log_name:
         stderr = open(os.path.join(RUN_DIR, f'{log_name}.log'), 'ab')
     proc = subprocess.Popen(cmd, env=env, user=uid, group=gid, extra_groups=list(groups),
-                            stdout=stdout, stderr=stderr, preexec_fn=_preexec, close_fds=True)
+                            stdin=stdin, stdout=stdout, stderr=stderr, preexec_fn=_preexec,
+                            close_fds=True, pass_fds=tuple(pass_fds))
     if log_name:
         stderr.close()
     return proc

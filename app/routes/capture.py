@@ -11,7 +11,7 @@ Public (DVR clients can't sign in):
 Admin:
     GET  /api/capture/status
     POST /api/capture/install | uninstall | update-chrome
-    POST /api/capture/config             {enabled, max_tuners, quality, encoder, keep_warm, startup, stream_format}
+    POST /api/capture/config             {enabled, max_tuners, quality, encoder, keep_warm, startup, stream_format, captions}
     POST /api/capture/sessions/<id>/stop end a capture (a client still watching retunes)
     /api/capture/sites/<site>/signin[...], signout   sign a tuner in
 
@@ -616,7 +616,8 @@ def capture_action(action: str):
         was_active = capture.is_active()
         cfg = capture.read_config()
         was_format = cfg['stream_format']
-        cfg.update({k: data[k] for k in ('enabled', 'max_tuners', 'quality', 'encoder', 'keep_warm', 'startup', 'stream_format') if k in data})
+        cfg.update({k: data[k] for k in ('enabled', 'max_tuners', 'quality', 'encoder', 'keep_warm', 'startup', 'stream_format',
+                                         'captions') if k in data})
         if isinstance(data.get('site_streams'), dict):      # per site: a change to one keeps the others
             cfg['site_streams'] = {**cfg['site_streams'], **data['site_streams']}
         cfg = capture.write_config(cfg)

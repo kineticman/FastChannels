@@ -123,6 +123,9 @@ DEFAULT_CONFIG = {
     # What the bridge-only capture playlists point to: 'hls', or 'ts' (experimental,
     # /play/capture/<id>.ts: one MPEG-TS stream that can wait out a slow tune).
     'stream_format': 'hls',
+    # Experimental (issue #123): read the page's caption track and add it to the
+    # output as CEA-608 closed captions. Applies from the next tune.
+    'captions': False,
     # {site: most streams at once}, overriding SITE_STREAM_LIMITS. Not a pool setting:
     # changing it restarts nothing.
     'site_streams': {},
@@ -400,6 +403,7 @@ def normalize_config(cfg: dict) -> dict:
     startup = cfg.get('startup')
     out['startup'] = startup if startup in STARTUP_PRESETS else out['startup']
     out['stream_format'] = 'ts' if cfg.get('stream_format') == 'ts' else 'hls'
+    out['captions'] = bool(cfg.get('captions', out['captions']))
     streams = cfg.get('site_streams') if isinstance(cfg.get('site_streams'), dict) else {}
     out['site_streams'] = {}
     for site, n in streams.items():
