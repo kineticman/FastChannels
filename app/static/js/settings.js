@@ -506,7 +506,10 @@ async function loadAdbtunerStatus() {
   const grid = document.getElementById('adbtuner-tuners');
   if (!grid) return;
   const summary = document.getElementById('adbtuner-summary');
+  const problem = document.getElementById('adbtuner-problem');
   summary.textContent = 'Checking…';
+  problem.hidden = true;
+  const warn = (text) => { problem.textContent = text; problem.hidden = false; };
   let data;
   try {
     data = await (await fetch('/api/settings/adbtuner/status')).json();
@@ -515,16 +518,17 @@ async function loadAdbtunerStatus() {
   }
   grid.replaceChildren();
   if (!data.ok) {
-    summary.textContent = data.message || 'Unavailable';
+    summary.textContent = '';
+    warn(data.message || 'Unavailable');
     return;
   }
   const tuners = data.tuners || [];
   const list = data.list;
   let text = `${tuners.length} tuner${tuners.length === 1 ? '' : 's'}`;
-  if (list) text += ` · list ${list.id}: ${list.channel_count} channel${list.channel_count === 1 ? '' : 's'}`;
-  if (list && list.last_fetch_error) text += ` · last fetch failed: ${list.last_fetch_error}`;
-  if (data.list_missing) text += ' · the FastChannels list is gone from ADBTuner: run setup again';
+  if (list) text += ` · ${list.channel_count} channel${list.channel_count === 1 ? '' : 's'} in its FastChannels list`;
   summary.textContent = text;
+  if (data.list_missing) warn('The FastChannels list is gone from ADBTuner: run setup again.');
+  else if (list && list.last_fetch_error) warn(`ADBTuner's last update of the list failed: ${list.last_fetch_error}`);
   if (!tuners.length) {
     const empty = document.createElement('div');
     empty.className = 'fc-devices-empty';

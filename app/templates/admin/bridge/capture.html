@@ -65,14 +65,14 @@ environment:
       </div>
 
       <div id="capture-settings" hidden>
-        <div class="fields-grid" style="max-width:560px">
+        <div class="fields-grid capture-main-grid">
           <div class="field">
             <label for="capture-tuners">Tuners</label>
             <select id="capture-tuners" onchange="captureSaveConfig()">
               <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option>
               <option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option>
             </select>
-            <div class="help">Channels that can play at once. Each one playing needs about 2 CPU cores (under 1 with a GPU) and 1 GB of memory.</div>
+            <div class="help">Channels at once. Each needs about 2 CPU cores (under 1 with a GPU) and 1 GB of memory.</div>
           </div>
           <div class="field">
             <label for="capture-quality">Quality</label>
@@ -100,49 +100,51 @@ environment:
               <a href="#" id="capture-intel-newer-undo" onclick="captureIntelStandard();return false" hidden>Go back to the standard Intel driver</a>
             </div>
           </div>
-          <div class="field">
-            <label for="capture-warm">Between channels</label>
-            <select id="capture-warm" onchange="captureSaveConfig()">
-              <option value="1">Keep Chrome ready</option>
-              <option value="0">Close Chrome when idle</option>
-            </select>
-            <div class="help" id="capture-warm-help"></div>
-          </div>
-          <div class="field">
-            <label for="capture-startup">Startup buffer</label>
-            <select id="capture-startup" onchange="captureSaveConfig()">
-              <option value="fast">Faster start</option>
-              <option value="standard">Standard (recommended)</option>
-            </select>
-            <div class="help" id="capture-startup-help"></div>
-          </div>
-          <div class="field">
-            <label for="capture-format">Stream format</label>
-            <select id="capture-format" onchange="captureSaveConfig()">
-              <option value="hls">HLS (recommended)</option>
-              <option value="ts">MPEG-TS (experimental)</option>
-            </select>
-            <div class="help" id="capture-format-help"></div>
-          </div>
-          <div class="field">
-            <label for="capture-captions">Closed captions</label>
-            <select id="capture-captions" onchange="captureSaveConfig()">
-              <option value="0">Off</option>
-              <option value="1">On (experimental)</option>
-            </select>
-            <div class="help" id="capture-captions-help"></div>
-          </div>
           <div class="field field-full" id="capture-gpu-tip" hidden>
             <details class="help">
               <summary>Use much less CPU by giving FastChannels your GPU. How?</summary>
               {{ capture_gpu_howto }}
             </details>
           </div>
-          <div class="field field-full">
-            <label>Playlists</label>
-            <div class="help" style="margin-top:0.25rem">Each feed has its Built-in Capture playlist on <a href="/admin/feeds">Feeds</a>, in the feed's Bridge-only section. Its <strong>Add Built-in to Channels DVR</strong> button sets everything up.</div>
-          </div>
         </div>
+        <details class="capture-more" id="capture-more">
+          <summary>More settings <span class="capture-more-note" id="capture-more-note"></span></summary>
+          <div class="fields-grid">
+            <div class="field">
+              <label for="capture-warm">Between channels</label>
+              <select id="capture-warm" onchange="captureSaveConfig()">
+                <option value="1">Keep Chrome ready</option>
+                <option value="0">Close Chrome when idle</option>
+              </select>
+              <div class="help" id="capture-warm-help"></div>
+            </div>
+            <div class="field">
+              <label for="capture-startup">Startup buffer</label>
+              <select id="capture-startup" onchange="captureSaveConfig()">
+                <option value="fast">Faster start</option>
+                <option value="standard">Standard (recommended)</option>
+              </select>
+              <div class="help" id="capture-startup-help"></div>
+            </div>
+            <div class="field">
+              <label for="capture-format">Stream format</label>
+              <select id="capture-format" onchange="captureSaveConfig()">
+                <option value="hls">HLS (recommended)</option>
+                <option value="ts">MPEG-TS (experimental)</option>
+              </select>
+              <div class="help" id="capture-format-help"></div>
+            </div>
+            <div class="field">
+              <label for="capture-captions">Closed captions</label>
+              <select id="capture-captions" onchange="captureSaveConfig()">
+                <option value="0">Off</option>
+                <option value="1">On (experimental)</option>
+              </select>
+              <div class="help" id="capture-captions-help"></div>
+            </div>
+          </div>
+        </details>
+        <div class="help capture-playlists-note">Playlists: each feed has one on <a href="/admin/feeds">Feeds</a>, in its Bridge-only section, with an <strong>Add Built-in to Channels DVR</strong> button.</div>
         <div class="capture-now" id="capture-now" hidden>
           <div class="capture-now-head">
             <h3>Now playing</h3>
@@ -292,8 +294,15 @@ environment:
         $('capture-captions').value = cfg.captions ? '1' : '0';
       }
       $('capture-captions-help').textContent = $('capture-captions').value === '1'
-        ? 'Sends the captions of the video being recorded as a closed-caption track (CEA-608) you can turn on in Channels DVR, instead of drawing them on the picture. Only for sites whose player exposes its captions to the browser. Takes effect the next time a channel starts.'
-        : 'Captions are not recorded as a track.';
+        ? 'Adds the channel\'s captions as a CC track you can turn on in Channels DVR. Not every site shares its captions. From the next channel start.'
+        : 'Captions are not recorded.';
+      // Name what is changed from the default, so a collapsed section hides nothing.
+      const changed = [];
+      if ($('capture-warm').value === '0') changed.push('Chrome closes when idle');
+      if ($('capture-startup').value === 'fast') changed.push('faster start');
+      if ($('capture-format').value === 'ts') changed.push('MPEG-TS');
+      if ($('capture-captions').value === '1') changed.push('captions on');
+      $('capture-more-note').textContent = changed.length ? '· ' + changed.join(', ') : '';
       $('capture-startup-help').textContent = {
         fast: 'A picture about 3 seconds sooner, with less video held in reserve: more likely to pause on a weak network or a busy machine.',
         standard: 'Takes effect the next time a channel starts.',
@@ -397,7 +406,22 @@ environment:
       show('capture-now', tuners.length > 0);
       list.textContent = '';
       const idleWord = {idle: 'Ready', starting: 'Starting…', stopped: 'Off', asleep: 'Closed until needed', error: 'Problem'};
-      tuners.forEach((t) => {
+      // Tuners with nothing playing share one row per state ("Tuners 2–4 · Ready");
+      // a problem keeps its own row, with its message.
+      const idleGroups = {};
+      const busy = tuners.filter((t) => {
+        const sess = t.session && sessions[t.session];
+        if (sess && (sess.state === 'tuning' || sess.state === 'live')) return true;
+        if (t.state === 'error') return true;
+        (idleGroups[t.state] = idleGroups[t.state] || []).push(t.index + 1);
+        return false;
+      });
+      const span = (nums) => {
+        const runs = [];
+        nums.forEach((n) => { const r = runs[runs.length - 1]; if (r && n === r[1] + 1) r[1] = n; else runs.push([n, n]); });
+        return runs.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join(', ');
+      };
+      busy.forEach((t) => {
         const li = el('li', 'capture-now-row');
         const main = el('div', 'capture-now-main');
         main.appendChild(el('span', 'capture-now-tuner', `Tuner ${t.index + 1}`));
@@ -434,6 +458,14 @@ environment:
           detailRows(sess, enc, onGpu).forEach(([k, v]) => { dl.appendChild(el('dt', null, k)); dl.appendChild(el('dd', null, v)); });
           li.appendChild(dl);
         }
+        list.appendChild(li);
+      });
+      Object.entries(idleGroups).forEach(([state, nums]) => {
+        const li = el('li', 'capture-now-row');
+        const main = el('div', 'capture-now-main');
+        main.appendChild(el('span', 'capture-now-tuner', `${nums.length > 1 ? 'Tuners' : 'Tuner'} ${span(nums)}`));
+        main.appendChild(el('span', 'capture-now-idle', idleWord[state] || state));
+        li.appendChild(main);
         list.appendChild(li);
       });
     }
