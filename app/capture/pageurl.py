@@ -16,6 +16,8 @@ from urllib.parse import urlsplit
 
 DEFAULT_WAIT_SECONDS = 5
 MAX_WAIT_SECONDS = 60
+MAX_CLICKS = 5
+MAX_CLICK_LEN = 100
 
 
 def _own_addresses() -> set[str]:
@@ -125,3 +127,27 @@ def clean_wait(value) -> int:
     except (TypeError, ValueError):
         return DEFAULT_WAIT_SECONDS
     return max(0, min(MAX_WAIT_SECONDS, wait))
+
+
+def page_clicks(channel) -> list[str]:
+    return clean_clicks((channel.custom_headers or {}).get('_page_clicks'))
+
+
+def clean_clicks(value) -> list[str]:
+    """Buttons to press once the page has settled, in order, by their visible text or
+    aria-label (e.g. a "Start" splash, then "Unmute audio"). The clicks are real
+    mouse input, so they also count as the user gesture a page needs to play sound."""
+    if not isinstance(value, list):
+        return []
+    out = [str(v).strip()[:MAX_CLICK_LEN] for v in value if isinstance(v, str) and v.strip()]
+    return out[:MAX_CLICKS]
+
+
+_TZ_RE = __import__('re').compile(r'^[A-Za-z][A-Za-z0-9_+\-]*(?:/[A-Za-z0-9_+\-]+){0,2}$')
+
+
+def clean_timezone(value) -> str:
+    """An IANA zone name for the page's clock (Settings > Time zone), or '' to leave
+    the browser on the container's."""
+    tz = str(value or '').strip()
+    return tz if len(tz) <= 64 and _TZ_RE.match(tz) else ''

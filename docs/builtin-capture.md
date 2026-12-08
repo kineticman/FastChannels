@@ -569,6 +569,8 @@ want to Channels DVR as separate sources.
 
 A Custom Channel can be an ordinary web page, such as a status board, a dashboard or an info screen. In **Sources → Custom Channels → Add**, enter the page's URL and tick **Show this URL as a web page**. Built-in Capture loads the page, waits the number of seconds you set (default 5), then records its picture and sound. The channel works in ordinary playlists and feeds, and in the browser preview.
 
+Some pages need a button pressed before they show anything, or before they play sound. The channel catalog (**Browse Channel Catalog**) has page channels that press those buttons for you once the page has settled, the way a person would, so the page's sound also starts. **RetroCast Now** (weather.com/retro) is one: it presses **Start RetroCast**, then **Unmute audio** if sound is off. Page channels show their clock in the time zone from **Settings → Time zone**.
+
 Things to know:
 
 - Built-in Capture must be installed and turned on. Otherwise the channel answers with an error saying so.

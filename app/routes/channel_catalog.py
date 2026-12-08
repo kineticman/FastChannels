@@ -6,6 +6,10 @@
 # "note" is an optional one-line description shown in the modal only.
 # Set redetect_on_play=True for any source whose stream URL is a player
 # page (stream detector resolves the real URL at play time).
+# stream_type="page" makes it a web-page channel recorded by Built-in Capture
+# (needs capture installed); page_wait is the settle time in seconds and
+# page_clicks the buttons pressed after that, by text or aria-label. A button
+# that never shows up is skipped.
 #
 # Community TV: public, educational and government access channels streamed
 # by their own operators (Cablecast and TelVue hosts), found via iptv-org's
@@ -37,6 +41,23 @@ CHANNEL_CATALOG = [
                 "category": "Ambiance",
                 "language": "en",
                 "redetect_on_play": True,
+            },
+        ],
+    },
+    {
+        "section": "Free Streams",
+        "network": "The Weather Channel",
+        "channels": [
+            {
+                "name": "RetroCast Now",
+                "stream_url": "https://weather.com/retro/",
+                "logo_url": "https://weather.com/retro/assets/images/the-weather-channel.png",
+                "category": "News",
+                "language": "en",
+                "note": "Retro local forecast with music, recorded from the web page. Needs Built-in Capture.",
+                "stream_type": "page",
+                "page_wait": 5,
+                "page_clicks": ["Start RetroCast", "Unmute audio"],
             },
         ],
     },

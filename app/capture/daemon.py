@@ -161,6 +161,47 @@ def _evaluate(port: int, expression: str, timeout: float = 5):
     return (res.get('result') or {}).get('value')
 
 
+# Finds a visible button, link or role=button whose aria-label or text is the label
+# (case and spacing ignored), scrolls it into view and returns its centre.
+_FIND_LABELLED_JS = r"""
+(() => {
+  const want = %s.replace(/\s+/g, ' ').trim().toLowerCase();
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  for (const el of document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')) {
+    if (norm(el.getAttribute('aria-label')) !== want && norm(el.innerText || el.value) !== want) continue;
+    if (el.disabled) continue;
+    el.scrollIntoView({block: 'center', inline: 'center'});
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) continue;
+    return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+  }
+  return null;
+})()
+"""
+PAGE_CLICK_SECONDS = 15
+
+
+def _click_labelled(port: int, label: str, timeout: float, stop: threading.Event) -> bool:
+    """Press a page's button the way a person would: real mouse input through
+    DevTools, so the page also takes it as the gesture that lets it play sound.
+    False = no such button showed up within the timeout."""
+    deadline = time.monotonic() + timeout
+    js = _FIND_LABELLED_JS % json.dumps(label)
+    while not stop.is_set() and time.monotonic() < deadline:
+        try:
+            at = _evaluate(port, js)
+        except Exception:
+            at = None
+        if at:
+            at = {'x': float(at['x']), 'y': float(at['y'])}
+            _cdp_call(port, 'Input.dispatchMouseEvent', {'type': 'mouseMoved', **at})
+            for step in ('mousePressed', 'mouseReleased'):
+                _cdp_call(port, 'Input.dispatchMouseEvent', {'type': step, **at, 'button': 'left', 'clickCount': 1})
+            return True
+        stop.wait(0.5)
+    return False
+
+
 def _fetch_guide(site: str, port: int) -> list[dict]:
     """Run the site's guide call in the tuner's page, which must be on the site."""
     deadline = time.monotonic() + 30
@@ -1770,10 +1811,12 @@ class Tuner:
 
 class Session:
     def __init__(self, channel_id: int, tuner: Tuner, site: str = '', key: str = '',
-                 page_url: str = '', page_wait: int = 0):
+                 page_url: str = '', page_wait: int = 0, page_clicks: list | None = None, page_tz: str = ''):
         self.id = secrets.token_hex(8)
         self.page_url = page_url      # a custom "web page" channel: record this page
         self.page_wait = page_wait    # seconds to let it settle once loaded
+        self.page_clicks = list(page_clicks or [])   # buttons to press once settled
+        self.page_tz = page_tz        # Settings time zone for the page's clock ('' = container's)
         self._page_checked = ''       # last address the browser was at that passed the URL policy
         self._page_misses = 0
         self.channel_id = channel_id
@@ -1986,7 +2029,48 @@ class Session:
         why = pageurl.check_page_url(self.page_url)
         if why:
             raise RuntimeError(f'page not allowed ({why})')
+        self._hold_timezone()
         _navigate(self.tuner.cdp_port, self.page_url)
+        self._settle_page()
+        self._load_page_check()      # after redirects and scripts
+        return {'state': 'playing', 'video_size': f'{self.tuner.width}x{self.tuner.height}'}
+
+    def _hold_timezone(self) -> None:
+        """Show the page's clock in the Settings time zone, not the container's (UTC
+        unless TZ is set). Chrome drops a DevTools emulation when the connection that
+        set it closes, so one connection stays open for the life of the session."""
+        if not self.page_tz:
+            return
+        ready = threading.Event()
+
+        def hold():
+            from websockets.sync.client import connect
+            try:
+                with connect(_cdp_page_ws(self.tuner.cdp_port), max_size=None, open_timeout=10,
+                             close_timeout=2) as ws:
+                    ws.send(json.dumps({'id': 1, 'method': 'Emulation.setTimezoneOverride',
+                                        'params': {'timezoneId': self.page_tz}}))
+                    while not self._stop.is_set():
+                        try:
+                            msg = json.loads(ws.recv(timeout=1))
+                        except TimeoutError:
+                            continue
+                        if msg.get('id') == 1:
+                            if 'error' in msg:
+                                logger.warning('[capture] session %s: time zone %s refused (%s)', self.id,
+                                               self.page_tz, msg['error'].get('message'))
+                            ready.set()
+            except Exception as e:
+                if not self._stop.is_set():
+                    logger.warning('[capture] session %s: time zone hold ended (%s)', self.id, e)
+            finally:
+                ready.set()
+
+        threading.Thread(target=hold, name=f'tz-{self.id}', daemon=True).start()
+        ready.wait(10)      # set before the page loads, so its first paint is right
+
+    def _settle_page(self) -> None:
+        """Wait for the page to load and settle, then press its buttons."""
         deadline = time.monotonic() + TUNE_TIMEOUT_SECONDS
         while not self._stop.is_set():
             try:
@@ -1998,10 +2082,18 @@ class Session:
                 raise RuntimeError(f'page did not load within {TUNE_TIMEOUT_SECONDS}s')
             time.sleep(0.5)
         self._stop.wait(self.page_wait)
+        for label in self.page_clicks:
+            if self._stop.is_set():
+                break
+            self._load_page_check()  # never click on a page we may not show
+            if _click_labelled(self.tuner.cdp_port, label, PAGE_CLICK_SECONDS, self._stop):
+                logger.info('[capture] session %s pressed "%s"', self.id, label)
+                self._stop.wait(1)   # let the page react before the next one
+            else:
+                # Optional by design: "Unmute audio" only exists while muted.
+                logger.info('[capture] session %s: no "%s" button on the page; skipped', self.id, label)
         if self._stop.is_set():
             raise RuntimeError('stopped')
-        self._load_page_check()      # after redirects and scripts
-        return {'state': 'playing', 'video_size': f'{self.tuner.width}x{self.tuner.height}'}
 
     def _watch_page(self) -> None:
         """Health of a page session. No video to count: the tab must answer, and stay
@@ -2022,6 +2114,12 @@ class Session:
             try:
                 _navigate(self.tuner.cdp_port, self.page_url)
                 self._page_checked = ''
+                if self.page_clicks:
+                    self._settle_page()      # a reload shows its start screen again
+            except RuntimeError:
+                if self._stop.is_set():
+                    raise
+                logger.warning('[capture] reload did not settle')
             except Exception as e:
                 logger.warning('[capture] reload failed: %s', e)
 
@@ -2591,13 +2689,15 @@ class CaptureService:
 
     # ---- sessions ----
     def open_session(self, channel_id: int, site: str = '', key: str = '',
-                     page_url: str = '', page_wait: int = 0) -> tuple[int, dict]:
+                     page_url: str = '', page_wait: int = 0,
+                     page_clicks: list | None = None, page_tz: str = '') -> tuple[int, dict]:
         """Start or keep alive this channel's session. With every tuner busy, a
         session nobody has polled for PREEMPT_IDLE_SECONDS gives up its tuner:
         that's a client that changed channel or stopped, and making the next tune
         wait out the full idle timeout would make channel surfing on one tuner
         impossible."""
-        code, body, victim = self._open_session_once(channel_id, site, key, page_url=page_url, page_wait=page_wait)
+        code, body, victim = self._open_session_once(channel_id, site, key, page_url=page_url, page_wait=page_wait,
+                                                     page_clicks=page_clicks, page_tz=page_tz)
         if victim is None:
             return code, body
         logger.info('[capture] channel id %s takes tuner %d from abandoned session %s (channel id %s, idle %ds)',
@@ -2608,7 +2708,8 @@ class CaptureService:
         while time.monotonic() < deadline and victim.tuner.state != 'idle':
             time.sleep(0.2)
         code, body, _ = self._open_session_once(channel_id, site, key, allow_preempt=False,
-                                                page_url=page_url, page_wait=page_wait)
+                                                page_url=page_url, page_wait=page_wait,
+                                                page_clicks=page_clicks, page_tz=page_tz)
         return code, body
 
     def _eligible(self, site: str) -> list:
@@ -2621,7 +2722,8 @@ class CaptureService:
         return sorted(self.tuners, key=lambda t: t.index in reserved)
 
     def _open_session_once(self, channel_id: int, site: str = '', key: str = '',
-                           allow_preempt: bool = True, page_url: str = '', page_wait: int = 0):
+                           allow_preempt: bool = True, page_url: str = '', page_wait: int = 0,
+                           page_clicks: list | None = None, page_tz: str = ''):
         with self.lock:
             for s in self.sessions.values():
                 if s.channel_id == channel_id and s.state in ('tuning', 'live'):
@@ -2676,7 +2778,7 @@ class CaptureService:
                 else:
                     why = f'all {len(self.tuners)} capture tuner(s) are busy'
                 return 503, {'error': why, 'retry_after': 10, 'reason': 'busy'}, None
-            s = Session(channel_id, idle, site, key, page_url, page_wait)
+            s = Session(channel_id, idle, site, key, page_url, page_wait, page_clicks, page_tz)
             idle.state, idle.session = 'busy', s
             self.sessions[s.id] = s
         threading.Thread(target=self._run_session, args=(s,), daemon=True).start()
@@ -3083,7 +3185,9 @@ class Handler(BaseHTTPRequestHandler):
                 if why:
                     return self._json(400, {'error': f'page not allowed ({why})'})
             code, body = SERVICE.open_session(channel_id, site, str(data.get('key') or ''),
-                                              page_url, pageurl.clean_wait(data.get('wait')))
+                                              page_url, pageurl.clean_wait(data.get('wait')),
+                                              pageurl.clean_clicks(data.get('clicks')),
+                                              pageurl.clean_timezone(data.get('tz')))
             return self._json(code, body)
         if self.path == '/sessions/release':
             try:
