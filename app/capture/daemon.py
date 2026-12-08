@@ -2212,7 +2212,31 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(404, {'error': 'not found'})
 
 
+def _resume_interrupted() -> None:
+    """A restart killed an install, reinstall or uninstall partway through, leaving
+    status.json at 'installing'/'uninstalling'. Nothing else picks that up (reconcile
+    only reinstalls from 'installed'), so the panel would spin forever. Finish it."""
+    from . import write_status
+    status = read_status()
+    state = status.get('state')
+    if state == 'installing':
+        if status.get('reinstall') or (status.get('message') or '').startswith('Reinstalling'):
+            # Back to 'installed': reconcile sees the packages missing and reinstalls.
+            logger.info('[capture] the reinstall was interrupted by a restart; starting it again')
+            write_status('installed', 'Installed', installed_at=status.get('installed_at'))
+        else:
+            logger.info('[capture] the install was interrupted by a restart; starting it again')
+            SERVICE.start_action('install')
+    elif state == 'uninstalling':
+        logger.info('[capture] the removal was interrupted by a restart; finishing it')
+        SERVICE.start_action('uninstall')
+
+
 def _loop() -> None:
+    try:
+        _resume_interrupted()
+    except Exception:
+        logger.exception('[capture] could not resume an interrupted install')
     while True:
         try:
             SERVICE.reconcile()

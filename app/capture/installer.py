@@ -74,7 +74,24 @@ _APT_ENV = dict(os.environ, DEBIAN_FRONTEND='noninteractive')
 
 def _run(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
     logger.info('[capture-install] $ %s', ' '.join(cmd))
-    proc = subprocess.run(cmd, env=_APT_ENV, capture_output=True, text=True, timeout=timeout)
+    # apt-get install can run for many minutes (Chrome plus, with a GPU passed in, the
+    # VA-API drivers from Debian's mirrors). Log a heartbeat so it doesn't look hung.
+    started = time.monotonic()
+    child = subprocess.Popen(cmd, env=_APT_ENV, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+    while True:
+        remaining = timeout - (time.monotonic() - started)
+        try:
+            out, err = child.communicate(timeout=max(1, min(60, remaining)))
+            break
+        except subprocess.TimeoutExpired:
+            elapsed = int(time.monotonic() - started)
+            if elapsed >= timeout:
+                child.kill()
+                child.communicate()
+                raise
+            logger.info('[capture-install] %s still running (%ds)', os.path.basename(cmd[0]), elapsed)
+    proc = subprocess.CompletedProcess(cmd, child.returncode, out, err)
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or '').strip().splitlines()[-6:]
         raise RuntimeError(f'{os.path.basename(cmd[0])} exited {proc.returncode}: ' + ' | '.join(tail))
@@ -482,11 +499,15 @@ def reinstall() -> bool:
         return True
     logger.info('[capture-install] packages missing after container recreate — reinstalling from cache')
     prev = read_status()
-    write_status('installing', 'Reinstalling after a container update')
+    # reinstall=True marks this as a reinstall of a working install, so a restart in
+    # the middle can resume it (resume_interrupted).
+    write_status('installing', 'Reinstalling after a container update', reinstall=True,
+                 installed_at=prev.get('installed_at'))
     try:
         try:
             _apt_install(lambda m, step='packages', pct=None:
-                         write_status('installing', f'Reinstalling: {m}', step=step, pct=pct))
+                         write_status('installing', f'Reinstalling: {m}', step=step, pct=pct,
+                                      reinstall=True, installed_at=prev.get('installed_at')))
         except Exception as e:
             # No network at boot: fall back to dpkg over the cached .debs whose
             # package isn't installed at all (never downgrade a base-image package).
