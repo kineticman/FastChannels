@@ -1084,7 +1084,9 @@ class PlexScraper(BaseScraper):
     def resolve(self, raw_url: str) -> str:
         """
         raw_url format: plex://{channel_id}
-        Returns a live AWS MediaTailor HLS URL (short-lived, fetched fresh each time).
+        Returns a live HLS URL (short-lived, fetched fresh each time). Plex used
+        to redirect to MediaTailor; since 2026-12-08 the URL can stay on
+        epg.provider.plex.tv, which 403s some User-Agents (see plex_proxy).
         """
         if not raw_url.startswith("plex://"):
             return raw_url
@@ -1113,7 +1115,7 @@ class PlexScraper(BaseScraper):
         except Exception as exc:
             logger.debug("[plex] tune request failed (non-fatal): %s", exc)
 
-        # Manifest request — Plex issues a 302 redirect to MediaTailor
+        # Manifest request — Plex may redirect to MediaTailor or answer itself
         manifest_url = (
             f"{_EPG_HOST}/library/parts/{channel_id}.m3u8"
             f"?includeAllStreams=1"

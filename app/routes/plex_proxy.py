@@ -8,18 +8,24 @@ code 0. So the master and variant playlists come through here and those URLs
 get a harmless query parameter ending in .ts. Segments still load straight from
 the CDNs.
 
+Since 2026-12-08 Plex serves playlists and wraps some segments on
+epg.provider.plex.tv, which 403s Go's User-Agent (Channels DVR). Playlists are
+fetched here with our own browser UA, and wrapped segments are unwrapped to
+their CDN target.
+
 The upstream playlist URLs carry the Plex token, so they are held in Redis under
 a hash rather than put in our own URLs (which land in the access log).
 """
 import hashlib
 import logging
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import redis as _redis
 import requests as _requests
 from flask import Blueprint, Response, abort, current_app, request
 
 from ..hls import rewrite_playlist
+from ..scrapers.plex import _UA as _PLEX_UA
 
 logger = logging.getLogger(__name__)
 plex_proxy_bp = Blueprint('plex_proxy', __name__)
@@ -57,6 +63,17 @@ def add_segment_extension(url: str) -> str:
     return f"{url}{'&' if '?' in url else '?'}fc_ext=.ts"
 
 
+def unwrap_plex_segment(url: str) -> str:
+    """epg.provider.plex.tv/library/parts/<id>/segment?url=<cdn> only 302s to
+    <cdn>, but it 403s Go's User-Agent, which is what Channels DVR sends. Hand
+    out the redirect target directly."""
+    parts = urlsplit(url)
+    if parts.hostname != 'epg.provider.plex.tv' or not parts.path.endswith('/segment'):
+        return url
+    target = parse_qs(parts.query).get('url', [''])[0]
+    return target if target.startswith('https://') else url
+
+
 def _rewrite(text: str, base_url: str) -> str:
     # In a master only the video/audio playlists come through us; subtitle
     # playlists stay direct (their segments are not MPEG-TS).
@@ -68,7 +85,7 @@ def _rewrite(text: str, base_url: str) -> str:
 
     def mapper(url: str, kind: str) -> str:
         if kind == 'segment':
-            return add_segment_extension(url)
+            return add_segment_extension(unwrap_plex_segment(url))
         if kind == 'playlist' and url in proxied:
             return playlist_url(url) or url
         return url
@@ -106,9 +123,9 @@ def plex_playlist(key: str):
     if not url:
         abort(404)    # expired or restarted: the player tunes /play again
 
-    headers = {}
-    if request.headers.get('User-Agent'):
-        headers['User-Agent'] = request.headers['User-Agent']
+    # Always our browser UA, never the player's: epg.provider.plex.tv answers
+    # Channels DVR's Go-http-client/1.1 with a 403.
+    headers = {'User-Agent': _PLEX_UA}
     host = urlsplit(url).hostname
     r = _fetch(url, headers, host)
     if r is None:
