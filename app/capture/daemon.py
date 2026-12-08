@@ -186,6 +186,20 @@ _FIND_LABELLED_JS = r"""
 """
 PAGE_CLICK_SECONDS = 15
 
+_WIDEVINE_READY_JS = r"""
+(async () => {
+  try {
+    await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+      initDataTypes: ['cenc'],
+      videoCapabilities: [{contentType: 'video/mp4; codecs="avc1.42E01E"'}],
+    }]);
+    return 'ok';
+  } catch (e) {
+    return 'no';
+  }
+})()
+"""
+
 
 def _click_labelled(port: int, label: str, timeout: float, stop: threading.Event) -> bool:
     """Press a page's button the way a person would: real mouse input through
@@ -1741,10 +1755,39 @@ class Tuner:
                 self._pause(0.3)
         else:
             raise RuntimeError('Chrome DevTools endpoint did not come up')
-        # Widevine registers asynchronously after launch; a /watch load before that
-        # fails Shaka's support check ("browser-unsupported").
         if widevine:
-            self._pause(WIDEVINE_SETTLE_SECONDS)
+            self._wait_widevine()
+
+    def _wait_widevine(self) -> None:
+        """Widevine registers asynchronously after launch; a /watch load before that
+        fails Shaka's support check ("browser-unsupported"). Ask Chrome until it says
+        yes, at most WIDEVINE_SETTLE_SECONDS (the fixed wait this replaced). With the
+        Widevine bundled with Chrome it answers yes about 0.2 s after DevTools is up
+        (2026-12-07). The question needs a secure context, which about:blank is not:
+        Chrome's own DevTools endpoint on 127.0.0.1 is, and is always there."""
+        started = time.monotonic()
+        deadline = started + WIDEVINE_SETTLE_SECONDS
+        try:
+            _navigate(self.cdp_port, f'http://127.0.0.1:{self.cdp_port}/json/version', retry=False)
+            while time.monotonic() < deadline:
+                try:
+                    if _evaluate(self.cdp_port, _WIDEVINE_READY_JS) == 'ok':
+                        logger.debug('[capture] tuner %d: Widevine ready after %.1fs',
+                                     self.index, time.monotonic() - started)
+                        return
+                except Exception:
+                    pass        # page still loading
+                self._pause(0.2)
+            logger.warning('[capture] tuner %d: Widevine not ready after %ds; going on',
+                           self.index, WIDEVINE_SETTLE_SECONDS)
+        except _TunerRetired:
+            raise
+        except Exception as e:
+            logger.info('[capture] tuner %d: could not ask for Widevine (%s); waiting it out', self.index, e)
+            self._pause(max(0.0, deadline - time.monotonic()))
+        finally:
+            if not self.retired.is_set():
+                self.blank()
 
     def set_webgl(self, on: bool) -> None:
         """Restart this tuner's Chrome with or without WebGL (same screen, profile and
