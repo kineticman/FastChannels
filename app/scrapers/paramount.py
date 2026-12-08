@@ -147,7 +147,7 @@ _LINK_POLL_SECONDS = 5.0
 
 LINK_STATUS_KEY = 'paramount:link:status'
 SIGNIN_CONFIG_KEYS = ('cookies', 'user_id', 'signed_in_at', 'account_status', 'status_at', 'plan',
-                      'provider', 'provider_until', 'access_error')
+                      'provider', 'access_error')
 _SIGNIN_LOST = 'The Paramount+ sign-in expired or was removed — sign in again.'
 _NO_PLAN = 'Paramount+ shows no active plan for this account.'
 # A plan billed through a TV provider (packageSource MVPD) carries an endDate
@@ -251,7 +251,6 @@ def account_status(cookies: dict) -> dict:
     return {'logged_in': bool(data.get('isLoggedIn')),
             'plan': _active_plan(data),
             'provider': _provider(data),
-            'provider_until': _provider_until(data),
             'status': (data.get('userStatus') or {}).get('description'),
             'user_id': data.get('userId')}
 
@@ -262,20 +261,6 @@ def _provider(status: dict) -> str | None:
     for p in status.get('cbsPackageInfo') or []:
         if isinstance(p, dict) and str(p.get('packageSource') or '').upper() == 'MVPD':
             return str(p.get('vendorCode') or '').strip() or 'your TV provider'
-    return None
-
-
-def _provider_until(status: dict) -> int | None:
-    """When the active TV-provider plan ends (epoch seconds), from its
-    endDate. Whether Paramount+ pushes this forward on its own is still being
-    checked (#121), so the card only mentions it, it doesn't warn."""
-    for p in status.get('cbsPackageInfo') or []:
-        if (isinstance(p, dict) and str(p.get('packageSource') or '').upper() == 'MVPD'
-                and p.get('packageStatus') == 'ACTIVE'):
-            try:
-                return int(p['endDate']) // 1000 if p.get('endDate') else None
-            except (TypeError, ValueError):
-                return None
     return None
 
 
@@ -303,8 +288,7 @@ def _signin_config(cookies: dict, status: dict) -> dict:
     now = int(time.time())
     return {'cookies': cookies, 'user_id': status.get('user_id'), 'signed_in_at': now,
             'account_status': status.get('status'), 'status_at': now, 'plan': status.get('plan'),
-            'provider': status.get('provider'), 'provider_until': status.get('provider_until'),
-            'access_error': access_error(status)}
+            'provider': status.get('provider'), 'access_error': access_error(status)}
 
 
 def local_station(cookies: dict) -> dict:
@@ -552,7 +536,6 @@ class ParamountScraper(BaseScraper):
         self._update_config('account_status', status.get('status'))
         self._update_config('plan', status.get('plan'))
         self._update_config('provider', status.get('provider'))
-        self._update_config('provider_until', status.get('provider_until'))
         self._update_config('access_error', error)
         self._update_config('status_at', int(time.time()))
 
