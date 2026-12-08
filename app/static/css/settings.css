@@ -572,6 +572,34 @@
     .bridge-start li.done { border-style: solid; opacity: 0.6; }
     .bridge-start li.done::before { content: '✓'; color: var(--success-soft); border-color: var(--success-soft); }
 
+    /* "Which method?" picker, shown until a method is set up. */
+    .bridge-pick {
+      margin: -0.75rem 0 1.25rem; padding: 1rem 1.1rem; border: 1px solid var(--border);
+      border-radius: 8px; background: var(--surface);
+    }
+    .bridge-pick h2 { margin: 0 0 0.2rem; font-size: 1rem; font-weight: 650; }
+    .bridge-pick-sub { margin: 0 0 0.75rem; color: var(--text-muted); font-size: 0.82rem; }
+    .bridge-pick-rows { display: grid; gap: 0.5rem; }
+    .bridge-pick-row {
+      display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.4fr); gap: 0.75rem;
+      align-items: center; padding: 0.65rem 0.8rem; border: 1px solid var(--border); border-radius: 8px;
+      color: var(--text-soft); font-size: 0.82rem; text-decoration: none;
+    }
+    .bridge-pick-row:hover { border-color: var(--accent-soft); }
+    .bridge-pick-row.is-first { border-color: color-mix(in srgb, var(--success-soft) 45%, var(--border)); }
+    .bridge-pick-have { color: var(--text-muted); }
+    .bridge-pick-use strong { color: var(--text); }
+    .bridge-pick-tag {
+      margin-left: 0.35rem; padding: 0.05rem 0.45rem; border: 1px solid color-mix(in srgb, var(--success-soft) 45%, var(--border));
+      border-radius: 999px; color: var(--success-soft); font-size: 0.7rem; font-weight: 600;
+    }
+    .bridge-pick-more { margin-top: 0.75rem; font-size: 0.82rem; color: var(--text-muted); }
+    .bridge-pick-more summary { cursor: pointer; }
+    .bridge-pick-more ul { margin: 0.5rem 0 0 1.1rem; padding: 0; line-height: 1.6; }
+    .bridge-pick-more a, .bridge-pick-doc a { color: var(--accent-soft); }
+    .bridge-pick-doc { margin: 0.75rem 0 0; font-size: 0.8rem; }
+    @media (max-width: 700px) { .bridge-pick-row { grid-template-columns: 1fr; gap: 0.2rem; } }
+
     /* Rail: methods grouped, each with its live status. */
     .bridge-nav .bridge-nav-group {
       margin: 0.9rem 0 0.2rem 0.85rem; color: var(--text-muted); font-size: 0.72rem; font-weight: 600;

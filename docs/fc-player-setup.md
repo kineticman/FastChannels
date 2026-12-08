@@ -30,6 +30,8 @@ device*:
 | **[ADBTuner](#adbtuner)** (advanced) | One per device + encoder | You already run ADBTuner, for example with channels from other apps. FastChannels sets it up for you. |
 | **External tuners** (advanced) | Up to the tuner | Tuners such as APITuner that start the Player themselves. See the [external tuner API](external-tuner-api.md) instead of this guide. |
 
+Not sure you need a device at all? See [Choosing a bridge method](bridge-methods.md).
+
 Use one method per channel lineup. They all carry the same channels, so adding
 two of them to your DVR lists every channel twice.
 

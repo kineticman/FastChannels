@@ -115,9 +115,40 @@
     <div id="bridge-healthcheck-results" class="bridge-healthcheck-results" hidden aria-live="polite"></div>
     <div id="bridge-live-test-picker" class="bridge-live-test-picker" hidden></div>
 
+    {% if not step_method %}
+    {#- Shown until a method is set up: which one to turn on, by what you have. -#}
+    <section class="bridge-pick" aria-labelledby="bridge-pick-title">
+      <h2 id="bridge-pick-title">Which method should I use?</h2>
+      <p class="bridge-pick-sub">Most people need just one. Pick by what you have:</p>
+      <div class="bridge-pick-rows">
+        <a class="bridge-pick-row is-first" href="#settings-section-capture">
+          <span class="bridge-pick-have">Just this FastChannels server</span>
+          <span class="bridge-pick-use"><strong>Built-in Capture</strong> <span class="bridge-pick-tag">Easiest</span></span>
+          <span class="bridge-pick-why">Nothing to buy or run. Start here.</span>
+        </a>
+        <a class="bridge-pick-row" href="#settings-section-ah4c">
+          <span class="bridge-pick-have">A Fire TV / Android TV device and an HDMI encoder</span>
+          <span class="bridge-pick-use"><strong>ah4c Capture</strong></span>
+          <span class="bridge-pick-why">Best picture: full HD from the device's own DRM.</span>
+        </a>
+      </div>
+      <details class="bridge-pick-more">
+        <summary>Other options, for particular setups</summary>
+        <ul>
+          <li><a href="#settings-section-hdmi">Single-port HDMI Capture</a>: one device on a USB capture dongle, one stream at a time.</li>
+          <li><a href="#settings-section-adbtuner">ADBTuner</a>: you already run ADBTuner.</li>
+          <li><a href="#settings-section-external">External tuners</a>: you run APITuner or a similar tuner.</li>
+          <li><a href="#settings-section-charon">Charon</a>: a Windows PC that stays on does the encoding.</li>
+          <li><a href="#settings-section-prismcast">PrismCast</a>: you already run PrismCast, or want a Mac's hardware.</li>
+        </ul>
+      </details>
+      <p class="bridge-pick-doc"><a href="{{ docs_url('bridge-methods.md') }}" target="_blank" rel="noopener">How the methods compare, and good habits</a></p>
+    </section>
+    {% endif %}
+
     {% if not setup_done %}
     <ol class="bridge-start" aria-label="Getting started">
-      <li class="{{ 'done' if step_method }}"><strong>Turn on a method</strong> and fill in its settings.</li>
+      <li class="{{ 'done' if step_method }}"><strong>Turn on a method</strong> and fill in its settings{% if not step_method %} (Built-in Capture if unsure){% endif %}.</li>
       <li class="{{ 'done' if bridge_enabled }}"><strong>Turn on Bridge mode</strong> at the top.</li>
       <li class="{{ 'done' if step_source }}"><strong>Turn on a DRM source</strong> on <a href="/admin/sources">Sources</a>.</li>
       <li class="{{ 'done' if step_audit }}"><strong>Run its Stream Audit</strong> to find the DRM channels.</li>

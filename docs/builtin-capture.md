@@ -551,19 +551,10 @@ not to Chrome on Linux.
 
 ## Which method to use
 
-- **FastChannels Player** (Single-port HDMI or ah4c Capture) gives the best
-  picture, because the Android device's hardware DRM gets full HD and nothing
-  is re-encoded in software. It needs a Fire TV or Android TV device and an
-  HDMI capture setup; see [Android TV capture setup](fc-player-setup.md).
-- **Built-in Capture** is the easiest: nothing extra to buy or run. Picture
-  quality is limited to what Chrome on Linux is allowed (usually up to 1080p,
-  SD for Amazon, CNN and HBO Max), and it uses your server's CPU or GPU.
-- **PrismCast** works the same way as Built-in Capture but runs as its own app,
-  which suits setups that already use it, or a Mac with Apple Silicon, where it
-  runs natively ([ARM and Mac](#arm-and-mac)).
-
-You can turn on more than one. Each has its own playlist, so add the ones you
-want to Channels DVR as separate sources.
+Built-in Capture is the easiest place to start. If you have a Fire TV or
+Android TV device and an HDMI encoder, ah4c Capture gives a better picture. See
+[Choosing a bridge method](bridge-methods.md) for every option and how they
+compare.
 
 ## Web pages as channels
 
