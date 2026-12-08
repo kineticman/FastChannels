@@ -157,6 +157,7 @@ def _feed_gracenote_source_names(feed: Feed) -> dict[str, str]:
         f'FastChannels {feed.name} Android Bridge Gracenote':        f'{base}/fc-player/gracenote',
         f'FastChannels {feed.name} Android Bridge Gracenote (ah4c)': f'{base}/fc-player/ah4c/gracenote',
         f'FastChannels {feed.name} Built-in Capture Gracenote':      f'{base}/capture/gracenote',
+        f'FastChannels {feed.name} Charon Gracenote':                f'{base}/charon/gracenote',
     }
 
 
@@ -171,10 +172,22 @@ def _feed_combined_capture_redundant_sources(feed: Feed) -> dict[str, tuple[str,
     }
 
 
+def _feed_combined_charon_redundant_sources(feed: Feed) -> dict[str, tuple[str, ...]]:
+    """DVR sources the single Charon playlist (generate_combined_m3u via='charon')
+    makes redundant: the feed's Gracenote half plus its separate Charon sources."""
+    base = f'/feeds/{feed.slug}/m3u'
+    return {
+        f'FastChannels {feed.name} Gracenote':        (f'{base}/gracenote',),
+        f'FastChannels {feed.name} Charon':           (f'{base}/charon', f'{base}/charon/mixed'),
+        f'FastChannels {feed.name} Charon Gracenote': (f'{base}/charon/gracenote',),
+    }
+
+
 # The single-playlist pushes: (main-source playlist path suffix, redundant-source map).
 _COMBINED_PUSHES = (
     ('combined/ah4c', lambda feed: _feed_combined_ah4c_redundant_sources(feed)),
     ('combined/capture', lambda feed: _feed_combined_capture_redundant_sources(feed)),
+    ('combined/charon', lambda feed: _feed_combined_charon_redundant_sources(feed)),
 )
 
 

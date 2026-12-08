@@ -23,7 +23,7 @@
   {% set usable_methods = bridge_methods|selectattr('enabled')|rejectattr('state', 'in', ['off', 'setup'])|list %}
   {% set any_player_method = methods_by_key.hdmi.enabled or methods_by_key.ah4c.enabled or methods_by_key.adbtuner.enabled %}
   {% set method_groups = [
-    ('No extra hardware', ['capture', 'prismcast']),
+    ('No extra hardware', ['capture', 'prismcast', 'charon']),
     ('With an Android TV device', ['hdmi', 'ah4c', 'adbtuner', 'external']),
   ] %}
   {% set panel = {
@@ -33,6 +33,9 @@
     'prismcast': {'title': 'PrismCast', 'badge': '',
                   'about': 'Uses your PrismCast server to play and capture DRM channels in a browser.',
                   'links': [('PrismCast', 'https://github.com/hjdhjd/prismcast')]},
+    'charon':    {'title': 'Charon', 'badge': 'Beta',
+                  'about': 'Uses Charon on a Windows PC to play and capture DRM channels in Chrome, with Chrome\'s own hardware encoder.',
+                  'links': [('Setup guide', docs_url('charon.md')), ('Charon', 'https://github.com/nuken/Charon')]},
     'hdmi':      {'title': 'Single-port HDMI Capture', 'badge': '',
                   'about': 'An Android TV device plays the channel and one HDMI capture input records it. One channel at a time.',
                   'links': [('Setup guide', docs_url('fc-player-setup.md#1-set-up-and-test-single-port-hdmi-capture'))]},
@@ -48,6 +51,7 @@
   } %}
   {% set include_for = {
     'capture': 'admin/bridge/capture.html', 'prismcast': 'admin/settings/prismcast.html',
+    'charon': 'admin/bridge/charon.html',
     'hdmi': 'admin/bridge/single_encoder.html', 'ah4c': 'admin/bridge/ah4c.html',
     'adbtuner': 'admin/bridge/adbtuner.html', 'external': 'admin/bridge/external.html',
   } %}
@@ -66,7 +70,7 @@
   {% set step_source = bridge_coverage.enabled|length > 0 %}
   {% set step_audit = bridge_coverage.ready_channels > 0 %}
   {% set setup_done = step_method and bridge_enabled and step_source and step_audit %}
-  {% set rail_order = ['capture', 'prismcast', 'hdmi', 'ah4c', 'adbtuner', 'external'] %}
+  {% set rail_order = ['capture', 'prismcast', 'charon', 'hdmi', 'ah4c', 'adbtuner', 'external'] %}
   {% set default_panel = (rail_order|select('in', bridge_methods|selectattr('enabled')|map(attribute='key')|list)|list + ['capture'])|first %}
 
   <div class="page">
@@ -178,6 +182,7 @@
                 {%- elif key == 'adbtuner' %}<input type="checkbox" id="adbtuner-enabled" {% if m.enabled %}checked{% endif %} onchange="saveAdbtunerToggle()">
                 {%- elif key == 'external' %}<input type="checkbox" id="external-player-enabled" {% if m.enabled %}checked{% endif %} {% if m.locked %}disabled title="Turned on by {{ external_player_env_name }}"{% endif %} onchange="saveExternalPlayerToggle()">
                 {%- elif key == 'prismcast' %}<input type="checkbox" id="prismcast-enabled" {% if m.enabled %}checked{% endif %} onchange="savePrismcastToggle()">
+                {%- elif key == 'charon' %}<input type="checkbox" id="charon-enabled" {% if m.enabled %}checked{% endif %} onchange="saveCharonToggle()">
                 {%- elif key == 'capture' %}<input type="checkbox" id="capture-method-toggle" {% if m.enabled %}checked{% endif %} {% if m.unsupported and not m.enabled %}disabled title="Needs a 64-bit Intel, AMD or ARM server"{% endif %} onchange="captureMethodToggle(this)">
                 {%- endif %}
                 <span class="toggle-slider"></span>

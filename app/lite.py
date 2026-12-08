@@ -48,7 +48,7 @@ def bridge_in_use() -> bool:
     settings = _settings()
     return bool(
         settings.bridge_enabled or settings.drm_bridge_enabled
-        or settings.prismcast_enabled or settings.fc_player_bridge_enabled
+        or settings.prismcast_enabled or settings.charon_enabled or settings.fc_player_bridge_enabled
         or settings.fc_player_bridge_hdmi_enabled
         or settings.effective_fc_player_bridge_ah4c_url()
     )

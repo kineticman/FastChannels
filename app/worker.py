@@ -1887,7 +1887,7 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
     those artifacts — the on-request path — with no idle check or sweep.
     """
     started_at = time.monotonic()
-    from app.generators.m3u import generate_gracenote_m3u, generate_m3u, generate_native_m3u, generate_mixed_m3u, generate_combined_ah4c_m3u, generate_combined_m3u, generate_prismcast_m3u, generate_capture_m3u, generate_fc_player_m3u, feed_number_kwargs, feed_to_query_filters, _MASTER_GRACENOTE_START
+    from app.generators.m3u import generate_gracenote_m3u, generate_m3u, generate_native_m3u, generate_mixed_m3u, generate_combined_ah4c_m3u, generate_combined_m3u, generate_prismcast_m3u, generate_capture_m3u, generate_charon_m3u, generate_fc_player_m3u, feed_number_kwargs, feed_to_query_filters, _MASTER_GRACENOTE_START
     from app import fc_player_bridge as _fc_player_bridge
     from app import capture as _capture
     from app.generators.xmltv import feed_xml_artifact_key, write_xmltv
@@ -1924,6 +1924,8 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
         adbtuner_kw = {'adbtuner_base_url': adbtuner_url, 'adbtuner_list_id': _settings.adbtuner_list_id}
         # Built-in capture add-on: installed, switched on, and Bridge mode on.
         capture_ready = bool(_settings.bridge_enabled) and _capture.is_active()
+        # Charon (a Windows Chrome capture server): enabled, has a URL, Bridge mode on.
+        charon_ready = _settings.charon_capture_configured()
         m3u_artifacts: list[tuple[str, Callable]] = [
             ('master-m3u', lambda fp: fp.write(generate_m3u({}, base_url=base_url))),
             # EXPERIMENTAL: mixed Gracenote/XMLTV single-source playlist — see
@@ -1945,6 +1947,11 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
             m3u_artifacts.append((
                 'master-capture-m3u',
                 lambda fp: fp.write(generate_capture_m3u({}, base_url=base_url)),
+            ))
+        if charon_ready:
+            m3u_artifacts.append((
+                'master-charon-m3u',
+                lambda fp: fp.write(generate_charon_m3u({}, base_url=base_url)),
             ))
         if adbtuner_source_ready:
             m3u_artifacts.append((
@@ -1979,6 +1986,12 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
             m3u_artifacts.append((
                 'master-capture-gracenote-m3u',
                 lambda fp: fp.write(generate_capture_m3u(
+                    {}, base_url=base_url, namespace_start=default_gn_start, gracenote=True)),
+            ))
+        if charon_ready:
+            m3u_artifacts.append((
+                'master-charon-gracenote-m3u',
+                lambda fp: fp.write(generate_charon_m3u(
                     {}, base_url=base_url, namespace_start=default_gn_start, gracenote=True)),
             ))
         if ah4c_url:
@@ -2066,6 +2079,13 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
                         generate_capture_m3u(filters, base_url=base_url, **std_kw)
                     ),
                 ))
+            if charon_ready:
+                m3u_artifacts.append((
+                    f'feed-{feed.slug}-charon-m3u',
+                    lambda fp, filters=filters, std_kw=std_kw: fp.write(
+                        generate_charon_m3u(filters, base_url=base_url, **std_kw)
+                    ),
+                ))
             if ah4c_url:
                 m3u_artifacts.append((
                     f'feed-{feed.slug}-fc-player-ah4c-m3u',
@@ -2121,6 +2141,20 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
                             generate_combined_m3u(filters, base_url=base_url, via='capture', **std_kw)
                         ),
                     ))
+                if charon_ready:
+                    m3u_artifacts.append((
+                        f'feed-{feed.slug}-charon-mixed-m3u',
+                        lambda fp, filters=filters, std_kw=std_kw: fp.write(
+                            generate_charon_m3u(filters, base_url=base_url, gracenote=None, **std_kw)
+                        ),
+                    ))
+                    # Whole feed in one playlist, DRM channels via Charon.
+                    m3u_artifacts.append((
+                        f'feed-{feed.slug}-combined-charon-m3u',
+                        lambda fp, filters=filters, std_kw=std_kw: fp.write(
+                            generate_combined_m3u(filters, base_url=base_url, via='charon', **std_kw)
+                        ),
+                    ))
                 if ah4c_url:
                     m3u_artifacts.append((
                         f'feed-{feed.slug}-fc-player-ah4c-mixed-m3u',
@@ -2168,6 +2202,13 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
                         f'feed-{feed.slug}-capture-gracenote-m3u',
                         lambda fp, filters=filters, gn_kw=gn_kw: fp.write(
                             generate_capture_m3u(filters, base_url=base_url, gracenote=True, **gn_kw)
+                        ),
+                    ))
+                if charon_ready:
+                    m3u_artifacts.append((
+                        f'feed-{feed.slug}-charon-gracenote-m3u',
+                        lambda fp, filters=filters, gn_kw=gn_kw: fp.write(
+                            generate_charon_m3u(filters, base_url=base_url, gracenote=True, **gn_kw)
                         ),
                     ))
                 if ah4c_url:

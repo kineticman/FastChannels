@@ -815,7 +815,8 @@
       {% set bridged_total = split.get('bridged_count', 0) %}
       {% set android_bridge_total = split.get('drm_bridge_count', 0) + split.get('drm_bridge_gracenote_count', 0) %}
       {% set capture_total = split.get('capture_count', 0) + split.get('capture_gracenote_count', 0) %}
-      {% set any_bridge = prismcast_enabled or fc_player_enabled or fc_player_ah4c_configured or adbtuner_configured or capture_enabled %}
+      {% set charon_total = split.get('charon_count', 0) + split.get('charon_gracenote_count', 0) %}
+      {% set any_bridge = prismcast_enabled or fc_player_enabled or fc_player_ah4c_configured or adbtuner_configured or capture_enabled or charon_enabled %}
       {% set bridge_only_feed = standard_total == 0 and bridged_total > 0 %}
       {# The bridge lane shows whenever the feed has bridge channels, and on an empty
          feed too: an events-only feed sits at 0/0 between games and shouldn't lose
@@ -878,6 +879,7 @@
               {% if fc_player_enabled %}<button type="button" role="tab" class="bridge-tab" data-bridge="hdmi" onclick="selectBridgeTab(this)">Single-port <span class="tab-n">{{ android_bridge_total }}</span></button>{% endif %}
               {% if capture_enabled %}<button type="button" role="tab" class="bridge-tab" data-bridge="capture" onclick="selectBridgeTab(this)">Built-in <span class="tab-n">{{ capture_total }}</span></button>{% endif %}
               {% if prismcast_enabled %}<button type="button" role="tab" class="bridge-tab" data-bridge="prismcast" onclick="selectBridgeTab(this)">PrismCast <span class="tab-n">{{ bridged_total }}</span></button>{% endif %}
+              {% if charon_enabled %}<button type="button" role="tab" class="bridge-tab" data-bridge="charon" onclick="selectBridgeTab(this)">Charon <span class="tab-n">{{ charon_total }}</span></button>{% endif %}
             </div>
 
             {% if fc_player_ah4c_configured %}
@@ -1002,6 +1004,41 @@
                         {% if not bridged_total %}disabled{% endif %}>📺 Add PrismCast to Channels DVR</button>
               </div>
               <p class="help">Browser capture through your PrismCast server, no extra hardware.</p>
+            </div>
+            {% endif %}
+
+            {% if charon_enabled %}
+            <div class="bridge-panel" data-bridge="charon" role="tabpanel">
+              <div class="feed-urls">
+                {% if mixed_guide %}
+                {{ url_chip('Charon Mixed (' ~ charon_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/charon/mixed') }}
+                {% else %}
+                {{ url_chip('Charon (' ~ split.get('charon_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/charon') }}
+                {% if split.get('charon_gracenote_count', 0) %}{{ url_chip('Charon Gracenote (' ~ split.get('charon_gracenote_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/charon/gracenote') }}{% endif %}
+                {% endif %}
+                {{ url_chip('EPG', base_url ~ feed_epg_path) }}
+              </div>
+              <div class="lane-actions">
+                <button class="btn btn-dvr" title="Register this feed's Charon output in Channels DVR"
+                        onclick='pushCharonToDvr({{ feed.id }}, {{ feed.name|tojson }}, {{ split.get("charon_count", 0) + (split.get("charon_gracenote_count", 0) if mixed_guide else 0) }}, {{ 0 if mixed_guide else split.get("charon_gracenote_count", 0) }}, this)'
+                        {% if not charon_total %}disabled{% endif %}>📺 Add Charon to Channels DVR</button>
+              </div>
+              <p class="help">Chrome on your Charon PC plays and records these. Add it as an MPEG-TS source. When all of Charon's tuners are busy, a new DRM channel is turned away.</p>
+              {% if mixed_guide and not bridge_only_feed %}
+              {% set charon_single_total = standard_total + charon_total %}
+              <div class="alt-option">
+                <div class="alt-head">Or skip the standard playlist and use one source for the whole feed</div>
+                <div class="feed-urls">
+                  {{ url_chip('Standard + Charon (' ~ charon_single_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/combined/charon') }}
+                </div>
+                <div class="lane-actions">
+                  <button class="btn btn-dvr" title="Register this whole feed (standard channels + Charon channels) as one custom source in Channels DVR"
+                          onclick='pushCombinedCharonToDvr({{ feed.id }}, {{ feed.name|tojson }}, {{ charon_single_total }}, this)'
+                          {% if charon_single_total == 0 %}disabled{% endif %}>📺 Add whole feed as one source</button>
+                </div>
+                <p class="help">Replaces the standard source plus the Charon one, as one MPEG-TS source. No stream limit needed: when all of Charon's tuners are busy, a DRM channel is turned away and the free channels keep playing.</p>
+              </div>
+              {% endif %}
             </div>
             {% endif %}
             {% endif %}
@@ -2333,6 +2370,9 @@ async function pushCombinedAh4cToDvr(id, name, count, btn, force = false) {
 async function pushCombinedCaptureToDvr(id, name, count, btn, force = false) {
   return pushCombinedToDvr(id, name, count, btn, force, 'push-combined-capture-to-dvr');
 }
+async function pushCombinedCharonToDvr(id, name, count, btn, force = false) {
+  return pushCombinedToDvr(id, name, count, btn, force, 'push-combined-charon-to-dvr');
+}
 async function pushCombinedToDvr(id, name, count, btn, force, endpoint) {
   if (count > 750 && !force) {
     const ok = confirm(
@@ -2388,6 +2428,11 @@ async function pushCombinedToDvr(id, name, count, btn, force, endpoint) {
 // ── Push Built-in Capture output to Channels DVR ───────────────────────────
 async function pushCaptureToDvr(id, name, stdCount, gnCount, btn, force = false) {
   return pushBridgeOutputToDvr('push-capture-to-dvr', 'Built-in Capture', id, name, stdCount, gnCount, btn, force);
+}
+
+// ── Push Charon output to Channels DVR ─────────────────────────────────────
+async function pushCharonToDvr(id, name, stdCount, gnCount, btn, force = false) {
+  return pushBridgeOutputToDvr('push-charon-to-dvr', 'Charon', id, name, stdCount, gnCount, btn, force);
 }
 
 // Shared by bridge outputs that register one source (mixed) or a standard +

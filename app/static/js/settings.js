@@ -2589,6 +2589,72 @@ async function savePrismcastToggle() {
   setTimeout(() => location.reload(), 700);
 }
 
+async function saveCharonToggle() {
+  const enabled = document.getElementById('charon-enabled').checked;
+  await saveSettings({ charon_enabled: enabled }, 'charon-status');
+  setTimeout(() => location.reload(), 700);
+}
+
+async function saveCharonSettings() {
+  const url = document.getElementById('charon-url').value.trim();
+  if (await saveSettings({ charon_url: url || null }, 'charon-status')) {
+    setTimeout(() => location.reload(), 700);
+  }
+}
+
+async function copyCharonOrigin() {
+  const box = document.getElementById('charon-origin');
+  if (!box) return;
+  try {
+    await navigator.clipboard.writeText(box.value);
+  } catch (e) {
+    box.select();
+    document.execCommand('copy');
+  }
+  const btn = document.getElementById('charon-origin-copy');
+  btn.textContent = 'Copied';
+  setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+}
+
+// Charon setup check (POST /api/charon/test). Saves the address first so the
+// test uses what's in the box; the test plays a Widevine video through Charon,
+// so it can take up to ~30 s.
+async function testCharon() {
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const box = document.getElementById('charon-test-results');
+  const btn = document.getElementById('charon-test-btn');
+  const url = document.getElementById('charon-url').value.trim();
+  if (!url) {
+    box.hidden = false;
+    box.innerHTML = '<p class="help">Enter the Charon address first.</p>';
+    return;
+  }
+  if (!await saveSettings({ charon_url: url }, 'charon-status')) return;
+  btn.disabled = true;
+  box.hidden = false;
+  box.innerHTML = '<p class="help">Testing… Charon is playing a DRM test video. This takes up to 30 seconds.</p>';
+  try {
+    const r = await fetch('/api/charon/test', { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    const mark = { ok: ['✓', 'var(--success-soft)'], fail: ['✗', 'var(--danger)'], skip: ['·', 'var(--text-muted)'] };
+    const rows = d.checks.map(c => {
+      const [icon, color] = mark[c.state] || mark.skip;
+      return `<li style="margin:0.35rem 0"><span style="color:${color};font-weight:700">${icon}</span> `
+        + `<strong>${esc(c.label)}</strong>: ${esc(c.detail)}`
+        + (c.fix ? `<div class="help" style="margin-left:1.2rem">${esc(c.fix)}</div>` : '') + '</li>';
+    }).join('');
+    const verdict = d.ok
+      ? '<p style="color:var(--success-soft);font-weight:600">Charon is ready. Turn it on and add its playlist from Feeds.</p>'
+      : '<p style="color:var(--danger);font-weight:600">Not ready yet. Fix the first ✗ and test again.</p>';
+    box.innerHTML = verdict + `<ul style="list-style:none;padding:0;margin:0">${rows}</ul>`;
+  } catch (e) {
+    box.innerHTML = `<p style="color:var(--danger)">Test failed: ${esc(e.message)}</p>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function saveExternalPlayerToggle() {
   const enabled = document.getElementById('external-player-enabled').checked;
   if (await saveSettings({ external_player_enabled: enabled }, 'external-player-status')) {

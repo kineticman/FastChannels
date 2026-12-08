@@ -63,7 +63,7 @@ def drm_bridge_mode_for(source_name: str) -> bool:
     from .capture import SITE_SOURCES
     if source_name in SITE_SOURCES:
         return _builtin_capture_serves(source_name)
-    if settings.prismcast_capture_configured():
+    if settings.prismcast_capture_configured() or settings.charon_capture_configured():
         return True
     if _builtin_capture_serves(source_name):
         return True
@@ -83,15 +83,11 @@ def active_bridge_label(source_name: str) -> str:
     if source_name in SITE_SOURCES:
         return 'Built-in capture'
     settings = AppSettings.get()
-    prismcast = settings.prismcast_capture_configured()
+    browsers = [name for name, on in (('PrismCast', settings.prismcast_capture_configured()),
+                                      ('Charon', settings.charon_capture_configured())) if on]
     fc_player = (source_name in DRM_BRIDGE_TRUSTED_SOURCES
                  and fc_player_bridge.hardware_bridge_active(settings))
-    if not prismcast and not fc_player and _builtin_capture_serves(source_name):
+    if not browsers and not fc_player and _builtin_capture_serves(source_name):
         return 'Built-in capture'
-    if prismcast and fc_player:
-        return 'PrismCast + FastChannels Player'
-    if fc_player:
-        return 'FastChannels Player'
-    if prismcast:
-        return 'PrismCast'
-    return 'bridge'
+    labels = browsers + (['FastChannels Player'] if fc_player else [])
+    return ' + '.join(labels) if labels else 'bridge'

@@ -314,6 +314,7 @@ def app_settings():
         data = request.get_json(force=True) or {}
         hardware_capture_was_active = fc_player_bridge.hardware_bridge_active(row)
         prismcast_was_active = row.prismcast_capture_configured()
+        charon_was_active = row.charon_capture_configured()
         if 'channels_dvr_url' in data:
             row.channels_dvr_url = _normalize_server_url(data['channels_dvr_url'], default_port=8089)
         if 'public_base_url' in data:
@@ -335,6 +336,10 @@ def app_settings():
             new_bridge_enabled = bool(data['bridge_enabled'])
             bridge_mode_changed |= new_bridge_enabled != bool(row.bridge_enabled)
             row.bridge_enabled = new_bridge_enabled
+        if 'charon_url' in data:
+            row.charon_url = _normalize_server_url(data['charon_url'], default_port=48590)
+        if 'charon_enabled' in data:
+            row.charon_enabled = bool(data['charon_enabled'])
         if 'prismcast_enabled' in data:
             new_prismcast_enabled = bool(data['prismcast_enabled'])
             bridge_mode_changed |= new_prismcast_enabled != bool(row.prismcast_enabled)
@@ -437,6 +442,7 @@ def app_settings():
             bridge_mode_changed = True
         bridge_mode_changed |= hardware_capture_was_active != fc_player_bridge.hardware_bridge_active(row)
         bridge_mode_changed |= prismcast_was_active != row.prismcast_capture_configured()
+        bridge_mode_changed |= charon_was_active != row.charon_capture_configured()
         if bridge_mode_changed:
             # Make changed bridge eligibility effective now, rather than waiting for
             # the next source audit.
@@ -780,7 +786,8 @@ def bridge_healthcheck():
     else:
         if not settings.bridge_enabled:
             fix = 'Turn on Bridge mode, then run Stream Audit on the sources you intend to bridge.'
-        elif not (settings.prismcast_capture_configured() or fc_player_bridge.hardware_capture_configured(settings)):
+        elif not (settings.prismcast_capture_configured() or settings.charon_capture_configured()
+                  or fc_player_bridge.hardware_capture_configured(settings)):
             fix = ('No capture method is fully set up yet, so channels can\'t be marked. '
                    'Finish setting up ah4c, Single-port HDMI Capture or PrismCast above (each tile lists what is missing).')
         else:

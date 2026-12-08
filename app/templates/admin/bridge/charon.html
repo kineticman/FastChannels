@@ -1,0 +1,31 @@
+  <!-- Charon (Windows Chrome capture server): /api/charon/test, app/routes/charon.py -->
+  <div class="source-card bridge-panel-card" id="bridge-card-charon">
+    <div class="source-body open">
+      <div class="fields-grid" style="max-width:520px">
+        <div class="field field-full">
+          <label for="charon-url">Charon address</label>
+          <input type="text" id="charon-url" placeholder="http://192.168.1.50:48590" value="{{ charon_url }}">
+          <div class="help">The Windows PC running Charon 1.1.6 or newer. Port <code>48590</code> unless you changed it. The Charon playlists are on <a href="/admin/feeds">Feeds</a>.</div>
+        </div>
+        <div class="field field-full">
+          <label for="charon-origin">Add this to Charon's Trusted Origins</label>
+          {% set origin_ok = charon_origin and '//localhost' not in charon_origin and '//127.' not in charon_origin %}
+          {% if origin_ok %}
+          <div style="display:flex;gap:0.5rem">
+            <input type="text" id="charon-origin" readonly value="{{ charon_origin }}" style="flex:1;font-family:monospace">
+            <button class="btn btn-secondary" id="charon-origin-copy" onclick="copyCharonOrigin()">Copy</button>
+          </div>
+          <div class="help">In Charon's dashboard or window. It lets FastChannels send Charon channels to play, and lets DRM play on this address.</div>
+          {% else %}
+          <div class="help" style="color:var(--warning-soft)">Set <a href="/admin/settings">Settings &gt; FastChannels Server URL</a> to this server's LAN address first. Charon runs on another computer, so it can't use {{ charon_origin or 'a blank address' }}.</div>
+          {% endif %}
+        </div>
+      </div>
+      <div id="charon-test-results" class="charon-test-results" hidden aria-live="polite"></div>
+      <div class="field-actions">
+        <span class="save-status" id="charon-status"></span>
+        <button class="btn btn-secondary" id="charon-test-btn" onclick="testCharon()">Test setup</button>
+        <button class="btn btn-primary" onclick="saveCharonSettings()">Save</button>
+      </div>
+    </div>
+  </div>

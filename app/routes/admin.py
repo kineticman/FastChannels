@@ -434,6 +434,11 @@ def _feed_split_counts(feed: Feed) -> dict[str, int]:
                         and not (ch.source and ch.source.name in _capture.INCOMPATIBLE_SOURCES)]
     capture_gn = sum(1 for ch in capture_channels if _has_gracenote_claim(ch))
 
+    # Charon: what generate_charon_m3u carries (PrismCast's channels).
+    from ..generators.m3u import _charon_bridge_channels
+    charon_channels = _charon_bridge_channels(filters)
+    charon_gn = sum(1 for ch in charon_channels if _has_gracenote_claim(ch))
+
     return {
         'standard_count': std_count,
         'gracenote_count': gn_count,
@@ -445,6 +450,8 @@ def _feed_split_counts(feed: Feed) -> dict[str, int]:
         'drm_bridge_gracenote_count': bridge_trusted_gn,
         'capture_count': len(capture_channels) - capture_gn,
         'capture_gracenote_count': capture_gn,
+        'charon_count': len(charon_channels) - charon_gn,
+        'charon_gracenote_count': charon_gn,
     }
 
 
@@ -1914,6 +1921,7 @@ def feeds():
                            fc_player_ah4c_configured=_fc_player_bridge.ah4c_bridge_active(app_settings),
                            adbtuner_configured=_fc_player_bridge.adbtuner_bridge_active(app_settings),
                            capture_enabled=bool(app_settings.bridge_enabled) and _capture_is_active(),
+                           charon_enabled=app_settings.charon_capture_configured(),
                            native_output_enabled=bool(app_settings.native_output_enabled),
                            feed_summary=feed_summary,
                            feed_split_counts=feed_split_counts,
@@ -2017,6 +2025,14 @@ def _bridge_methods(settings) -> list[dict]:
             'missing': _missing([('server URL', prismcast_url)]),
             'enabled': bool(settings.prismcast_enabled),
         },
+        {
+            'key': 'charon',
+            'label': 'Charon',
+            'state': _state(bool(settings.charon_enabled or settings.charon_url),
+                            bool(settings.charon_enabled and settings.effective_charon_url())),
+            'missing': _missing([('Charon server address', settings.effective_charon_url())]),
+            'enabled': bool(settings.charon_enabled),
+        },
         _builtin_capture_method(_state),
     ]
 
@@ -2074,7 +2090,7 @@ def _bridge_coverage(methods: list[dict]) -> dict:
 
     def _cells(name: str, enabled: bool) -> dict:
         cells = {}
-        for key in ('prismcast', 'capture', 'hdmi', 'ah4c', 'adbtuner', 'external'):
+        for key in ('prismcast', 'charon', 'capture', 'hdmi', 'ah4c', 'adbtuner', 'external'):
             # Built-in capture is PrismCast's approach inside FC, minus the sources
             # whose license servers refuse Linux Chrome; the Player methods need the
             # per-source verified list.
@@ -2233,6 +2249,11 @@ def settings():
                            drm_bridge_recoverable_count=_drm_bridge_recoverable_count())
 
 
+def _charon_origin_of(url: str) -> str:
+    from .charon import origin_of
+    return origin_of(url)
+
+
 @admin_bp.route('/bridge')
 def bridge():
     """Dedicated configuration surface for DRM playback/capture bridge methods."""
@@ -2249,6 +2270,9 @@ def bridge():
         prismcast_max_height=int(app_settings.prismcast_max_height or 0),
         bridge_enabled=bool(app_settings.bridge_enabled),
         prismcast_enabled=bool(app_settings.prismcast_enabled),
+        charon_url=app_settings.effective_charon_url() or '',
+        # What the user adds to Charon's Trusted Origins: this server's LAN origin.
+        charon_origin=_charon_origin_of(public_base_url()),
         drm_bridge_recoverable_count=_drm_bridge_recoverable_count(),
         bridge_methods=bridge_methods,
         bridge_coverage=_bridge_coverage(bridge_methods),

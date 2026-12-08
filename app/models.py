@@ -525,6 +525,8 @@ class AppSettings(db.Model):
     drm_bridge_enabled   = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
     bridge_enabled       = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))  # global: keep bridge-compatible DRM channels eligible
     prismcast_enabled    = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))  # method: use PrismCast/Chrome capture
+    charon_enabled       = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))  # method: use a Charon server (Windows Chrome capture) via its /stream/url
+    charon_url           = db.Column(db.Text, nullable=True)     # Charon server, e.g. http://192.168.1.x:48590
     tvtv_cache_last_attempt_at = db.Column(db.DateTime, nullable=True)  # throttles startup retry loops when tvtv cache refresh fails
     fc_player_bridge_enabled      = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))  # FastChannels Player remote-play trigger (app/fc_player_bridge.py) feature toggle
     fc_player_bridge_adb_address  = db.Column(db.Text, nullable=True)  # adb address for the device running the FastChannels Player app, e.g. 192.168.86.91:5555
@@ -626,6 +628,18 @@ class AppSettings(db.Model):
     def prismcast_capture_configured(self) -> bool:
         """Whether the enabled PrismCast Capture method has a usable server URL."""
         return bool(self.prismcast_bridge_active() and self.effective_prismcast_url())
+
+    def effective_charon_url(self) -> str | None:
+        value = (self.charon_url or '').strip().rstrip('/')
+        return value or self._env_str('CHARON_URL')
+
+    def charon_bridge_active(self) -> bool:
+        """Whether Charon is an enabled bridge method, independent of its URL."""
+        return bool(self.bridge_enabled and self.charon_enabled)
+
+    def charon_capture_configured(self) -> bool:
+        """Whether the enabled Charon method has a usable server URL."""
+        return bool(self.charon_bridge_active() and self.effective_charon_url())
 
     def effective_prismcast_inner_url(self) -> str | None:
         # Base URL PrismCast's headless Chrome uses to load this server's /watch

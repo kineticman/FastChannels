@@ -1026,6 +1026,24 @@ def _capture_play_url(ch, base_url: str, ext: str = 'm3u8') -> str:
     return f'{base_url}/play/capture/{ch.id}.{ext}'
 
 
+def _auto_charon_play_url(ch, base_url: str) -> str:
+    # Charon's twin of _auto_capture_play_url: decided at tune time, a DRM channel
+    # goes to /play/charon/<id>.ts and anything else straight to its stream
+    # (play_auto_charon in play.py).
+    source_name = ch.source.name
+    if source_name == 'cspan':
+        return _channel_play_url(ch, base_url)
+    channel_id = _url_quote(ch.source_channel_id, safe="")
+    return f'{base_url}/play/auto-charon/{source_name}/{channel_id}.m3u8'
+
+
+def _charon_play_url(ch, base_url: str) -> str:
+    # Resolved by /play/charon/<id>.ts (app/routes/charon.py), which 302s to the
+    # Charon server's /stream/url for this channel's /watch page. Charon answers
+    # MPEG-TS, and 503 itself when all of its tuners are busy.
+    return f'{base_url}/play/charon/{ch.id}.ts'
+
+
 def _ah4c_play_url(ch, ah4c_base_url: str) -> str:
     # ah4c's own /play/tuner/<channel> — <channel> is the same "source:channel_id"
     # key fc_player_bridge already uses (trigger_channel's channel_key), which the
@@ -1301,10 +1319,44 @@ def generate_capture_m3u(filters: dict = None, base_url: str = None, *,
         exclude_channel_ids=capture.restricted_channel_ids(), **number_kwargs)
 
 
+def _charon_bridge_channels(filters: dict) -> list:
+    """A feed's channels for a Charon server, both guide types: the PrismCast
+    playlist's channels (a real Chrome on Windows plays what PrismCast's does, the
+    sources Linux Chrome can't included), minus the sites only Built-in Capture
+    signs in to, and any malformed gracenote_id."""
+    from ..capture import SITE_SOURCES
+    channels, seen = [], set()
+    for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
+        if ch.id in seen or not _prismcast_capturable(ch):
+            continue
+        if ch.source and ch.source.name in SITE_SOURCES:
+            continue
+        if _has_gracenote_claim(ch) and not _parse_gracenote_id(ch):
+            continue
+        channels.append(ch)
+        seen.add(ch.id)
+    return channels
+
+
+def generate_charon_m3u(filters: dict = None, base_url: str = None, *,
+                        gracenote: bool | None = False, **number_kwargs) -> str:
+    """Bridge-only playlist for a Charon server: the PrismCast playlist's channels
+    and guide partition, each DRM entry at /play/charon/<id>.ts. MPEG-TS, so its
+    Channels DVR source must be MPEG-TS. gracenote False/True/None as in
+    generate_prismcast_m3u."""
+    from ..capture import SITE_SOURCES
+    base = (base_url or '').rstrip('/')
+    return generate_prismcast_m3u(
+        filters, base_url=base_url, prismcast_url='', gracenote=gracenote,
+        bridge_url_for=lambda ch: _charon_play_url(ch, base),
+        exclude_sources=SITE_SOURCES, **number_kwargs)
+
+
 _COMBINED_BRIDGES = {
     # via: (bridge channel selector, per-channel play URL)
     'ah4c': (_fc_player_bridge_channels, _auto_play_url),
     'capture': (_capture_bridge_channels, _auto_capture_play_url),
+    'charon': (_charon_bridge_channels, _auto_charon_play_url),
 }
 
 
@@ -1344,6 +1396,8 @@ def generate_combined_m3u(filters: dict = None, base_url: str = None, *, via: st
       via='ah4c'    — FastChannels Player bridge channels, /play/auto/... (_auto_play_url)
       via='capture' — built-in capture add-on channels, /play/auto-capture/...
                       (_auto_capture_play_url)
+      via='charon'  — Charon server channels, /play/auto-charon/...
+                      (_auto_charon_play_url)
 
     Only a bridge that refuses tunes when full makes this safe. A source has one
     stream limit, so it can't cap the bridge channels without capping the free

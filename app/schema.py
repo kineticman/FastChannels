@@ -564,6 +564,10 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
                 # Old drm_bridge_enabled specifically meant PrismCast was active.
                 conn.execute(text("ALTER TABLE app_settings ADD COLUMN prismcast_enabled BOOLEAN NOT NULL DEFAULT 0"))
                 conn.execute(text("UPDATE app_settings SET prismcast_enabled = COALESCE(drm_bridge_enabled, 0)"))
+            if "charon_enabled" not in cols:
+                conn.execute(text("ALTER TABLE app_settings ADD COLUMN charon_enabled BOOLEAN NOT NULL DEFAULT 0"))
+            if "charon_url" not in cols:
+                conn.execute(text("ALTER TABLE app_settings ADD COLUMN charon_url TEXT"))
             if "fc_player_bridge_adb_address" not in cols:
                 conn.execute(text("ALTER TABLE app_settings ADD COLUMN fc_player_bridge_adb_address TEXT"))
             if "fc_player_bridge_encoder_url" not in cols:
