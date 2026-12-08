@@ -184,10 +184,10 @@ PAGE_CLICK_SECONDS = 15
 def _click_labelled(port: int, label: str, timeout: float, stop: threading.Event) -> bool:
     """Press a page's button the way a person would: real mouse input through
     DevTools, so the page also takes it as the gesture that lets it play sound.
-    False = no such button showed up within the timeout."""
+    False = no such button showed up within the timeout (0 = look once)."""
     deadline = time.monotonic() + timeout
     js = _FIND_LABELLED_JS % json.dumps(label)
-    while not stop.is_set() and time.monotonic() < deadline:
+    while not stop.is_set():
         try:
             at = _evaluate(port, js)
         except Exception:
@@ -198,6 +198,8 @@ def _click_labelled(port: int, label: str, timeout: float, stop: threading.Event
             for step in ('mousePressed', 'mouseReleased'):
                 _cdp_call(port, 'Input.dispatchMouseEvent', {'type': step, **at, 'button': 'left', 'clickCount': 1})
             return True
+        if time.monotonic() >= deadline:
+            break
         stop.wait(0.5)
     return False
 
@@ -2105,6 +2107,16 @@ class Session:
             raise
         except Exception:
             self._page_misses += 1
+        if not self._page_misses:
+            # A page can return to its start screen on its own (RetroCast's
+            # countdown between broadcasts), or come back muted after a reload:
+            # press any of its buttons that is showing again.
+            for label in self.page_clicks:
+                try:
+                    if _click_labelled(self.tuner.cdp_port, label, 0, self._stop):
+                        logger.info('[capture] session %s pressed "%s" again', self.id, label)
+                except Exception:
+                    break
         if self._page_misses >= 3:
             self._page_misses = 0
             self.reloads += 1
