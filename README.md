@@ -13,7 +13,7 @@ Sources are grouped the same way as on the **Sources** page. A handful of free s
 | **Free** | The Roku Channel, Samsung TV Plus, Plex, Xumo Play, LG Channels, Vizio WatchFree+, TCL TV+, Whale TV+, STIRR, FreeLiveSports, Pluto TV, Sling Freestream, Local Now, Vidaa Free TV, ViX, Zeam |
 | **Direct from Networks** (free) | **Free Networks** (over 60 networks that stream on their own sites: DW, NHK, Al Jazeera, Bloomberg, CBS News, NewsNation, CGTN, Yahoo, The CW's FAST lineup, OG Network, Cineverse, Heartland+, Shout! TV, Red Bull TV, sports.tv, the Olympic Channel, TrillerTV, TNA, HSN, QVC, Adult Swim, Bally Sports Live, Hallmark and more), Gray Local News, NCAA, Northeast Sports Network, PBS, C-SPAN |
 | **Free with an account** | Tubi, Amazon Prime Free Channels, FreeCast |
-| **Subscription** | DirecTV Stream, Spectrum, Hulu + Live TV, Fubo, Philo, Frndly TV, ESPN, NFL, CBS, MLB, FOX One, Paramount+, HBO Max, Amazon Sports, B1G+ |
+| **Subscription** | DirecTV Stream, Spectrum, Hulu + Live TV, YouTube TV, Peacock, Fubo, Philo, Frndly TV, ESPN, NFL, CBS, MLB, FOX One, Paramount+, HBO Max, Amazon Sports, B1G+ |
 | **TV provider** (TV Everywhere) | Sign in with your cable or streaming provider: A+E Networks, AMC Networks, SundanceTV, CNN, C-SPAN, DAZN (YES, MSG), Discovery, Disney (ABC, FX, Nat Geo, Disney Channel), FOX, NBCUniversal, Versant (USA, E!, Syfy, CNBC, MS NOW, Golf), Warner Bros. Discovery (TBS, TNT, truTV, TCM), Univision, Tennis Channel, Newsmax, NESN, SportsNet Pittsburgh, Monumental Sports, Altitude, MyOutdoorTV, REELZ, beIN SPORTS (NESN, SportsNet Pittsburgh, Monumental, Altitude and beIN SPORTS also take a direct subscription instead of a provider) |
 | **Local** | Your HDHomeRun tuner |
 | **Custom** | Any HLS stream by URL, or your own M3U playlists with their XMLTV guides |
@@ -22,7 +22,7 @@ Sources are grouped the same way as on the **Sources** page. A handful of free s
 
 - **Feeds**: named, filtered slices of your channels (by source, category, language, Gracenote coverage or hand-picked), each with stable M3U and EPG URLs and one-click **Add to Channels DVR**.
 - **Fresh streams**: playlist entries point at FastChannels, which resolves a live stream URL each time a channel is tuned, so nothing goes stale.
-- **DRM playback**: Widevine-protected channels play through a real DRM bridge (your choice of browser-based [PrismCast](https://github.com/hjdhjd/prismcast), FastChannels' own Fire TV / Android TV player app, or [Built-in Capture](#built-in-capture-beta)) instead of being dropped.
+- **DRM playback**: Widevine-protected channels play through a real DRM bridge (your choice of [Built-in Capture](#built-in-capture-beta), FastChannels' own Fire TV / Android TV player app, browser-based [PrismCast](https://github.com/hjdhjd/prismcast), or [Charon](docs/charon.md) on a Windows PC; [docs/bridge-methods.md](docs/bridge-methods.md) helps you pick) instead of being dropped.
 - **Guide data**: each source's own guide, plus Gracenote station IDs (native or from a community map) for Channels DVR's guide.
 - **Event channels**: ESPN+, NFL, CBS, Paramount+, Amazon Prime Video, HBO Max, MLB.TV, B1G+, NCAA championship and Northeast Sports Network games show up as temporary channels, titled with full team names, and leave when they're over.
 - **Lineup cleanup**: Stream Audit flags dead and DRM channels, and the duplicate resolver picks one copy of a channel carried by several sources.
@@ -187,7 +187,7 @@ Go to **Admin → Feeds** and build filtered channel lists for your players (see
 | `/admin/feeds` | Create and manage named output feeds |
 | `/admin/guide` | Preview the EPG grid as your players will see it |
 | `/admin/settings` | Server URLs, Gracenote options, TV Everywhere sign-in, and system stats |
-| `/admin/bridge` | DRM bridge setup (Advanced mode) — Single-port HDMI Capture, ah4c Capture, Built-in Capture, PrismCast, post-install healthcheck, tuner authorization checks |
+| `/admin/bridge` | DRM bridge setup (Advanced mode) — a **Which method?** picker, Built-in Capture, ah4c Capture, Single-port HDMI Capture, ADBTuner, external tuners, Charon, PrismCast, post-install healthcheck, tuner authorization checks |
 | `/admin/logs` | Live log tail |
 | `/admin/reports/channel-changes` | Inferred New / Now Inactive / At Risk channels (BETA) |
 | `/admin/reports/station-availability` | Which sources carry each station, with status and resolution (BETA) |
@@ -260,7 +260,7 @@ As you set filters, the feed modal shows a live count of matching channels.
 - **Starting number** — where this feed's channel numbers start. Each feed numbers its channels on its own, and a channel keeps its number in that feed. The built-in Default feed and the main `/m3u` playlists share one set of numbers (the ones on the Channels page), starting at 5000 on fresh installs. A locked number (🔒, set on the Channels page) sets the main numbers only: the Default feed and the `/m3u` playlists. Other feeds number that channel like any other. To set a channel's number in one feed, click its number in the feed's channel order and type one (e.g. ESPN 420 in a Sports feed): it's a **feed lock**, kept in that feed through renumbering, reordering, a new starting number and a provider number, and held for the channel while it's out of the feed, until you unlock it (✕). A feed can also list sources to number first (**Source order**): those sources get its lowest numbers, then the rest by source name, channels alphabetical within each. **Sort by category** numbers channels by category instead (A–Z, uncategorized last), then by name. Numbers stay put, so a new order applies to every channel when you renumber the feed.
 - **Program posters** — the guide includes a poster for each program. If your player downloads and stores every one (Jellyfin can), turn off **Include program posters in the guide** under Settings → Feeds & Guide.
 - **Add to Channels DVR** — registers the feed as a custom M3U source in Channels DVR with one click. Configure the DVR server URL in **Settings** first. Re-adding keeps settings you made in the DVR, such as a stream limit.
-- **Guide Mode** (Beta) — *Separate* (the default) gives a standard playlist and a Gracenote playlist, added to Channels DVR as two sources. *Mixed* puts both in one playlist, so the feed is one source. Mixed needs Channels DVR 2026.08.25 or newer; switching doesn't change channel numbers.
+- **Guide Mode** (Beta) — *Separate* (the default) gives a standard playlist and a Gracenote playlist, added to Channels DVR as two sources. *Mixed* puts both in one playlist, so the feed is one source. Mixed needs Channels DVR 2026.08.25 or newer; switching doesn't change channel numbers. *Separate* is being retired in favour of *Mixed*; see [docs/gracenote-mixed-guide.md](docs/gracenote-mixed-guide.md).
 - **Add Native to Channels DVR** — adds the feed's native output as its own source: every channel in the feed, all using FastChannels' scraped guide instead of Gracenote.
 - **Add whole feed as one source** (Beta, mixed feeds with [ah4c](#fastchannels-player) or [Built-in Capture](#built-in-capture-beta)) — one Channels DVR source carrying the feed's regular channels and its bridged DRM channels. Each channel is routed when it's tuned, so it keeps its URL if it starts or stops needing the bridge.
 - **Max Channels** — Channels DVR works best with 750 or fewer channels per source. The feed modal warns you if you're over.
@@ -282,7 +282,7 @@ Altitude TV Everywhere sources) can be routed through a real Fire TV /
 Android TV device running FastChannels' own player app, captured back off its HDMI
 output and re-published as a normal channel — no browser/PrismCast bridge needed for
 these sources. [ah4c](https://github.com/sullrich/ah4c) (recommended, several tuners at once) and
-[ADBTuner](https://adbtuner.github.io/) can manage the devices and encoders. Not every
+[ADBTuner](https://adbtuner.github.io/) (set up from the Bridge page) can manage the devices and encoders; when every ah4c tuner is busy, a tune can fall over to Built-in Capture. Not every
 DRM source can ride this bridge. Hardware-and-software
 setup, not a toggle: **[docs/fc-player-setup.md](docs/fc-player-setup.md)** is the
 full walkthrough. Tuners that control their own devices without ADB (such as APITuner)
@@ -307,6 +307,10 @@ the first time. It needs a 64-bit Intel/AMD Linux server and uses roughly one to
 cores per channel playing (less with an Intel or AMD GPU passed in). Amazon, CNN and HBO Max
 play in SD. Full guide:
 **[docs/builtin-capture.md](docs/builtin-capture.md)**.
+
+Built-in Capture also plays [YouTube TV](#subscription) and can record an ordinary web page (a status board, a weather screen) as a [custom channel](#custom-channels).
+
+Not sure which bridge to use? **[docs/bridge-methods.md](docs/bridge-methods.md)** compares them. On a Windows PC, **[Charon](docs/charon.md)** can do the encoding with Chrome's own hardware encoder.
 
 On a Mac or an ARM machine, Built-in Capture is
 [experimental and CPU-only](docs/builtin-capture.md#arm-and-mac). To use a Mac's
@@ -379,6 +383,8 @@ The **Resolve Duplicates** helper on the Channels page works on enabled channels
 ### Custom Channels
 
 A built-in **Custom Channels** source lets you add any HLS/M3U8 stream by URL — a webcam, a personal re-stream, or anything else not covered by a scraper. Add channels from the Channels page; FastChannels auto-detects special stream types and handles polling and header quirks automatically. Custom channels are never auto-scraped. The source's own **Audit** checks direct stream links the way playback does; channels added from a page (YouTube, Twitch, a web player) are skipped, since they're detected afresh on every play, and it stays out of Audit All Sources. The **Channel Catalog** (Browse Catalog) lists ready-made channels to add, including community access channels.
+
+With [Built-in Capture](#built-in-capture-beta) on, a custom channel can also be an ordinary **web page** (a status board, dashboard or info screen) recorded as a TV channel. It can press on-page buttons once loaded (for example a Start button) and, if the page needs it, run with WebGL. Loopback and this container's own addresses are refused; LAN addresses are allowed. See [Web pages as channels](docs/builtin-capture.md#web-pages-as-channels).
 
 ### Custom Playlists
 
@@ -480,7 +486,9 @@ Disabling a source deletes all its channels from the DB. Re-enabling and running
 | NFL | None for NFL Channel; TV provider and/or NFL account for the rest | **Default off.** NFL Channel plays without signing in. A TV-provider or NFL+ sign-in (a code entered at nfl.com/activate) adds NFL Network, RedZone where your package or NFL+ Premium includes it, and optional live-game [event channels](#event-channels). Clear HLS, no DRM bridge |
 | CBS | None for HQ/Golazo/Champions League/NFL Channel; TV provider for the rest | **Default off.** CBS Sports HQ, Golazo, the Champions League channel and NFL Channel play without signing in. A TV-provider sign-in (a code entered at cbssports.com/androidtv/activate, lasts about 90 days; if your provider is Hulu, pick it on the source card and use a hulu.com/activate code instead) adds your local CBS station, CBS Sports Network and optional CBS game [event channels](#event-channels), if your package includes them. Clear HLS, no DRM bridge |
 | MLB | MLB account | **Default off.** Sign in with a code entered at ids.mlb.com/activate. Adds MLB Network when your account has it (MLB.TV, MLB+, or a TV provider linked at mlb.com), with about two weeks of guide, and live MLB.TV games as [event channels](#event-channels). Clear HLS up to 1080p60, no DRM bridge |
-| FOX One | TV provider (optional) | **Default off.** FOX Sports direct-subscription streaming; free content works anonymously, paid FOX Sports channels need a linked TV provider |
+| FOX One | FOX One subscription or TV provider (optional) | **Default off.** FOX Sports direct-subscription streaming; free content works anonymously. Paid FOX Sports channels need either your own FOX One subscription (sign in with a code entered at go.fox.com) or a linked TV provider |
+| Peacock | Peacock account | **Default off.** Peacock's live channels and live sports events, as [event channels](#event-channels), with a sport/league filter. Sign in with a one-time code emailed to you, no password. DRM bridge |
+| YouTube TV | Signed in on a capture tuner | **Default off.** Your own YouTube TV lineup and guide, played only through [Built-in Capture](#built-in-capture-beta). Sign in on the source card; FastChannels stores no YouTube TV password or token, and one sign-in is shared by every capture tuner. **Channels at once** on the card (default 3, YouTube TV's base plan) caps simultaneous streams. Event feeds such as ESPN and NBCSN extras reuse a small pool of channels |
 | Paramount+ | Paramount+ account | **Default off.** Live sports matches (UEFA, Serie A, EFL, UFC and more) as [event channels](#event-channels), clear HLS that plays anywhere. Adds your local CBS station (picked from the server's location): 24/7 with Premium, or each NFL game as an event channel with Essential. Also adds the 24/7 Paramount+ Channels (South Park, SpongeBob, Paw Patrol, CSI, Star Trek and more; Showtime East/West when your plan includes Showtime), which are Widevine and play only through a DRM bridge. Each group has its own toggle on the source card. Sign in with a code entered at paramountplus.com/activate/androidtv. If you get Paramount+ through your TV provider, connect the provider to your Paramount+ account first (Account → TV Provider on paramountplus.com) |
 | HBO Max (Beta) | HBO Max account | **Default off.** Live sports events your plan includes, as [event channels](#event-channels). Save your HBO Max email and password on the source card and sign in: FastChannels runs the browser sign-in for you (or paste the `st` cookie from a signed-in browser). The session lasts a long time, so sign-in is rare. DRM bridge |
 | Amazon Sports (Beta) | Amazon Prime Free's sign-in | **Default off.** Live and upcoming Prime Video sports events your account can play, as [event channels](#event-channels). No sign-in of its own: it uses the Amazon Prime Free source's (that source doesn't need to be on). DRM bridge |
@@ -506,7 +514,7 @@ If one source should sign in with a different TV provider than the rest, choose 
 | A+E Networks TVE | A&E, Lifetime, History, FYI and sister networks | **Default off.** No DRM bridge needed |
 | AMC Networks TVE | AMC, BBC America, IFC, WE tv | **Default off.** No DRM bridge needed |
 | SundanceTV | SundanceTV (24/7) | **Default off.** Needs a Sundance account as well as your provider. Clear HLS, no DRM bridge |
-| beIN SPORTS CONNECT (Beta) | beIN SPORTS and beIN SPORTS XTRA, each in English and Spanish | **Default off.** Signed in with a phone link, or a direct beIN SPORTS CONNECT subscription instead of a provider. Clear HLS, no DRM bridge |
+| beIN SPORTS CONNECT | beIN SPORTS and beIN SPORTS XTRA, each in English and Spanish | **Default off.** Signed in with a phone link, or a direct beIN SPORTS CONNECT subscription instead of a provider. Clear HLS, no DRM bridge |
 | CNN TVE | CNN, CNN International, HLN | **Default off.** One sign-in covers all three. DRM bridge |
 | C-SPAN TVE | C-SPAN, C-SPAN2, C-SPAN3 (24/7) | **Default off.** Clear HLS, no DRM bridge |
 | DAZN | DAZN 1, Rally TV, Red Bull TV, Unbeaten, Fubo Sports; YES and MSG | **Default off.** The free channels need a free DAZN account (signed in with a phone link); YES and MSG need a provider that carries them. DRM bridge |
@@ -514,9 +522,9 @@ If one source should sign in with a different TV provider than the rest, choose 
 | Disney TVE | Your local ABC station, Freeform, FX, FXX, FXM, Nat Geo, Nat Geo Wild, Disney Channel, Disney Junior, Disney XD; free ABC News Live | **Default off.** Two provider sign-ins (ABC/FX/Nat Geo and the Disney channels). DRM bridge |
 | FOX TVE | FOX broadcast plus FS1/FS2 | **Default off.** No DRM bridge needed |
 | NBCUniversal TVE | Local NBC/Telemundo affiliate (auto-detected by IP, overridable), Bravo, NBC News NOW, NBC Sports Now, Telemundo and Universo channels; NBC Sports Bay Area, Boston, California and Philadelphia in their markets | **Default off.** DRM bridge |
-| Versant TVE | USA, E!, Syfy, Oxygen (East and West), CNBC, MS NOW, Golf Channel | **Default off.** One sign-in covers all 11. DRM bridge |
+| Versant TVE | USA, E!, Syfy, Oxygen (East and West), CNBC, MS NOW, Golf Channel | **Default off.** One sign-in covers all 11. MS NOW can instead use an MS NOW Membership (email and password on the source card). DRM bridge |
 | Warner Bros. Discovery TVE | TBS, TNT, truTV, TCM East/West | **Default off.** Clear HLS, no DRM bridge |
-| Univision TVE | Univision, UniMás, Galavisión, TUDN; free N+ Univision 24/7, Zona TUDN, Canal ViX | **Default off.** Clear HLS, no DRM bridge |
+| Univision TVE | Univision, UniMás, Galavisión (East and West), TUDN; free N+ Univision 24/7, Zona TUDN, Canal ViX | **Default off.** Clear HLS, no DRM bridge |
 | Tennis Channel TVE | Tennis Channel; free Tennis Channel 2 and Pickleball TV | **Default off.** Tennis Channel plays through the DRM bridge; the free channels are clear |
 | Newsmax TVE | Newsmax | **Default off.** Signed in with a phone link. Clear HLS, no DRM bridge |
 | NESN TVE (Beta) | NESN, NESN Plus | **Default off.** New England providers only. Needs a NESN account (signed in with an emailed code) as well as your provider, or a direct NESN 360 subscription instead of a provider. DRM bridge |
