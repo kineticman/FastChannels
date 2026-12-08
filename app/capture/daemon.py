@@ -184,7 +184,10 @@ _FIND_LABELLED_JS = r"""
   return null;
 })()
 """
-PAGE_CLICK_SECONDS = 15
+PAGE_CLICK_SECONDS = 15        # for the first button to appear
+PAGE_CLICK_NEXT_SECONDS = 3    # for each one after a press
+PAGE_CLICK_TRIES = 6           # presses of one button that is still showing
+PAGE_CLICK_RECHECK_SECONDS = 0.8
 
 _WIDEVINE_READY_JS = r"""
 (async () => {
@@ -201,27 +204,29 @@ _WIDEVINE_READY_JS = r"""
 """
 
 
-def _click_labelled(port: int, label: str, timeout: float, stop: threading.Event) -> bool:
-    """Press a page's button the way a person would: real mouse input through
-    DevTools, so the page also takes it as the gesture that lets it play sound.
-    False = no such button showed up within the timeout (0 = look once)."""
-    deadline = time.monotonic() + timeout
-    js = _FIND_LABELLED_JS % json.dumps(label)
-    while not stop.is_set():
-        try:
-            at = _evaluate(port, js)
-        except Exception:
-            at = None
-        if at:
-            at = {'x': float(at['x']), 'y': float(at['y'])}
-            _cdp_call(port, 'Input.dispatchMouseEvent', {'type': 'mouseMoved', **at})
-            for step in ('mousePressed', 'mouseReleased'):
-                _cdp_call(port, 'Input.dispatchMouseEvent', {'type': step, **at, 'button': 'left', 'clickCount': 1})
-            return True
-        if time.monotonic() >= deadline:
-            break
-        stop.wait(0.5)
-    return False
+def _find_labelled(port: int, label: str) -> dict | None:
+    """Centre of the visible button with this text or aria-label, or None."""
+    try:
+        at = _evaluate(port, _FIND_LABELLED_JS % json.dumps(label))
+    except Exception:
+        return None
+    return {'x': float(at['x']), 'y': float(at['y'])} if at else None
+
+
+def _press_at(port: int, at: dict) -> None:
+    """Press there the way a person would: real mouse input through DevTools, so
+    the page also takes it as the gesture that lets it play sound."""
+    _cdp_call(port, 'Input.dispatchMouseEvent', {'type': 'mouseMoved', **at})
+    for step in ('mousePressed', 'mouseReleased'):
+        _cdp_call(port, 'Input.dispatchMouseEvent', {'type': step, **at, 'button': 'left', 'clickCount': 1})
+
+
+def _click_labelled(port: int, label: str) -> bool:
+    """Press the button with this label if it is showing. False = it is not."""
+    at = _find_labelled(port, label)
+    if at:
+        _press_at(port, at)
+    return bool(at)
 
 
 def _fetch_guide(site: str, port: int) -> list[dict]:
@@ -2169,16 +2174,55 @@ class Session:
                 raise RuntimeError(f'page did not load within {TUNE_TIMEOUT_SECONDS}s')
             time.sleep(0.5)
         self._stop.wait(self.page_wait)
-        for label in self.page_clicks:
-            if self._stop.is_set():
-                break
+        # Press each button until it goes away. A press can do nothing: RetroCast's
+        # page shows its buttons before its scripts answer them (server-rendered),
+        # so a press right after load was lost and the countdown stayed up until the
+        # health check pressed again 6 s later (2026-12-07). All the buttons are
+        # looked for at once, since a page can skip a step (RetroCast joins a
+        # broadcast in progress with no countdown, so no Start button): one showing
+        # means those before it are past. The first gets PAGE_CLICK_SECONDS to
+        # appear; after a press the rest get PAGE_CLICK_NEXT_SECONDS ("Unmute audio"
+        # only exists while muted). Use buttons that go away when pressed: a toggle
+        # that stays would be pressed PAGE_CLICK_TRIES times.
+        port = self.tuner.cdp_port
+        pending = list(self.page_clicks)
+        presses: dict[str, int] = {}
+        deadline = time.monotonic() + PAGE_CLICK_SECONDS
+        while pending and not self._stop.is_set():
             self._load_page_check()  # never click on a page we may not show
-            if _click_labelled(self.tuner.cdp_port, label, PAGE_CLICK_SECONDS, self._stop):
-                logger.info('[capture] session %s pressed "%s"', self.id, label)
-                self._stop.wait(0.3)  # let the page react; the next button is polled for anyway
-            else:
-                # Optional by design: "Unmute audio" only exists while muted.
-                logger.info('[capture] session %s: no "%s" button on the page; skipped', self.id, label)
+            found = None
+            for i, label in enumerate(pending):
+                at = _find_labelled(port, label)
+                if at:
+                    found = (i, label, at)
+                    break
+            if found is None:
+                pending = [x for x in pending if x not in presses]   # pressed and gone: done
+                if not pending:
+                    break
+                if time.monotonic() >= deadline:
+                    logger.info('[capture] session %s: no %s button on the page; going on', self.id,
+                                ', '.join(f'"{x}"' for x in pending))
+                    break
+                self._stop.wait(0.3)
+                continue
+            i, label, at = found
+            past = [x for x in pending[:i] if x not in presses]
+            if past:
+                logger.info('[capture] session %s: page already past %s', self.id,
+                            ', '.join(f'"{x}"' for x in past))
+            pending = pending[i:]
+            if presses.get(label, 0) >= PAGE_CLICK_TRIES:
+                logger.info('[capture] session %s: "%s" still showing after %d presses; going on',
+                            self.id, label, PAGE_CLICK_TRIES)
+                pending.remove(label)
+                continue
+            _press_at(port, at)
+            presses[label] = presses.get(label, 0) + 1
+            logger.info('[capture] session %s pressed "%s"%s', self.id, label,
+                        f' (try {presses[label]})' if presses[label] > 1 else '')
+            deadline = time.monotonic() + PAGE_CLICK_NEXT_SECONDS
+            self._stop.wait(PAGE_CLICK_RECHECK_SECONDS)   # give it time to go away
         if self._stop.is_set():
             raise RuntimeError('stopped')
 
@@ -2198,7 +2242,7 @@ class Session:
             # press any of its buttons that is showing again.
             for label in self.page_clicks:
                 try:
-                    if _click_labelled(self.tuner.cdp_port, label, 0, self._stop):
+                    if _click_labelled(self.tuner.cdp_port, label):
                         logger.info('[capture] session %s pressed "%s" again', self.id, label)
                 except Exception:
                     break
