@@ -234,7 +234,10 @@ def note_artifact_request(cache_key: str) -> bool:
     _ensure_cache_dir()
     marker = _used_path(cache_key)
     now = time.time()
-    if cache_key.endswith(('-native', '-native-m3u')):
+    # Native outputs and the split-mode Gracenote playlists get a marker only
+    # client requests stamp (.used is also stamped when an output is first
+    # built). The Gracenote one feeds the dashboard's split-retirement notice.
+    if cache_key.endswith(('-native', '-native-m3u', '-gracenote-m3u')):
         requested = _requested_path(cache_key)
         try:
             last_request = requested.stat().st_mtime
@@ -258,6 +261,23 @@ def note_artifact_request(cache_key: str) -> bool:
         except OSError:
             pass
     return age > ARTIFACT_IDLE_SECONDS
+
+
+def main_gracenote_playlists_requested(within: float = ARTIFACT_IDLE_SECONDS) -> bool:
+    """Whether a client fetched a main Gracenote playlist (/m3u/gracenote or a
+    main bridge /gracenote one) in the last `within` seconds. Those belong to
+    the split guide mode being retired, and have no feed setting that shows
+    they're in use, so the dashboard asks the user to move off them."""
+    if not _CACHE_ROOT.is_dir():
+        return False
+    cutoff = time.time() - within
+    for path in _CACHE_ROOT.glob('master-*gracenote-m3u.requested'):
+        try:
+            if path.stat().st_mtime >= cutoff:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def native_output_activity(active_slugs=None) -> dict:

@@ -303,6 +303,7 @@
       background: color-mix(in srgb, var(--warning-bg) 40%, transparent);
     }
     .ch-src-hint a { color: inherit; text-decoration: underline; }
+    .split-retire-notice { margin: 0 0 0.6rem; }
 
     /* Sticky at the viewport bottom so Save/Cancel stay reachable while
        scrolling the tall two-pane modal. Background matches the modal, so
@@ -791,6 +792,12 @@
       {% endif %}
 
       {% set mixed_guide = (feed.guide_mode or 'split') == 'mixed' %}
+      {% if not mixed_guide %}
+      <div class="ch-src-hint split-retire-notice">
+        Separate standard + Gracenote playlists are going away in a future version. Switch this feed to <strong>One mixed playlist</strong> below, then click Add to Channels DVR again.
+        <a href="https://github.com/kineticman/FastChannels/blob/main/docs/gracenote-mixed-guide.md" target="_blank" rel="noopener noreferrer">Why, and how to prepare</a>
+      </div>
+      {% endif %}
       <div class="feed-settings">
         <div class="inline-setting">
           <div class="field">

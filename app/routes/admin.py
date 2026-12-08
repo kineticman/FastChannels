@@ -832,8 +832,19 @@ def dashboard():
     except Exception:  # noqa: BLE001
         current_app.logger.exception('[dashboard] could not read pending sign-ins')
         signins_needed = []
+    # Split guide mode is being retired (GH #122): name the feeds still on it,
+    # and catch a DVR still fetching the main Gracenote playlists by hand.
+    split_feeds = [f for f in feeds if (f.guide_mode or 'split') != 'mixed']
+    try:
+        from app.xml_cache import main_gracenote_playlists_requested
+        main_gracenote_in_use = main_gracenote_playlists_requested()
+    except Exception:  # noqa: BLE001
+        current_app.logger.exception('[dashboard] could not read Gracenote playlist use')
+        main_gracenote_in_use = False
     return render_template('admin/dashboard.html', sources=sources,
                            whats_new=whats_new,
+                           split_feeds=split_feeds,
+                           main_gracenote_in_use=main_gracenote_in_use,
                            enabled_sources=enabled_sources, disabled_sources=disabled_sources,
                            enabled_source_groups=enabled_source_groups,
                            disabled_source_groups=disabled_source_groups,
