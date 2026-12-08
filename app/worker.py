@@ -3612,6 +3612,13 @@ def _upsert_programs(source, program_data_list, progress_cb=None):
     sanity_hi = now + timedelta(days=_BOGUS_TIMESTAMP_FUTURE_DAYS)
     sanity_lo = now - timedelta(days=_BOGUS_TIMESTAMP_PAST_DAYS)
     bogus_skipped = 0
+    # Plausible dates that are just old (start/end within the past year,
+    # nothing in the future range) are an upstream feed serving a stale
+    # schedule — e.g. freelivesports HorizonSports keeps months-old rows.
+    # That's routine and logged at INFO; anything else (far future, ancient,
+    # missing) smells like a parse bug and stays a WARNING.
+    stale_skipped = 0
+    stale_floor = now - timedelta(days=365)
 
     incoming_by_channel_id: dict[int, list] = {}
     for pd in program_data_list:
@@ -3621,10 +3628,18 @@ def _upsert_programs(source, program_data_list, progress_cb=None):
         start = _utc_aware(pd.start_time)
         end = _utc_aware(pd.end_time)
         if start is None or end is None or not (sanity_lo <= start <= sanity_hi) or not (sanity_lo <= end <= sanity_hi):
-            bogus_skipped += 1
+            if start is not None and end is not None and stale_floor <= start <= end <= sanity_hi and start < sanity_lo:
+                stale_skipped += 1
+            else:
+                bogus_skipped += 1
             continue
         incoming_by_channel_id.setdefault(ch.id, []).append(pd)
 
+    if stale_skipped:
+        logger.info(
+            '[%s] skipped %d stale program(s) from upstream (older than %d days)',
+            source.name, stale_skipped, _BOGUS_TIMESTAMP_PAST_DAYS,
+        )
     if bogus_skipped:
         logger.warning(
             '[%s] rejected %d program(s) with out-of-range start/end timestamps',
