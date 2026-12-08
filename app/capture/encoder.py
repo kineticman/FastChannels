@@ -576,12 +576,15 @@ def _recent_gpu_log(limit: int = 15) -> list[str]:
     from ..logfile import LOG_PATH
     words = ('driver', 'gpu', 'encod', 'va-api', 'nvenc', 'apt-get', 'capture-install] failed',
              'audio', 'could not start', 'failed to start')
+    # Page channels' button presses name the button ("Unmute audio"): not GPU news.
+    skip = (' pressed "', 'page already past', 'button on the page', 'still showing after')
     found = deque(maxlen=limit)     # [message without its timestamp, latest line, count]
     try:
         with open(LOG_PATH, encoding='utf-8', errors='replace') as fp:
             for line in fp:
                 low = line.lower()
-                if '[capture' in low and '] $ ' not in low and any(w in low for w in words):
+                if ('[capture' in low and '] $ ' not in low and any(w in low for w in words)
+                        and not any(x in low for x in skip)):
                     line = line.rstrip()[:300]
                     message = line[line.find('[capture'):]
                     if found and found[-1][0] == message:
