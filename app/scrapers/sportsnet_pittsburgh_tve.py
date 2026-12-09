@@ -202,9 +202,6 @@ class SportsNetPittsburghTVEScraper(BaseScraper):
     stream_audit_enabled = True
     license_url = _LICENSE_URL
     all_channels_require_drm_bridge = True
-    # Signed in and played both channels through FastChannels Player on test
-    # 2026-10-27; a session hasn't been seen through days of renewals yet.
-    is_beta = True
 
     config_schema = [
         ConfigField('email', 'SNP email', placeholder='you@example.com',

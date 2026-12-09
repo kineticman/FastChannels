@@ -151,8 +151,6 @@ class ViewLiftTVEScraper(MvpdCooldownMixin, BaseScraper):
     stream_audit_enabled = True
     # Assumed from Versant on the same platform — see module docstring.
     all_channels_require_drm_bridge = True
-    # Never played past the market check — see module docstring.
-    is_beta = True
 
     # ── per site ──
     # What the channels are listed as, and which clear rendition resolve()

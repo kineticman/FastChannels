@@ -373,7 +373,6 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
     advanced = True
     source_aliases = ()
     display_name = 'Amazon Sports'
-    is_beta = True
     # Live events get their playback envelope on first play (resolve()), so
     # the schedule only needs to keep the 48-hour window current and extend
     # events that run over.
