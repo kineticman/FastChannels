@@ -422,6 +422,7 @@ class Tuner:
         self.session: 'Session | None' = None
         self.retired = threading.Event()
         self.in_pool_start = False   # the pool logs one summary for these
+        self.widevine_wait: float | None = None   # seconds, folded into the "ready" line
         self._spawn_lock = threading.Lock()   # orders a spawn against retire()
         self.clone_of: int | None = None      # master tuner whose sign-in this has a copy of
         self.cloned_at = 0.0
@@ -492,8 +493,10 @@ class Tuner:
         self._start_chrome()
         self.idle_since = time.monotonic()
         self.state = 'idle'
+        wv = f', Widevine {self.widevine_wait:.1f}s' if self.widevine_wait is not None else ''
         logger.log(logging.DEBUG if self.in_pool_start else logging.INFO,
-                   '[capture] tuner %d ready (:%d, %s)', self.index, self.display, self.quality)
+                   '[capture] tuner %d ready (:%d, %s%s)', self.index, self.display, self.quality, wv)
+        self.widevine_wait = None
         self.in_pool_start = False
 
     def _start_chrome(self, widevine: bool = True) -> None:
@@ -542,8 +545,7 @@ class Tuner:
             while time.monotonic() < deadline:
                 try:
                     if _evaluate(self.cdp_port, _WIDEVINE_READY_JS) == 'ok':
-                        logger.debug('[capture] tuner %d: Widevine ready after %.1fs',
-                                     self.index, time.monotonic() - started)
+                        self.widevine_wait = time.monotonic() - started
                         return
                 except Exception:
                     pass        # page still loading
