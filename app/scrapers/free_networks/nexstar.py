@@ -20,6 +20,9 @@ _LURA_API = 'https://tkx.mp.lura.live/rest/v2/mcp/video/{}'
 _LURA_FEED = 'https://feed.mp.lura.live/v3/feed/{}'
 _FEED_PAGE_SIZE = 100
 _GUIDE_DAYS = 7
+# The KTLA+ original-show cards give start times only; shows run back to back
+# (2 PM, 3 PM, 4 PM on Saturdays), so assume an hour unless the next one starts first.
+_KTLA_CARD_MINUTES = 60
 _PLAYER_RE = re.compile(r'data-nexstar-video="([^"]+)"')
 _JSONP_RE = re.compile(r'^[^(]*\((.*)\)\s*;?\s*$', re.S)
 _ID_RE = re.compile(r'[A-Za-z0-9_-]+')
@@ -35,6 +38,11 @@ _KTLA_ROW_RE = re.compile(
     r'<div\b[^>]*class=["\'][^"\']*\bktla-flex-row\b[^"\']*["\'][^>]*>\s*'
     r'<div\b[^>]*>(?P<time>.*?)</div>\s*'
     r'<div\b[^>]*>(?P<title>.*?)</div>\s*</div>', re.I | re.S)
+_KTLA_CARD_RE = re.compile(
+    r'<h3\b[^>]*>(?P<title>(?:(?!<h3|</h3).)*)</h3>\s*<p\b[^>]*>(?P<when>[^<]*@[^<]*)</p>', re.I | re.S)
+_KTLA_MIDNIGHT_RE = re.compile(
+    r'\bmidnight\s+(mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b', re.I)
+_KTLA_START_RE = re.compile(r'(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b', re.I)
 _DAY_RE = re.compile(r'\b(mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b', re.I)
 _DAY_RANGE_RE = re.compile(
     r'\b(mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\s*[-–]\s*'
@@ -178,6 +186,11 @@ def _time_ranges(text, pattern=_TIME_RANGE_RE):
 
 
 def _recurring_slots(text):
+    # "Biweekly" shows give no way to tell which weeks they air, and the word
+    # covers the rest of the list ("Biweekly Sundays 6-6:30a & Fridays 8:30-9p"),
+    # so listing them every week would be wrong. Leave them out.
+    if 'biweekly' in (text or '').lower():
+        return []
     slots, days, previous = [], set(), 0
     for match in _TIME_RANGE_RE.finditer(text):
         found_days = _day_numbers(text[previous:match.start()])
@@ -309,8 +322,42 @@ def _ktla_programs(s):
             if day.weekday() < 5:
                 for start, end in ranges:
                     _append_program(out, seen, 'ktla', title, day, start, end, station['timezone'])
-    # The weekend original-show cards state start times but no durations.
+    out.extend(_ktla_weekend_programs(body, today, station['timezone'], seen))
     return sorted(out, key=lambda item: item.start_time) or None
+
+
+def _ktla_card_starts(body):
+    """Yield (title, weekday, start_minute) from the original-show cards."""
+    for card in _KTLA_CARD_RE.finditer(body):
+        title = _plain_text(card.group('title'))
+        when = _plain_text(card.group('when'))
+        if not title or '@' not in when:
+            continue
+        for match in _KTLA_MIDNIGHT_RE.finditer(when):
+            yield title, _DAY_NUM[match.group(1)[:3].lower()], 0
+        when = _KTLA_MIDNIGHT_RE.sub('', when)
+        days_text, _, times_text = when.partition('@')
+        days = _day_numbers(days_text)
+        for match in _KTLA_START_RE.finditer(times_text):
+            start = _clock_minutes(match.group(1), match.group(2), match.group(3))
+            for weekday in days:
+                yield title, weekday, start
+
+
+def _ktla_weekend_programs(body, today, zone, seen):
+    starts = {}
+    for title, weekday, start in _ktla_card_starts(body):
+        starts.setdefault(weekday, set()).add((start, title))
+    out = []
+    for offset in range(_GUIDE_DAYS):
+        day = today + timedelta(days=offset)
+        ordered = sorted(starts.get(day.weekday(), ()))
+        for index, (start, title) in enumerate(ordered):
+            end = start + _KTLA_CARD_MINUTES
+            if index + 1 < len(ordered):
+                end = min(end, ordered[index + 1][0])
+            _append_program(out, seen, 'ktla', title, day, start, end, zone)
+    return out
 
 
 def _pix11_programs(s):
