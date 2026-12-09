@@ -393,7 +393,11 @@ class TsInjector:
         todo = [w for w in self.window if w['pair'] is None]
         if not todo:
             return
-        w = min(todo, key=lambda x: x['pts'])
+        # Display order, measured from the oldest frame held so a PTS wrap
+        # (2^33 ticks) inside the window doesn't put the post-wrap frames first.
+        base = todo[0]['pts']
+        half = 1 << 32
+        w = min(todo, key=lambda x: ((x['pts'] - base + half) % (1 << 33)) - half)
         if self.first_pts is None:
             self.first_pts = w['pts']
         t = self.clock(w['pts'])
