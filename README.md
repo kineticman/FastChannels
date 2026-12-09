@@ -57,6 +57,11 @@ services:
     volumes:
       - db_data:/data
       - adb_keys:/root/.android
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
 
 volumes:
@@ -74,6 +79,7 @@ volumes:
 - If you want a specific published version, replace `:latest` with a version tag from the [Releases page](https://github.com/kineticman/FastChannels/releases).
 - Keep the `/data` volume mount so the SQLite database survives container recreation.
 - Keep the `/root/.android` volume mount too: it holds the ADB key the FastChannels Player bridge pairs with your Fire TV / Android TV device. Without it, every container recreate forces you to re-approve the authorization prompt on the TV. Harmless to leave in place even if you never use the bridge.
+- The `logging:` lines cap Docker's log for this container at about 30 MB. Without them Docker keeps every log line until the container is recreated. If you set FastChannels up before this was added, add the lines to your compose file or stack and recreate the container (`docker compose up -d`, or **Update the stack** in Portainer). With `docker run`, add `--log-opt max-size=10m --log-opt max-file=3`.
 
 ## Deploy with Docker
 
@@ -95,6 +101,7 @@ docker run -d \
   -p 5523:5523 \
   -v fastchannels_data:/data \
   -v fastchannels_adb:/root/.android \
+  --log-opt max-size=10m --log-opt max-file=3 \
   --restart unless-stopped \
   ghcr.io/kineticman/fastchannels:latest
 ```
@@ -120,6 +127,11 @@ volumes.
        volumes:
          - fastchannels_data:/data
          - fastchannels_adb:/root/.android
+       logging:
+         driver: json-file
+         options:
+           max-size: "10m"
+           max-file: "3"
        restart: unless-stopped
 
    volumes:

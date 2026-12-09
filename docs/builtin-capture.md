@@ -456,6 +456,11 @@ Capture needs.
         - /usr/lib/wsl:/usr/lib/wsl:ro
       devices:
         - /dev/dxg:/dev/dxg
+      logging:
+        driver: json-file
+        options:
+          max-size: "10m"
+          max-file: "3"
       restart: unless-stopped
 
   volumes:
