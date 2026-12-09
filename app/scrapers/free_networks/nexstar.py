@@ -40,6 +40,7 @@ _KTLA_ROW_RE = re.compile(
     r'<div\b[^>]*>(?P<title>.*?)</div>\s*</div>', re.I | re.S)
 _KTLA_CARD_RE = re.compile(
     r'<h3\b[^>]*>(?P<title>(?:(?!<h3|</h3).)*)</h3>\s*<p\b[^>]*>(?P<when>[^<]*@[^<]*)</p>', re.I | re.S)
+_IMG_SRC_RE = re.compile(r'<img\b[^>]*?\bsrc=["\']([^"\']+)["\']', re.I)
 _KTLA_MIDNIGHT_RE = re.compile(
     r'\bmidnight\s+(mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b', re.I)
 _KTLA_START_RE = re.compile(r'(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b', re.I)
@@ -225,14 +226,14 @@ def _schedule_date(text, today):
     return result
 
 
-def _append_program(out, seen, channel_id, title, day, start_minute, end_minute, zone, description=None):
+def _append_program(out, seen, channel_id, title, day, start_minute, end_minute, zone, description=None, poster_url=None):
     start = datetime.combine(day, time(start_minute // 60 % 24, start_minute % 60), tzinfo=zone)
     end_day = day + timedelta(days=end_minute // (24 * 60))
     end = datetime.combine(end_day, time(end_minute // 60 % 24, end_minute % 60), tzinfo=zone)
     identity = (title, start)
     if identity in seen:
         return
-    item = program(channel_id, title, start, end, description=description)
+    item = program(channel_id, title, start, end, description=description, poster_url=poster_url)
     if item:
         seen.add(identity)
         out.append(item)
@@ -327,36 +328,41 @@ def _ktla_programs(s):
 
 
 def _ktla_card_starts(body):
-    """Yield (title, weekday, start_minute) from the original-show cards."""
+    """Yield (title, weekday, start_minute, image) from the original-show cards."""
+    previous = 0
     for card in _KTLA_CARD_RE.finditer(body):
+        # The card art sits just before the title, after the previous card.
+        images = _IMG_SRC_RE.findall(body[previous:card.start()])
+        image = html.unescape(images[-1]) if images else None
+        previous = card.end()
         title = _plain_text(card.group('title'))
         when = _plain_text(card.group('when'))
         if not title or '@' not in when:
             continue
         for match in _KTLA_MIDNIGHT_RE.finditer(when):
-            yield title, _DAY_NUM[match.group(1)[:3].lower()], 0
+            yield title, _DAY_NUM[match.group(1)[:3].lower()], 0, image
         when = _KTLA_MIDNIGHT_RE.sub('', when)
         days_text, _, times_text = when.partition('@')
         days = _day_numbers(days_text)
         for match in _KTLA_START_RE.finditer(times_text):
             start = _clock_minutes(match.group(1), match.group(2), match.group(3))
             for weekday in days:
-                yield title, weekday, start
+                yield title, weekday, start, image
 
 
 def _ktla_weekend_programs(body, today, zone, seen):
     starts = {}
-    for title, weekday, start in _ktla_card_starts(body):
-        starts.setdefault(weekday, set()).add((start, title))
+    for title, weekday, start, image in _ktla_card_starts(body):
+        starts.setdefault(weekday, set()).add((start, title, image))
     out = []
     for offset in range(_GUIDE_DAYS):
         day = today + timedelta(days=offset)
         ordered = sorted(starts.get(day.weekday(), ()))
-        for index, (start, title) in enumerate(ordered):
+        for index, (start, title, image) in enumerate(ordered):
             end = start + _KTLA_CARD_MINUTES
             if index + 1 < len(ordered):
                 end = min(end, ordered[index + 1][0])
-            _append_program(out, seen, 'ktla', title, day, start, end, zone)
+            _append_program(out, seen, 'ktla', title, day, start, end, zone, poster_url=image)
     return out
 
 
