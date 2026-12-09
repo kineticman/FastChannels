@@ -23,10 +23,9 @@ from __future__ import annotations
 import json
 import re
 
-from ._common import Network, NetChannel, logger
+from ._common import ANVATO_ACCESS_KEY, Network, NetChannel, logger
 
 _CONFIG = 'https://tkx.mp.lura.live/rest/v2/mcp/video/{}'
-_ACCESS_KEY = 'GNLYj4WPEPgKWUvG6mTVNFejokMyVq3x'
 _VIDEO_ID = 'adstP5LOdMYydk9w'
 _LOGO = 'https://tmsimg.fancybits.co/assets/s91096_ll_h15_ad.png?w=360&h=270'
 _JSONP_RE = re.compile(r'^[^(]*\((.*)\)\s*;?\s*$', re.S)
@@ -46,7 +45,7 @@ class NewsNation(Network):
         return [NetChannel('live', 'NewsNation', _VIDEO_ID, logo=_LOGO, category='News', gracenote_id='91096')]
 
     def resolve(self, s, ref):
-        r = s.session.get(_CONFIG.format(ref), params={'anvack': _ACCESS_KEY}, timeout=15)
+        r = s.session.get(_CONFIG.format(ref), params={'anvack': ANVATO_ACCESS_KEY}, timeout=15)
         m = _JSONP_RE.search(r.text)
         try:
             data = json.loads(m.group(1) if m else r.text)

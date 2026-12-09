@@ -14,6 +14,9 @@ UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chr
 ET = ZoneInfo('America/New_York')
 UTC = timezone.utc
 
+# Anvato/Lura access key shared by the networks that play through tkx.mp.lura.live.
+ANVATO_ACCESS_KEY = 'GNLYj4WPEPgKWUvG6mTVNFejokMyVq3x'
+
 
 class EmptyPlaylistError(RuntimeError):
     """resolve() found the stream answering but its variant lists no segments.
