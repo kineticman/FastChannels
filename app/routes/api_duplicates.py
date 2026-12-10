@@ -358,17 +358,17 @@ def resolve_duplicates():
         if all(is_unhealthy(ch) for ch in channels):
             for ch in channels:
                 if ch.is_enabled:
-                    ch.is_enabled = False
                     disabled_count += 1
+                ch.set_user_enabled(False)
             groups_resolved += 1
             continue
         if not is_unhealthy(winner) and not winner.is_enabled:
-            winner.is_enabled = True
+            winner.set_user_enabled(True)
             enabled_count += 1
         for ch in channels[1:]:
             if ch.is_enabled:
-                ch.is_enabled = False
                 disabled_count += 1
+            ch.set_user_enabled(False)
         groups_resolved += 1
 
     db.session.commit()

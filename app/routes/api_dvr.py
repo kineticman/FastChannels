@@ -2251,7 +2251,7 @@ def _reconcile_drm_bridge_mode() -> None:
             for ch in rows:
                 ch.requires_drm_bridge = True
                 ch.is_active = True
-                ch.is_enabled = True
+                ch.auto_enable()
                 ch.disable_reason = None
             recovered += len(rows)
 

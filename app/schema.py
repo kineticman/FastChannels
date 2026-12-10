@@ -855,6 +855,16 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
                 conn.execute(text(
                     "ALTER TABLE channels ADD COLUMN review_state VARCHAR(16) NOT NULL DEFAULT 'approved'"
                 ))
+            if "user_disabled" not in ch_cols:
+                conn.execute(text(
+                    "ALTER TABLE channels ADD COLUMN user_disabled BOOLEAN NOT NULL DEFAULT 0"
+                ))
+                # Off, still live upstream, reviewed and with no reason: only the
+                # user leaves a channel like that.
+                conn.execute(text(
+                    "UPDATE channels SET user_disabled = 1 WHERE is_enabled = 0 "
+                    "AND is_active = 1 AND disable_reason IS NULL AND review_state = 'approved'"
+                ))
             if "first_seen_at" not in ch_cols:
                 conn.execute(text(
                     "ALTER TABLE channels ADD COLUMN first_seen_at DATETIME"

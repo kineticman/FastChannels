@@ -828,7 +828,7 @@ _AUTO_RECOVERABLE_REASONS = ('Dead', 'NotAuthorized')
 def _reactivate_recovered(ch) -> None:
     """Undo an automatic disable once the audit sees the stream work again."""
     if ch.disable_reason in _AUTO_RECOVERABLE_REASONS:
-        ch.is_enabled = True
+        ch.auto_enable()
     if not ch.is_active:
         ch.is_active = True
         ch.disable_reason = None
@@ -1408,13 +1408,13 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                             if not ch.is_active:
                                 ch.is_active = True
                             if ch.disable_reason == 'NotAuthorized':
-                                ch.is_enabled = True
+                                ch.auto_enable()
                             # Re-enable a channel a prior (pre-bridge-eligible) pass legacy-
                             # disabled for this same DRM reason — e.g. Roku channels disabled
                             # before 'roku' joined DRM_BRIDGE_TRUSTED_SOURCES. Never touches
                             # a channel the user disabled for an unrelated reason.
                             if not ch.is_enabled and (ch.disable_reason or '').startswith('DRM'):
-                                ch.is_enabled = True
+                                ch.auto_enable()
                             ch.disable_reason = None
                             bridged += 1
                             report_channels.append({'id': ch.id, 'name': ch.name, 'status': 'drm_bridge', 'reason': _dash_drm_type})
@@ -1500,9 +1500,9 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                         if not ch.is_active:
                             ch.is_active = True
                         if ch.disable_reason == 'NotAuthorized':
-                            ch.is_enabled = True
+                            ch.auto_enable()
                         if not ch.is_enabled and (ch.disable_reason or '').startswith('DRM'):
-                            ch.is_enabled = True
+                            ch.auto_enable()
                         ch.disable_reason = None
                         bridged += 1
                         report_channels.append({'id': ch.id, 'name': ch.name, 'status': 'drm_bridge', 'reason': _drm_type})
@@ -2642,7 +2642,8 @@ def run_bulk_channel_update(filters: dict, enable: bool):
                 ).update({'disable_reason': None}, synchronize_session=False)
             # Any explicit bulk enable/disable counts as reviewing the channel, so
             # clear the 'pending' marker — it leaves the "Needs review" filter.
-            values = {'is_enabled': enable, 'review_state': 'approved'}
+            values = {'is_enabled': enable, 'user_disabled': not enable,
+                      'review_state': 'approved'}
             if enable:
                 values['is_active'] = True
                 values['disable_reason'] = None
@@ -2710,7 +2711,7 @@ def run_channel_auto_disable(channel_id: int, reason: str):
                 ch.requires_drm_bridge = True
                 ch.is_active = True
                 if not ch.is_enabled and (ch.disable_reason or '').startswith('DRM'):
-                    ch.is_enabled = True
+                    ch.auto_enable()
                 ch.disable_reason = None
                 _commit_with_retry()
                 _invalidate_and_refresh_xml()

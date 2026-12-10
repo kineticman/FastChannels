@@ -34,7 +34,7 @@ def restore_event(channel, reason: str) -> bool:
     if channel.disable_reason != reason:
         return False
     channel.is_active = True
-    channel.is_enabled = True
+    channel.auto_enable()
     channel.disable_reason = None
     channel.went_inactive_at = None
     return True
