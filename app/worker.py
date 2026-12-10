@@ -4857,6 +4857,11 @@ if __name__ == '__main__':
             # "... PrismCast" DRM-bridge sources) are still covered, and lineups
             # with no DVR source aren't blindly PUT (the DVR 200s unknown IDs,
             # so those phantom pushes never surface as errors).
+            def _log_unreachable():
+                logger.warning('[dvr-epg] could not connect to Channels DVR at %s; guide reload '
+                               'skipped, will retry in an hour. Check that Channels DVR is running.',
+                               dvr_url)
+
             lineup_ids = None
             try:
                 r = _requests.get(f'{dvr_url}/dvr/lineups', timeout=15, verify=False)
@@ -4865,6 +4870,10 @@ if __name__ == '__main__':
                     lid for lid in r.json().values()
                     if isinstance(lid, str) and lid.startswith('XMLTV-FastChannels')
                 })
+            except _requests.exceptions.ConnectionError as exc:
+                _log_unreachable()
+                logger.debug('[dvr-epg] connection error: %s', exc)
+                return
             except Exception as exc:
                 logger.warning('[dvr-epg] lineup discovery failed (%s); '
                                'falling back to feed-name construction', exc)
@@ -4881,6 +4890,11 @@ if __name__ == '__main__':
                         refreshed.append(lineup_id)
                     else:
                         errors.append(f'{lineup_id}={r.status_code}')
+                except _requests.exceptions.ConnectionError as exc:
+                    # The DVR went away mid-run; the other lineups would fail the same way.
+                    _log_unreachable()
+                    logger.debug('[dvr-epg] connection error: %s', exc)
+                    break
                 except Exception as exc:
                     errors.append(f'{lineup_id}={exc}')
                 _time.sleep(2)
