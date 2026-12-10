@@ -9,9 +9,9 @@ Key facts established by probing:
 - TV provider: POST /redirect-mvpd returns an ordinary Adobe v2 sign-in link
   (requestor BEINSPORT) that works from any device; POST /auth-user-mvpd with
   the same deviceId answers 401 until it is finished, then returns the
-  customer and a 5-minute jwToken. The same body keeps working afterwards, so
-  a lapsed site session is renewed without the user while Adobe's sign-in
-  lasts.
+  customer and a 5-minute jwToken. The same body, minus the `code` that
+  redirect-mvpd returned, keeps working afterwards, so a lapsed site session
+  is renewed without the user while Adobe's sign-in lasts.
 - Direct subscription: POST access-control-api /signin (from their code;
   not yet tried with a real account).
 - Either way the jwToken carries a one-time `code` claim; sending it to the
@@ -259,7 +259,10 @@ class BeinConnectScraper(BaseScraper):
         if not (auth.get('body') or {}).get('deviceId'):
             raise self._sign_in_needed(
                 'beIN: not signed in yet — use "Sign in" for beIN under Settings → TV Everywhere.')
-        return auth['body']['deviceId'], {'body': auth['body']}
+        # `code` is Adobe's short-lived registration code, only good while the
+        # sign-in is pending; once it lapses beIN answers HTTP 400 with it.
+        body = {k: v for k, v in auth['body'].items() if k != 'code'}
+        return body['deviceId'], {'body': body}
 
     def store_session(self, key: str, cookie: str, denied: bool = False) -> None:
         self._update_cache('bein_session', {'key': key, 'cookie': cookie, 'denied': denied, 'at': int(time.time())})
