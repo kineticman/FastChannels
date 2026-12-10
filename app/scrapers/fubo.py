@@ -168,6 +168,12 @@ def _map_genre(genres: list[dict]) -> str | None:
     return None
 
 
+def _not_entitled(r, err: str) -> bool:
+    """Fubo refuses a channel outside the account's plan. It says so as a 403,
+    as 'not in allowed list', or (with no 403) as 'station not allowed'."""
+    return r.status_code == 403 or 'not in allowed list' in err or 'station not allowed' in err
+
+
 class FuboScraper(BaseScraper):
     """
     Scraper for Fubo TV — subscription live TV service.
@@ -559,7 +565,7 @@ class FuboScraper(BaseScraper):
         )
         if not r.ok:
             err = r.json().get('error', {}).get('message', '') if r.content else ''
-            if 'not in allowed list' in err or r.status_code == 403:
+            if _not_entitled(r, err):
                 # The cached access/refresh token pair carries the entitlements
                 # from whenever it was first issued — refreshing it just mints
                 # a new access token off the same session, it doesn't re-check
@@ -583,7 +589,7 @@ class FuboScraper(BaseScraper):
                     if r.ok:
                         return self._extract_stream_url(r, ch_id)
                     err = r.json().get('error', {}).get('message', '') if r.content else ''
-                    if not ('not in allowed list' in err or r.status_code == 403):
+                    if not _not_entitled(r, err):
                         # Retry failed for an unrelated reason (transient 500,
                         # rate limit, etc.) — not a real entitlement loss.
                         raise RuntimeError(f'Fubo stream resolution failed for channel {ch_id}: {err or r.status_code}')
