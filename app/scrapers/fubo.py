@@ -174,6 +174,21 @@ def _not_entitled(r, err: str) -> bool:
     return r.status_code == 403 or 'not in allowed list' in err or 'station not allowed' in err
 
 
+def _error_message(r, ch_id: str) -> str:
+    """The error message in a refused Fubo response, '' if it has none. A body
+    that isn't Fubo's JSON (a bot-protection or region block page) says nothing
+    about the plan, so raise with the status instead: the audit skips a
+    'HTTP 403' as a block and leaves the channel alone."""
+    if not r.content:
+        return ''
+    try:
+        return str((r.json().get('error') or {}).get('message') or '')
+    except (ValueError, AttributeError):
+        raise RuntimeError(
+            f'Fubo returned HTTP {r.status_code} with an unreadable body for channel {ch_id}'
+        ) from None
+
+
 class FuboScraper(BaseScraper):
     """
     Scraper for Fubo TV — subscription live TV service.
@@ -564,7 +579,7 @@ class FuboScraper(BaseScraper):
             timeout=15,
         )
         if not r.ok:
-            err = r.json().get('error', {}).get('message', '') if r.content else ''
+            err = _error_message(r, ch_id)
             if _not_entitled(r, err):
                 # The cached access/refresh token pair carries the entitlements
                 # from whenever it was first issued — refreshing it just mints
@@ -578,7 +593,8 @@ class FuboScraper(BaseScraper):
                 # persistently-403ing channel must not trigger a real login on
                 # every single client request/reconnect.
                 if self._claim_forced_relogin():
-                    logger.info('[fubo] %s not in allowed list — forcing fresh login to rule out a stale entitlement', ch_id)
+                    logger.info('[fubo] %s not in plan (%s) — forcing fresh login to rule out a stale entitlement',
+                                ch_id, err or r.status_code)
                     self._login()
                     r = self._cffi_request(
                         'GET', _ASSET_URL,
@@ -588,7 +604,7 @@ class FuboScraper(BaseScraper):
                     )
                     if r.ok:
                         return self._extract_stream_url(r, ch_id)
-                    err = r.json().get('error', {}).get('message', '') if r.content else ''
+                    err = _error_message(r, ch_id)
                     if not _not_entitled(r, err):
                         # Retry failed for an unrelated reason (transient 500,
                         # rate limit, etc.) — not a real entitlement loss.
