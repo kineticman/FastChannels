@@ -3572,13 +3572,19 @@ def play(source_name: str, channel_id: str):
     # Local CBS (local:*) needs it to hold the stream's session cookie.
     # Paramount+ Channels (channel:<slug>) are Widevine DASH and take the
     # normal resolve + 302 path below.
+    # A match can instead be Widevine DASH: the bridges load it from dash.mpd
+    # (the normal resolve below), and anyone else is handed to a bridge.
     if source_name == 'paramount' and channel.source_channel_id.startswith(('event:', 'local:')):
-        from urllib.parse import quote as _quote
-        encoded_id = _quote(channel.source_channel_id, safe='')
-        return redirect(
-            f"{request.host_url.rstrip('/')}/play/paramount/{encoded_id}/proxy.m3u8",
-            302,
-        )
+        from ..scrapers.paramount import channel_is_drm_event
+        if not channel_is_drm_event(channel):
+            from urllib.parse import quote as _quote
+            encoded_id = _quote(channel.source_channel_id, safe='')
+            return redirect(
+                f"{request.host_url.rstrip('/')}/play/paramount/{encoded_id}/proxy.m3u8",
+                302,
+            )
+        if not request.path.endswith('/dash.mpd'):
+            return _drm_event_handoff(channel)
 
     # Free Networks whose playlists need rewriting (Network.proxied, e.g.
     # TrillerTV's CloudFront signature) go through the Free Networks proxy.
@@ -3889,8 +3895,10 @@ def play(source_name: str, channel_id: str):
     # auto-disable.
     _is_playlist = is_playlist_source(source_name)
     _manifest_check = getattr(scraper_cls, 'play_manifest_check', True) if scraper_cls else True
+    # A Widevine match is DRM on purpose; the check would disable it.
+    _drm_match = source_name == 'paramount' and channel.source_channel_id.startswith('event:')
     if (channel.is_active and resolved_url and resolved_url.startswith('http')
-            and not _is_muxed and not _is_playlist and _manifest_check):
+            and not _is_muxed and not _is_playlist and not _drm_match and _manifest_check):
         from flask import current_app
         _app = current_app._get_current_object()
         _channel_id = channel.id
@@ -4024,7 +4032,9 @@ def play_fc_player_bridge(source_name: str, channel_id: str):
     if _channel_is_retired(channel):
         return _gone_response()
 
-    needs_bridge = bool(channel.requires_drm_bridge) and source_name in _DRM_BRIDGE_TRUSTED_SOURCES
+    from ..scrapers.paramount import channel_is_drm_event
+    needs_bridge = source_name in _DRM_BRIDGE_TRUSTED_SOURCES and bool(
+        channel.requires_drm_bridge or (source_name == 'paramount' and channel_is_drm_event(channel)))
     if not needs_bridge:
         return play(source_name, channel_id)
 
@@ -4090,6 +4100,44 @@ def play_fc_player_bridge(source_name: str, channel_id: str):
     # confirms playback itself with `adb shell dumpsys media_session`. There's no
     # encoder URL to redirect to, so just acknowledge the trigger.
     return Response('', status=204)
+
+
+def _drm_event_handoff(channel):
+    """Send a tune of a Widevine match, listed with the normal channels, to
+    whichever bridge is set up. Decided now because the format isn't known when
+    the playlist is built."""
+    from .. import capture, fc_player_bridge
+    from ..generators.m3u import _ah4c_play_url
+    from ..models import AppSettings
+
+    settings = AppSettings.get()
+    source_name = channel.source.name
+    capturable = (settings.bridge_enabled and capture.is_active()
+                  and source_name not in capture.INCOMPATIBLE_SOURCES
+                  and channel.id not in capture.restricted_channel_ids())
+    capture_url = f'/play/capture/{channel.id}.m3u8'
+    target = None
+    if fc_player_bridge.ah4c_bridge_active(settings):
+        ah4c_url = (settings.effective_fc_player_bridge_ah4c_url() or '').strip().rstrip('/')
+        target = _ah4c_play_url(channel, ah4c_url)
+        if settings.ah4c_capture_fallover and capturable:
+            from ..ah4c_routing import claim_tuner
+            if not claim_tuner(ah4c_url, f'{source_name}:{channel.source_channel_id}'):
+                target = capture_url
+    elif fc_player_bridge.hdmi_bridge_active(settings):
+        target = f'/play/fc-player/{source_name}/{_url_quote(channel.source_channel_id, safe="")}.m3u8'
+    elif capturable:
+        target = capture_url
+    elif settings.bridge_enabled and settings.prismcast_capture_configured():
+        target = f'/play/prismcast/{channel.id}.ts'
+    if not target:
+        logger.warning('[play] %s/%s is Widevine and no bridge is set up',
+                       source_name, channel.source_channel_id)
+        message = 'This match is Widevine-protected and needs a DRM bridge (Settings > Bridge).'
+        return Response(message + '\n', status=503, mimetype='text/plain',
+                        headers={'X-FastChannels-Error': message})
+    logger.info('[play] %s/%s is Widevine -> %s', source_name, channel.source_channel_id, target.split('?')[0])
+    return redirect(target, 302)
 
 
 def _capture_can_take(channel, source_name: str) -> bool:
