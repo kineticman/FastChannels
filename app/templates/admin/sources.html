@@ -516,11 +516,37 @@
     .interval-control .help { width: 100%; font-size: 0.74rem; color: var(--text-muted); line-height: 1.4; }
     .interval-control .help .cron-expr { font-family: monospace; font-size: 0.8em; opacity: 0.75; }
     .sched-sub { display: flex; align-items: center; gap: 0.45rem; }
-    .cleanup-source-row { display: grid; grid-template-columns: 1.2rem 2rem 1fr; align-items: center; gap: 0.4rem; padding: 0.22rem 0.35rem; border-radius: 4px; cursor: pointer; user-select: none; }
-    .cleanup-source-row:hover { background: var(--bg); }
-    .cleanup-chevron { color: var(--text-muted); font-size: 0.65rem; transition: transform 0.15s; line-height: 1; }
-    .cleanup-detail { display: none; padding: 0.2rem 0.5rem 0.45rem 3.6rem; }
-    .cleanup-channel-grid { display: grid; grid-template-columns: 1fr auto; gap: 0.1rem 1.25rem; }
+    .cleanup-box { width: 620px; max-width: 95vw; max-height: 92vh; }
+    .cleanup-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+    .cleanup-title { color: var(--text-strong); font-size: 1.05rem; font-weight: 700; }
+    .cleanup-sub { color: var(--text-muted); font-size: 0.8rem; line-height: 1.45; margin-top: 0.2rem; }
+    .cleanup-age { display: flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; margin: 1rem 0 0.75rem; font-size: 0.8rem; color: var(--text-soft); }
+    .cleanup-chip { background: transparent; color: var(--text-soft); border: 1px solid var(--border); border-radius: 999px; padding: 0.25rem 0.75rem; font-size: 0.78rem; cursor: pointer; }
+    .cleanup-chip.active { background: var(--accent-bg); color: var(--accent-soft); border-color: var(--accent-border); font-weight: 600; }
+    .cleanup-age input { width: 4.5rem; padding: 0.25rem 0.5rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 0.8rem; text-align: center; }
+    .cleanup-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; font-size: 0.8rem; min-height: 1.5rem; margin-bottom: 0.4rem; color: var(--text); }
+    .cleanup-bar label { display: flex; align-items: center; gap: 0.4rem; color: var(--text-soft); cursor: pointer; }
+    .cleanup-list { height: 340px; min-height: 8rem; flex-shrink: 1; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 0.82rem; }
+    .cleanup-empty { height: 100%; display: flex; align-items: center; justify-content: center; text-align: center; padding: 1rem; color: var(--text-muted); }
+    .cleanup-row { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 0.6rem; padding: 0.32rem 0.75rem; }
+    .cleanup-source { position: sticky; top: 0; background: var(--surface); border-bottom: 1px solid var(--border); }
+    .cleanup-source button { all: unset; cursor: pointer; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+    .cleanup-source button:focus-visible { outline: 2px solid var(--accent); border-radius: 3px; }
+    .cleanup-chevron { display: inline-block; width: 1rem; color: var(--text-muted); font-size: 0.65rem; }
+    .cleanup-channel { padding-left: 2.2rem; cursor: pointer; }
+    .cleanup-channel .name { overflow-wrap: anywhere; color: var(--text); }
+    .cleanup-channel.off .name, .cleanup-channel.kept .name { color: var(--text-muted); }
+    .cleanup-meta { color: var(--text-muted); font-size: 0.75rem; white-space: nowrap; text-align: right; }
+    .cleanup-state { font-size: 0.65rem; font-weight: 700; border-radius: 4px; padding: 0.05rem 0; width: 4.6rem; text-align: center; border: 1px solid var(--border); color: var(--text-muted); }
+    .cleanup-state.on { color: var(--success-soft); border-color: color-mix(in srgb, var(--success-fill) 45%, transparent); }
+    @media (max-width: 560px) {
+      .cleanup-channel { grid-template-columns: auto 1fr auto; padding-left: 1.2rem; row-gap: 0; }
+      .cleanup-channel input { grid-row: 1 / 3; }
+      .cleanup-channel .name { grid-column: 2; grid-row: 1; }
+      .cleanup-channel .cleanup-meta { grid-column: 2; grid-row: 2; text-align: left; }
+      .cleanup-channel .cleanup-state { grid-column: 3; grid-row: 1 / 3; }
+    }
+    .cleanup-note { font-size: 0.76rem; color: var(--warning-soft); line-height: 1.4; min-height: 2.2rem; margin: 0.5rem 0; }
     .delete-inactive-row { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.75rem; }
     .btn-delete-inactive { background: none; border: none; padding: 0; font-size: 0.74rem; color: var(--text-muted); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
     .btn-delete-inactive:hover { color: var(--danger); }
@@ -1580,21 +1606,32 @@
 
   <!-- Clean Up Inactive Channels Modal -->
   <div class="modal-overlay" id="cleanup-modal" onclick="closeCleanupModal(event)">
-    <div class="modal" onclick="event.stopPropagation()" style="max-width:460px">
-      <h2>Clean Up Inactive Channels</h2>
-      <p style="margin-bottom:1rem">Delete inactive channels that have not been seen in a scrape for at least the specified number of days. Pinned channels are never removed. Click Preview first to see exactly what would be deleted.</p>
-      <div style="display:flex;align-items:center;gap:0.6rem;margin-bottom:1rem">
-        <label style="font-size:0.85rem;color:var(--text-soft);white-space:nowrap" for="cleanup-days-input">Not seen in</label>
-        <input id="cleanup-days-input" type="number" min="1" max="365" value="14"
-               style="width:70px;padding:0.3rem 0.5rem;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font-size:0.85rem;text-align:center"
-               oninput="clearCleanupPreview()">
-        <span style="font-size:0.85rem;color:var(--text-soft)">days</span>
-        <button class="btn btn-cancel btn-sm" onclick="previewCleanup()" style="margin-left:0.25rem">Preview</button>
+    <div class="modal-box cleanup-box" role="dialog" aria-modal="true" aria-labelledby="cleanup-title">
+      <div class="cleanup-head">
+        <div>
+          <h2 class="cleanup-title" id="cleanup-title">Clean up inactive channels</h2>
+          <div class="cleanup-sub">Channels their source no longer lists. Pinned channels are never removed.</div>
+        </div>
+        <button class="btn btn-cancel btn-sm" onclick="closeCleanupModal()" aria-label="Close">✕</button>
       </div>
-      <div id="cleanup-preview" style="font-size:0.83rem;min-height:1.4rem;margin-bottom:1.25rem;max-height:260px;overflow-y:auto;color:var(--text-soft)"></div>
+      <div class="cleanup-age">
+        <span>Not seen in</span>
+        <button class="cleanup-chip" data-days="7" onclick="setCleanupDays(7)">1 week</button>
+        <button class="cleanup-chip" data-days="14" onclick="setCleanupDays(14)">2 weeks</button>
+        <button class="cleanup-chip" data-days="30" onclick="setCleanupDays(30)">30 days</button>
+        <button class="cleanup-chip" data-days="90" onclick="setCleanupDays(90)">90 days</button>
+        <input id="cleanup-days-input" type="number" min="1" max="365" aria-label="Number of days" onchange="setCleanupDays(this.value)">
+        <span>days</span>
+      </div>
+      <div class="cleanup-bar">
+        <span id="cleanup-summary"></span>
+        <label><input type="checkbox" id="cleanup-keep-off" onchange="renderCleanup()"> Keep disabled channels</label>
+      </div>
+      <div class="cleanup-list" id="cleanup-list"></div>
+      <div class="cleanup-note" id="cleanup-note"></div>
       <div class="modal-actions">
         <button class="btn btn-cancel" onclick="closeCleanupModal()">Cancel</button>
-        <button class="btn btn-confirm" id="cleanup-confirm-btn" onclick="confirmCleanup()" disabled>Delete Channels</button>
+        <button class="btn btn-confirm" id="cleanup-confirm-btn" onclick="confirmCleanup()" disabled>Delete channels</button>
       </div>
     </div>
   </div>
@@ -2002,8 +2039,6 @@
     }
 
     // ── Clean up inactive channels ────────────────────────────────────────
-    let _cleanupPreviewCount = null;
-
     // Passive nudge: show how many inactive channels are old enough to clean up.
     // Uses the same window/endpoint as the cleanup modal so the numbers agree.
     const CLEANUP_PILL_DAYS = 14;
@@ -2024,12 +2059,18 @@
     }
     document.addEventListener('DOMContentLoaded', refreshInactivePill);
 
+    let _cleanupSources = [];          // preview result, grouped by source
+    let _cleanupExcluded = new Set();  // channel ids the user unticked
+    let _cleanupClosed = new Set();    // collapsed source names
+    let _cleanupRequest = 0;           // drops out-of-order preview replies
+    let _cleanupDays = 14;
+
     function openCleanupModal() {
-      _cleanupPreviewCount = null;
-      document.getElementById('cleanup-days-input').value = '14';
-      document.getElementById('cleanup-preview').textContent = '';
-      document.getElementById('cleanup-confirm-btn').disabled = true;
+      _cleanupExcluded = new Set();
+      _cleanupClosed = new Set();
+      document.getElementById('cleanup-keep-off').checked = false;
       document.getElementById('cleanup-modal').classList.add('open');
+      setCleanupDays(CLEANUP_PILL_DAYS);
     }
 
     function closeCleanupModal(e) {
@@ -2037,98 +2078,144 @@
       document.getElementById('cleanup-modal').classList.remove('open');
     }
 
-    function clearCleanupPreview() {
-      _cleanupPreviewCount = null;
-      document.getElementById('cleanup-preview').textContent = '';
-      document.getElementById('cleanup-confirm-btn').disabled = true;
+    function setCleanupDays(value) {
+      _cleanupDays = Math.max(1, parseInt(value, 10) || CLEANUP_PILL_DAYS);
+      document.getElementById('cleanup-days-input').value = _cleanupDays;
+      document.querySelectorAll('.cleanup-chip').forEach(c =>
+        c.classList.toggle('active', Number(c.dataset.days) === _cleanupDays));
+      loadCleanup();
     }
 
     function _daysAgo(isoStr) {
-      if (!isoStr) return 'never';
+      if (!isoStr) return 'never seen';
       const days = Math.floor((Date.now() - new Date(isoStr).getTime()) / 86400000);
-      if (days === 0) return 'today';
-      if (days === 1) return '1 day ago';
-      return `${days} days ago`;
+      if (days <= 0) return 'seen today';
+      return days === 1 ? 'seen 1 day ago' : `seen ${days} days ago`;
     }
 
-    function toggleCleanupSource(i) {
-      const detail = document.getElementById(`cld-${i}`);
-      const chevron = document.getElementById(`clc-${i}`);
-      const open = detail.style.display === 'none';
-      detail.style.display = open ? 'block' : 'none';
-      chevron.style.transform = open ? 'rotate(90deg)' : '';
+    function _cleanupMessage(text) {
+      document.getElementById('cleanup-list').innerHTML = `<div class="cleanup-empty">${escapeHtml(text)}</div>`;
     }
 
-    async function previewCleanup() {
-      const days = parseInt(document.getElementById('cleanup-days-input').value) || 14;
-      const preview = document.getElementById('cleanup-preview');
-      const confirmBtn = document.getElementById('cleanup-confirm-btn');
-      preview.innerHTML = '<span style="color:var(--text-soft)">Checking…</span>';
-      confirmBtn.disabled = true;
+    async function loadCleanup() {
+      const request = ++_cleanupRequest;
+      _cleanupSources = [];
+      renderCleanup('Checking…');
       try {
-        const r = await fetch(`/api/channels/inactive-count?days=${days}`);
-        const d = await r.json();
+        const r = await fetch(`/api/channels/inactive-count?days=${_cleanupDays}`);
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        _cleanupPreviewCount = d.count;
-        if (d.count === 0) {
-          preview.innerHTML = `<span style="color:var(--text-soft)">No inactive channels older than ${days} days found.</span>`;
-          confirmBtn.disabled = true;
-          return;
-        }
-        const LIMIT = 100;
-        let html = `<div style="margin-bottom:0.5rem;color:var(--text);font-weight:500">${d.count} channel${d.count === 1 ? '' : 's'} would be deleted:</div>`;
-        d.by_source.forEach((s, i) => {
-          html += `<div class="cleanup-source-row" onclick="toggleCleanupSource(${i})">`;
-          html += `<span id="clc-${i}" class="cleanup-chevron">▶</span>`;
-          html += `<span style="color:var(--text-muted);text-align:right;font-size:0.8rem">${s.count}</span>`;
-          html += `<span style="color:var(--text)">${s.source}</span>`;
-          html += `</div>`;
-          const shown = s.channels.slice(0, LIMIT);
-          const overflow = s.channels.length - shown.length;
-          html += `<div id="cld-${i}" class="cleanup-detail">`;
-          html += `<div class="cleanup-channel-grid">`;
-          shown.forEach(ch => {
-            html += `<span style="color:var(--text-soft)">${ch.name}</span>`;
-            html += `<span style="color:var(--text-muted);font-size:0.78rem;white-space:nowrap">${_daysAgo(ch.last_seen_at)}</span>`;
-          });
-          html += `</div>`;
-          if (overflow > 0) {
-            html += `<div style="color:var(--text-muted);font-size:0.78rem;margin-top:0.3rem">…and ${overflow} more</div>`;
-          }
-          html += `</div>`;
-        });
-        preview.innerHTML = html;
-        confirmBtn.disabled = false;
-        confirmBtn.textContent = `Delete ${d.count} Channel${d.count === 1 ? '' : 's'}`;
+        const d = await r.json();
+        if (request !== _cleanupRequest) return;
+        _cleanupSources = d.by_source;
+        renderCleanup();
       } catch (e) {
-        preview.innerHTML = '<span style="color:var(--danger)">Failed to fetch preview.</span>';
+        if (request === _cleanupRequest) renderCleanup('Could not load the list. Pick a number of days to retry.');
       }
     }
 
+    function _cleanupKept(ch) {
+      return !ch.is_enabled && document.getElementById('cleanup-keep-off').checked;
+    }
+    function _cleanupPicked(ch) {
+      return !_cleanupKept(ch) && !_cleanupExcluded.has(ch.id);
+    }
+    function _cleanupSelection() {
+      return _cleanupSources.flatMap(s => s.channels).filter(_cleanupPicked);
+    }
+
+    function renderCleanup(message) {
+      const list = document.getElementById('cleanup-list');
+      const scroll = list.scrollTop;
+      const all = _cleanupSources.flatMap(s => s.channels);
+      const on = all.filter(c => c.is_enabled).length;
+      document.getElementById('cleanup-summary').textContent =
+        all.length ? `${all.length} inactive · ${on} enabled, ${all.length - on} disabled` : '';
+
+      if (message) _cleanupMessage(message);
+      else if (!all.length) _cleanupMessage(`Nothing has been missing for more than ${_cleanupDays} days.`);
+      else {
+        list.innerHTML = _cleanupSources.map((s, i) => {
+          const open = !_cleanupClosed.has(s.source);
+          const off = s.channels.filter(c => !c.is_enabled).length;
+          let html = `<div class="cleanup-row cleanup-source">
+            <input type="checkbox" id="cleanup-src-${i}" onchange="toggleCleanupSourcePick(${i}, this.checked)" aria-label="Select all from ${escapeHtml(s.source)}">
+            <button type="button" onclick="toggleCleanupSource(${i})" aria-expanded="${open}"><span class="cleanup-chevron">${open ? '▼' : '▶'}</span>${escapeHtml(s.source)}</button>
+            <span class="cleanup-meta">${off ? `${off} disabled` : ''}</span>
+            <span class="cleanup-meta">${s.channels.length}</span>
+          </div>`;
+          if (!open) return html;
+          // Channels that are on come first: they are the ones worth a second look.
+          [...s.channels].sort((a, b) => b.is_enabled - a.is_enabled).forEach(c => {
+            const kept = _cleanupKept(c);
+            html += `<label class="cleanup-row cleanup-channel${c.is_enabled ? '' : ' off'}${kept ? ' kept' : ''}">
+              <input type="checkbox" ${_cleanupPicked(c) ? 'checked' : ''} ${kept ? 'disabled' : ''} onchange="toggleCleanupChannel(${c.id}, this.checked)">
+              <span class="name">${escapeHtml(c.name)}</span>
+              <span class="cleanup-meta">${_daysAgo(c.last_seen_at)}</span>
+              <span class="cleanup-state${c.is_enabled ? ' on' : ''}">${c.is_enabled ? 'ENABLED' : 'DISABLED'}</span>
+            </label>`;
+          });
+          return html;
+        }).join('');
+        list.scrollTop = scroll;
+        _cleanupSources.forEach((s, i) => {
+          const box = document.getElementById(`cleanup-src-${i}`);
+          const picked = s.channels.filter(_cleanupPicked).length;
+          const available = s.channels.filter(c => !_cleanupKept(c)).length;
+          box.disabled = !available;
+          box.checked = picked > 0 && picked === available;
+          box.indeterminate = picked > 0 && picked < available;
+        });
+      }
+
+      const selected = _cleanupSelection();
+      const button = document.getElementById('cleanup-confirm-btn');
+      button.disabled = !selected.length;
+      button.textContent = selected.length
+        ? `Delete ${selected.length} channel${selected.length === 1 ? '' : 's'}` : 'Delete channels';
+      document.getElementById('cleanup-note').textContent = selected.some(c => !c.is_enabled)
+        ? 'A deleted channel that comes back is treated as new and may be enabled again.'
+        : '';
+    }
+
+    function toggleCleanupSource(i) {
+      const name = _cleanupSources[i].source;
+      if (!_cleanupClosed.delete(name)) _cleanupClosed.add(name);
+      renderCleanup();
+    }
+
+    function toggleCleanupSourcePick(i, checked) {
+      _cleanupSources[i].channels.forEach(c =>
+        checked ? _cleanupExcluded.delete(c.id) : _cleanupExcluded.add(c.id));
+      renderCleanup();
+    }
+
+    function toggleCleanupChannel(id, checked) {
+      if (checked) _cleanupExcluded.delete(id); else _cleanupExcluded.add(id);
+      renderCleanup();
+    }
+
     async function confirmCleanup() {
-      const days = parseInt(document.getElementById('cleanup-days-input').value) || 14;
-      const confirmBtn = document.getElementById('cleanup-confirm-btn');
-      const preview = document.getElementById('cleanup-preview');
-      confirmBtn.disabled = true;
-      confirmBtn.textContent = 'Deleting…';
+      const ids = _cleanupSelection().map(c => c.id);
+      if (!ids.length) return;
+      const button = document.getElementById('cleanup-confirm-btn');
+      button.disabled = true;
+      button.textContent = 'Deleting…';
       try {
         const r = await fetch('/api/channels/delete-inactive', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ days }),
+          body: JSON.stringify({ days: _cleanupDays, ids }),
         });
-        const d = await r.json();
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const d = await r.json();
         document.getElementById('cleanup-modal').classList.remove('open');
         const status = document.getElementById('global-status');
         status.textContent = `Deleted ${d.deleted} inactive channel${d.deleted === 1 ? '' : 's'}.`;
         status.className = 'global-status ok';
         refreshInactivePill();
       } catch (e) {
-        preview.style.color = 'var(--danger)';
-        preview.textContent = 'Delete failed.';
-        confirmBtn.disabled = false;
-        confirmBtn.textContent = `Delete ${_cleanupPreviewCount} Channel${_cleanupPreviewCount === 1 ? '' : 's'}`;
+        renderCleanup();
+        document.getElementById('cleanup-note').textContent = 'Delete failed. Nothing may have changed; reopen to check.';
       }
     }
 

@@ -272,7 +272,9 @@ def inactive_channel_count_global():
     by_source = defaultdict(list)
     for ch, source_name in rows:
         by_source[source_name].append({
+            'id': ch.id,
             'name': ch.name,
+            'is_enabled': bool(ch.is_enabled),
             'last_seen_at': ch.last_seen_at.isoformat() if ch.last_seen_at else None,
         })
     breakdown = [
@@ -285,13 +287,19 @@ def inactive_channel_count_global():
 @sources_bp.route('/channels/delete-inactive', methods=['POST'])
 def delete_inactive_channels_global():
     from datetime import timedelta
-    days = int((request.get_json() or {}).get('days', 14))
+    body = request.get_json() or {}
+    days = int(body.get('days', 14))
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     ids = [row[0] for row in Channel.query.filter(
         Channel.is_active == False,
         Channel.scrape_pinned == False,
         db.or_(Channel.last_seen_at == None, Channel.last_seen_at < cutoff),
     ).with_entities(Channel.id).all()]
+    if 'ids' in body:
+        # The modal's selection. It can only narrow what is eligible, and an
+        # empty selection deletes nothing.
+        selected = set(body['ids'] or [])
+        ids = [i for i in ids if i in selected]
     _delete_channels_in_batches(ids)
     return jsonify({'deleted': len(ids), 'days': days})
 
