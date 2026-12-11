@@ -42,6 +42,7 @@ from datetime import datetime, timedelta, timezone
 
 from .base import (BaseScraper, ChannelData, ConfigField, EVENT_CHANNEL_TAG, ProgramData,
                    infer_language_from_metadata)
+from ..sports import normalize_league, sport_for_league
 from ..tve.adobe_pass import TVENotAuthorizedError
 
 logger = logging.getLogger(__name__)
@@ -146,6 +147,14 @@ def sky_signature(method: str, path: str, query: str, headers: dict, body) -> st
 
 class PeacockLoginError(ValueError):
     pass
+
+
+def _channel_sport(sport: str | None, league: str | None) -> str | None:
+    """Peacock files most events under a blanket "Sports" genre and puts the
+    sport in the subgenre ("Speed Skating", or a league such as "Serie A")."""
+    if (sport or '').strip().casefold() == 'sports':
+        return sport_for_league(league) or normalize_league(league)
+    return sport
 
 
 def clean_event_filter(value) -> dict:
@@ -457,7 +466,7 @@ class PeacockScraper(BaseScraper):
                 category='Sports' if ti.get('classification') == 'SPORTS' else 'Entertainment',
                 language=infer_language_from_metadata(title),
                 tags=[EVENT_CHANNEL_TAG],
-                sport=sport,
+                sport=_channel_sport(sport, league),
                 league=league,
                 gracenote_mode='off',
                 retire_at=end_dt + grace,
