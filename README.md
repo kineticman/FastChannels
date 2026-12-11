@@ -240,7 +240,7 @@ A built-in **Default** feed is created automatically and includes all enabled ch
 /feeds/sports/m3u
 /feeds/sports/epg.xml
 /feeds/sports/m3u/gracenote    # Channels DVR Gracenote variant
-/feeds/sports/m3u/mixed        # both in one playlist (Guide Mode: mixed)
+/feeds/sports/m3u/mixed        # both in one playlist
 /feeds/sports/native/m3u       # every channel on the scraped guide, no Gracenote
 /feeds/sports/native/epg.xml
 ```
@@ -272,7 +272,7 @@ As you set filters, the feed modal shows a live count of matching channels.
 - **Starting number** — where this feed's channel numbers start. Each feed numbers its channels on its own, and a channel keeps its number in that feed. The built-in Default feed and the main `/m3u` playlists share one set of numbers (the ones on the Channels page), starting at 5000 on fresh installs. A locked number (🔒, set on the Channels page) sets the main numbers only: the Default feed and the `/m3u` playlists. Other feeds number that channel like any other. To set a channel's number in one feed, click its number in the feed's channel order and type one (e.g. ESPN 420 in a Sports feed): it's a **feed lock**, kept in that feed through renumbering, reordering, a new starting number and a provider number, and held for the channel while it's out of the feed, until you unlock it (✕). A feed can also list sources to number first (**Source order**): those sources get its lowest numbers, then the rest by source name, channels alphabetical within each. **Sort by category** numbers channels by category instead (A–Z, uncategorized last), then by name. Numbers stay put, so a new order applies to every channel when you renumber the feed.
 - **Program posters** — the guide includes a poster for each program. If your player downloads and stores every one (Jellyfin can), turn off **Include program posters in the guide** under Settings → Feeds & Guide.
 - **Add to Channels DVR** — registers the feed as a custom M3U source in Channels DVR with one click. Configure the DVR server URL in **Settings** first. Re-adding keeps settings you made in the DVR, such as a stream limit.
-- **Guide Mode** (Beta) — *Separate* (the default) gives a standard playlist and a Gracenote playlist, added to Channels DVR as two sources. *Mixed* puts both in one playlist, so the feed is one source. Mixed needs Channels DVR 2026.08.25 or newer; switching doesn't change channel numbers. *Separate* is being retired in favour of *Mixed*; see [docs/gracenote-mixed-guide.md](docs/gracenote-mixed-guide.md).
+- **One mixed playlist**: each feed is a single playlist, added to Channels DVR as one source (needs Channels DVR 2026.08.25 or newer). Feeds still on separate standard and Gracenote playlists keep working and can be switched on the Feeds page; separate playlists are being retired, see [docs/gracenote-mixed-guide.md](docs/gracenote-mixed-guide.md).
 - **Add Native to Channels DVR** — adds the feed's native output as its own source: every channel in the feed, all using FastChannels' scraped guide instead of Gracenote.
 - **Add whole feed as one source** (Beta, mixed feeds with [ah4c](#fastchannels-player) or [Built-in Capture](#built-in-capture-beta)) — one Channels DVR source carrying the feed's regular channels and its bridged DRM channels. Each channel is routed when it's tuned, so it keeps its URL if it starts or stops needing the bridge.
 - **Max Channels** — Channels DVR works best with 750 or fewer channels per source. The feed modal warns you if you're over.

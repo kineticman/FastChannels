@@ -6,8 +6,9 @@ being retired. In a future version every feed will use **one mixed
 playlist**, which carries both kinds of channel in a single Channels DVR
 source.
 
-Nothing has been removed yet. If a feed is still set to **Separate standard
-+ Gracenote playlists**, it keeps working as before. The dashboard and that
+Existing setups keep working, but new feeds are always mixed and a mixed feed
+can't be switched to separate playlists. If a feed still uses **Separate
+standard + Gracenote playlists**, it keeps working as before. The dashboard and that
 feed's card on the Feeds page show a notice. The dashboard also shows one if
 Channels DVR has fetched `/m3u/gracenote` or another main `/gracenote`
 playlist in the last week. Switching now means nothing breaks when the old
@@ -36,15 +37,16 @@ its rebuilds lighter.
 
 Only if you use FastChannels with **Channels DVR** and one of these is true:
 
-- A feed on the **Feeds** page has Guide Mode set to **Separate standard +
-  Gracenote playlists**. That feed shows a notice.
+- A feed on the **Feeds** page still uses separate standard + Gracenote
+  playlists. That feed shows a notice.
 - You added any URL ending in `/gracenote` to Channels DVR by hand, for
   example `/m3u/gracenote`, `/feeds/<name>/m3u/gracenote`, or a bridge
   playlist such as `/m3u/fc-player/ah4c/gracenote`.
 
 You are **not** affected if:
 
-- every feed already says **One mixed playlist**, or
+- no feed on the **Feeds** page shows that notice and you haven't added a
+  `/gracenote` URL by hand, or
 - you use Plex, Jellyfin, Emby, an IPTV player, or the native playlists.
   Those don't use the Gracenote playlists.
 
@@ -53,8 +55,8 @@ You are **not** affected if:
 1. **Update Channels DVR** to 2026.08.25 or newer. You can see your version
    in the Channels DVR web UI under Settings. FastChannels checks the version
    when you push a mixed source and warns you if it is too old.
-2. On the FastChannels **Feeds** page, set the feed's **Guide Mode** to
-   **One mixed playlist**. Channel numbers stay the same.
+2. On the FastChannels **Feeds** page, click **Switch to one mixed playlist**
+   on the feed. Channel numbers stay the same. The switch is one-way.
 3. Click **Add to Channels DVR** on that feed again. FastChannels replaces the
    feed's source with the mixed one. It then offers to remove the old
    "... Gracenote" source from Channels DVR. Say yes, or those channels will

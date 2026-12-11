@@ -923,7 +923,7 @@ def push_feed_combined_ah4c_to_dvr(feed_id):
         return jsonify({'error': 'ah4c Capture is disabled or not configured. Enable it in Bridge settings.'}), 400
     if (feed.guide_mode or 'split') != 'mixed':
         return jsonify({'error': 'The single playlist needs this feed in mixed guide mode. '
-                                 'Switch Guide Mode to "One mixed playlist" first.'}), 409
+                                 'Switch the feed to one mixed playlist first.'}), 409
     if (blocked := _mixed_guide_unsupported(dvr_url)):
         return blocked
 
@@ -1087,7 +1087,7 @@ def push_feed_combined_capture_to_dvr(feed_id):
         return blocked
     if (feed.guide_mode or 'split') != 'mixed':
         return jsonify({'error': 'The single playlist needs this feed in mixed guide mode. '
-                                 'Switch Guide Mode to "One mixed playlist" first.'}), 409
+                                 'Switch the feed to one mixed playlist first.'}), 409
     if (blocked := _mixed_guide_unsupported(dvr_url)):
         return blocked
 

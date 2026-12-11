@@ -794,25 +794,14 @@
       {% set mixed_guide = (feed.guide_mode or 'split') == 'mixed' %}
       {% if not mixed_guide %}
       <div class="ch-src-hint split-retire-notice">
-        Separate standard + Gracenote playlists are going away in a future version. Switch this feed to <strong>One mixed playlist</strong> below, then click Add to Channels DVR again.
+        This feed uses separate standard + Gracenote playlists, which are going away in a future version. Switch it to one mixed playlist (Channels DVR 2026.08.25 or newer), then click Add to Channels DVR again.
         <a href="https://github.com/kineticman/FastChannels/blob/main/docs/gracenote-mixed-guide.md" target="_blank" rel="noopener noreferrer">Why, and how to prepare</a>
-      </div>
-      {% endif %}
-      <div class="feed-settings">
-        <div class="inline-setting">
-          <div class="field">
-            <label>Guide Mode</label>
-            <div class="inline-controls">
-              <select id="guide-mode-{{ feed.id }}" data-saved="{{ 'mixed' if mixed_guide else 'split' }}" onchange="saveFeedGuideMode({{ feed.id }}, {{ feed.name|tojson|forceescape }}, this)">
-                <option value="split" {% if not mixed_guide %}selected{% endif %}>Separate standard + Gracenote playlists</option>
-                <option value="mixed" {% if mixed_guide %}selected{% endif %}>One mixed playlist</option>
-              </select>
-            </div>
-            <div class="help">Mixed puts this feed's XMLTV and Gracenote channels in a single playlist, so Channels DVR needs one source instead of two. Requires Channels DVR 2026.08.25 or newer. Channel numbers do not change{% if not feed.chnum_start %}; switching fills in the starting number so they stay put{% endif %}. After switching, use Add to Channels DVR again.</div>
-          </div>
+        <div>
+          <button type="button" class="btn btn-sm btn-primary" onclick="switchFeedToMixed({{ feed.id }}, {{ feed.name|tojson|forceescape }}, this)">Switch to one mixed playlist</button>
           <span class="save-status" id="guide-mode-status-{{ feed.id }}"></span>
         </div>
       </div>
+      {% endif %}
 
       {% set feed_epg_path = '/epg.xml' if feed.slug == 'default' else '/feeds/' ~ feed.slug ~ '/epg.xml' %}
       {% set split = feed_split_counts.get(feed.id, {}) %}
@@ -2805,30 +2794,27 @@ async function offerStaleSourceRemoval(feedId, data) {
   }
 }
 
-// ── Save feed guide mode (inline on card) ─────────────────────────────────
-async function saveFeedGuideMode(feedId, feedName, select) {
+// ── Switch a split feed to one mixed playlist (one-way) ───────────────────
+async function switchFeedToMixed(feedId, feedName, button) {
   const status = document.getElementById(`guide-mode-status-${feedId}`);
-  const mode = select.value;
-  if (mode === 'mixed' && !confirm(
-    `Switch "${feedName}" to one mixed playlist?\n\nRequires Channels DVR 2026.08.25 or newer. Channel numbers stay the same.\n\nAfterwards, click Add to Channels DVR again so the source is updated.`
-  )) {
-    select.value = select.dataset.saved;
-    return;
-  }
+  if (!confirm(
+    `Switch "${feedName}" to one mixed playlist?\n\nRequires Channels DVR 2026.08.25 or newer. Channel numbers stay the same. You can't switch back to separate playlists.\n\nAfterwards, click Add to Channels DVR again so the source is updated.`
+  )) return;
+  button.disabled    = true;
   status.textContent = 'Saving…';
   status.className   = 'save-status';
   try {
     const r = await fetch(`/api/feeds/${feedId}`, {
       method: 'PATCH',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ guide_mode: mode }),
+      body: JSON.stringify({ guide_mode: 'mixed' }),
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
     // The card's URLs and counts are rendered server-side.
     window.location.reload();
   } catch(e) {
-    select.value = select.dataset.saved;
+    button.disabled    = false;
     status.textContent = '✗ ' + e.message;
     status.className   = 'save-status error';
   }

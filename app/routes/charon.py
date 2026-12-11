@@ -474,7 +474,7 @@ def push_feed_combined_charon(feed_id):
         return blocked
     if (feed.guide_mode or 'split') != 'mixed':
         return jsonify({'error': 'The single playlist needs this feed in mixed guide mode. '
-                                 'Switch Guide Mode to "One mixed playlist" first.'}), 409
+                                 'Switch the feed to one mixed playlist first.'}), 409
     if (blocked := _mixed_guide_unsupported(dvr_url)):
         return blocked
 
