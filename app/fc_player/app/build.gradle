@@ -27,8 +27,8 @@ android {
         targetSdk 36
         // Bump both on every release: versionCode strictly increasing (Android's own
         // update-eligibility check), versionName whatever's human-meaningful.
-        versionCode 18
-        versionName '5.2.17'
+        versionCode 19
+        versionName '5.2.18'
     }
 
     compileOptions {

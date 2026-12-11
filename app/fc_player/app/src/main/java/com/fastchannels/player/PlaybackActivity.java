@@ -195,6 +195,9 @@ public class PlaybackActivity extends Activity {
     private long lastAdvanceAtMs;
     private LoadDiagnostics loadDiagnostics;
     private PlayerView playerView;
+    private CaptionReporter captionReporter;
+    // The captions setting of the current tune, from its launch Intent.
+    private boolean captions;
     // A stall that sits in BUFFERING never trips the READY-but-frozen watchdog above (it
     // only looks at READY), so it was never recovered. Armed only after the first frame:
     // a slow start (a DRM license, a cold CDN) is not a freeze.
@@ -401,6 +404,7 @@ public class PlaybackActivity extends Activity {
             }
         });
         playerView.setPlayer(player);
+        captionReporter = new CaptionReporter(player, this::applyCaptions);
         playerView.setKeepScreenOn(true);
 
         // No lock-screen/notification controls needed — this device has no on-device UI
@@ -442,7 +446,7 @@ public class PlaybackActivity extends Activity {
         String title = intent.getStringExtra(EXTRA_TITLE);
         boolean drm = intent.getBooleanExtra(EXTRA_DRM, false);
         String licenseUrl = intent.getStringExtra(EXTRA_LICENSE_URL);
-        boolean captions = intent.getBooleanExtra(EXTRA_CAPTIONS, true);
+        captions = intent.getBooleanExtra(EXTRA_CAPTIONS, true);
 
         if (streamUrl == null || streamUrl.isEmpty()) {
             Log.e(TAG, "no stream_url extra, finishing");
@@ -454,7 +458,9 @@ public class PlaybackActivity extends Activity {
         // FastChannels Player captions setting into this Intent extra at am-start time
         // (fc_player_bridge.trigger_channel), and this is the only moment this Activity
         // re-checks it. Covers both real sidecar subtitle renditions and muxed CEA-608/708
-        // captions (see the trackSelector construction comment in onCreate).
+        // captions (see the trackSelector construction comment in onCreate). The one exception
+        // is a tuner reading captions from the log (CaptionReporter), which turns the track on
+        // whatever the setting says.
         // Same per-trigger shape for audio. "stereo" asks for a 2-channel AAC track when
         // the stream offers one (DIRECTV carries AC3 5.1 plus AAC stereo); both non-auto
         // modes refuse encoded output so Dolby is decoded on the device, never passed
@@ -479,14 +485,13 @@ public class PlaybackActivity extends Activity {
                 // only this metadata renderer had not. Why it fails to finish is unknown. Side by
                 // side with the renderer enabled, 3 stalls in 34 boundaries; with it off, 0 in 68.
                 .setTrackTypeDisabled(C.TRACK_TYPE_METADATA, true)
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !captions)
-                .setPreferredTextLanguage(captions ? "en" : null)
-                .setSelectUndeterminedTextLanguage(captions)
                 // With no preference a feed that lists a second language first, or marks it
                 // as default, plays in that language. No English track: what it has plays.
                 .setPreferredAudioLanguage("en")
                 .setMaxAudioChannelCount(stereoAudio ? 2 : Integer.MAX_VALUE)
                 .setPreferredAudioMimeTypes(stereoAudio ? new String[]{MimeTypes.AUDIO_AAC} : new String[0]));
+        captionReporter.newTune();
+        applyCaptions();
         Log.i(AudioDiagnostics.TAG, "audio mode channel_key=" + intent.getStringExtra(EXTRA_CHANNEL_KEY)
                 + ": " + (audioMode == null ? "auto" : audioMode));
 
@@ -940,6 +945,7 @@ public class PlaybackActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroying = true;
+        if (captionReporter != null) captionReporter.release();
         retryHandler.removeCallbacksAndMessages(null);
         stallHandler.removeCallbacksAndMessages(null);
         if (loadDiagnostics != null) loadDiagnostics.release();
@@ -960,6 +966,22 @@ public class PlaybackActivity extends Activity {
         boundaryPollExecutor.shutdownNow();
         statusExecutor.shutdown();
         super.onDestroy();
+    }
+
+    /**
+     * Selects the text track and shows or hides the drawn captions. While a tuner is reading
+     * them they are not drawn: the encoder would film them under the real caption track.
+     */
+    private void applyCaptions() {
+        boolean reporting = captionReporter.isActive();
+        boolean wanted = captions || reporting;
+        trackSelector.setParameters(trackSelector.buildUponParameters()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !wanted)
+                .setPreferredTextLanguage(wanted ? "en" : null)
+                .setSelectUndeterminedTextLanguage(wanted));
+        if (playerView.getSubtitleView() != null) {
+            playerView.getSubtitleView().setVisibility(reporting ? View.GONE : View.VISIBLE);
+        }
     }
 
     /** Runs task on executor, dropping it if the activity is already shutting down —
