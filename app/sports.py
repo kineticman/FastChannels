@@ -48,7 +48,11 @@ _SPORT_KEYWORDS = (
     (r'lumberjacks?|timbersports', 'Timbersports'), (r'padel', 'Padel'), (r'pickleball', 'Pickleball'),
     (r'lacrosse', 'Lacrosse'), (r'rugby', 'Rugby'), (r'cricket', 'Cricket'), (r'squash', 'Squash'),
     (r'tennis|atp|wta', 'Tennis'), (r'golf|pga|lpga', 'Golf'), (r'boxing', 'Boxing'),
-    (r'mma|ufc|mixed martial arts|bellator', 'MMA'), (r'wwe|aew|pro wrestling', 'Pro Wrestling'),
+    (r'bkfc|bare knuckle', 'Boxing'),
+    (r'mma|ufc|pfl|one championship|one friday fights|mixed martial arts|bellator', 'MMA'),
+    (r'wwe|aew|smackdown|pro wrestling', 'Pro Wrestling'),
+    (r'pbr|professional bull riders|bull riding', 'Bull Riding'), (r'poker|wpt', 'Poker'),
+    (r'cross country(?! ski)|xc', 'Cross Country'),
     (r'darts', 'Darts'), (r'bowling', 'Bowling'), (r'cycling|mountain bike|mtb', 'Cycling'),
     (r'swimming', 'Swimming'), (r'track and field|track & field|world athletics', 'Track and Field'),
     (r'amateur wrestling|collegiate wrestling|ncaa wrestling|freestyle wrestling|greco-roman wrestling', 'Wrestling'),
@@ -67,6 +71,9 @@ KNOWN_SPORTS = tuple(sorted(
     {name for _, name in _SPORT_KEYWORDS} | {'Swimming', 'Track and Field', 'Wrestling'},
     key=str.casefold,
 ))
+# A feed's choice for events that have no sport. Not a sport a channel carries.
+UNKNOWN_SPORT = 'Unknown sport'
+
 _CANONICAL_SPORTS = {name.casefold(): name for name in set(KNOWN_SPORTS) | set(_ALIASES.values())}
 
 

@@ -25,8 +25,8 @@ from ..generators.m3u import (
 )
 from ..scrapers import registry as _scraper_registry
 from ..lite import channels_for_ui, source_visible, ui_context
-from ..channel_tags import event_filter_clause
-from ..sports import KNOWN_SPORTS
+from ..channel_tags import event_channel_clause, event_filter_clause
+from ..sports import KNOWN_SPORTS, UNKNOWN_SPORT
 from ..drm_bridge import DRM_BRIDGE_TRUSTED_SOURCES
 from .. import fc_player_bridge as _fc_player_bridge
 from ..source_config import (
@@ -1898,7 +1898,13 @@ def feeds():
                         .group_by(Channel.sport).all())
     sport_names = set(KNOWN_SPORTS) | set(sport_counts) | {
         s for f in feeds for s in (f.filters or {}).get('sports', [])}
+    sport_names.discard(UNKNOWN_SPORT)
     sports = [(name, sport_counts.get(name, 0)) for name in sorted(sport_names, key=str.casefold)]
+    # Last: the events no sport could be worked out for.
+    unknown_count = Channel.query.join(Source).filter(
+        Channel.is_active == True, Channel.is_enabled == True, Source.is_enabled == True,
+        event_channel_clause(), db.func.coalesce(Channel.sport, '') == '').count()
+    sports.append((UNKNOWN_SPORT, unknown_count))
     base_url   = public_base_url()
     default_feed = next((f for f in feeds if f.slug == 'default'), None)
     # Every feed has a chnum_start (app.chnum), so there is no placeholder to show.

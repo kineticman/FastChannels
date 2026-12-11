@@ -1209,7 +1209,7 @@
           </label>
           {% endfor %}
         </div>
-        <div class="help" id="sports-help">Set Include to a choice with events to pick sports; checking a sport while it's events and 24/7 channels switches it to events only. The numbers are events listed right now; a sport at 0 still picks up games once they're scheduled.</div>
+        <div class="help" id="sports-help">Set Include to a choice with events to pick sports; checking a sport while it's events and 24/7 channels switches it to events only. The numbers are events listed right now; a sport at 0 still picks up games once they're scheduled. Unknown sport takes the events we couldn't match to a sport.</div>
         <div class="help sports-mix-note" id="sports-mix-note" hidden>Include is set to events and 24/7 channels, so this feed also takes every 24/7 channel the filters above allow, not just these sports' games.</div>
       </div>
     </fieldset>
@@ -1533,7 +1533,7 @@ function getVisibleChannels({matchOnly = false} = {}) {
     if (ch.category && leftOutCats.has(ch.category)) return false;
     if (activeLangs.size && !activeLangs.has(ch.language)) return false;
     if (activeCountries.size && !activeCountries.has(ch.country)) return false;
-    if (activeSports.size && ch.is_event && !activeSports.has(ch.sport)) return false;
+    if (activeSports.size && ch.is_event && !activeSports.has(ch.sport || 'Unknown sport')) return false;
     if (gracenoteMode === 'has' && !ch.gracenote_id) return false;
     if (gracenoteMode === 'missing' && ch.gracenote_id) return false;
     if (eventMode === '1' && !ch.is_event) return false;
