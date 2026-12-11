@@ -1447,7 +1447,7 @@ class _Discovery:
     Android TV app, 2026-09-30): an anonymous device asks
     /authentication/linkDevice/initiate for a 6-digit code tied to the brand
     and the user's TV provider (gauthPayload), the user enters it at
-    watch.hgtv.com/activate and signs in with the provider there, and
+    watch.hgtv.com/link and signs in with the provider there, and
     /authentication/linkDevice/login answers 204 until it lands, then returns
     the signed-in token. That token only comes back in the body — the
     session's `st` cookie is still the expired short-lived anonymous one — so
@@ -1513,8 +1513,9 @@ class _Discovery:
         code = (attrs.get('linkingCode') or '').strip()
         if not code:
             raise TVEAuthError('Discovery did not return a sign-in code.')
-        # The page that takes the code; targetUrl is its /link twin.
-        return 'https://watch.hgtv.com/activate', {
+        # The page that takes the code is the response's targetUrl, as their TV
+        # apps show it. /activate now lands on a "content not available" page.
+        return (attrs.get('targetUrl') or '').strip() or 'https://watch.hgtv.com/link', {
             'session': session, 'headers': {**headers, 'Content-Type': 'application/json'}, 'code': code}
 
     def poll(self, ctx):
