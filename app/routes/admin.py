@@ -25,7 +25,7 @@ from ..generators.m3u import (
 )
 from ..scrapers import registry as _scraper_registry
 from ..lite import channels_for_ui, source_visible, ui_context
-from ..channel_tags import event_channel_clause, event_filter_clause
+from ..channel_tags import event_channel_clause, event_filter_clause, sport_filter_clause
 from ..sports import KNOWN_SPORTS, UNKNOWN_SPORT
 from ..drm_bridge import DRM_BRIDGE_TRUSTED_SOURCES
 from .. import fc_player_bridge as _fc_player_bridge
@@ -1180,7 +1180,7 @@ def channels():
         q = q.filter(Channel.country == country_filter)
     q_before_sport = q  # snapshot for sport facet (exclude own filter)
     if sport_filter:
-        q = q.filter(Channel.sport == sport_filter)
+        q = q.filter(sport_filter_clause(sport_filter))
     q_before_category = q  # snapshot for category facet (exclude own filter)
     if (cat_clause := _category_clause(category_filter)) is not None:
         q = q.filter(cat_clause)
@@ -1327,6 +1327,10 @@ def channels():
         .group_by(Channel.sport)\
         .order_by(Channel.sport).all()
     sports = [(sp, cnt) for sp, cnt in sport_rows]
+    unknown_events = db.session.query(db.func.count(Channel.id)).filter(
+        Channel.id.in_(sport_facet_ids), sport_filter_clause(UNKNOWN_SPORT)).scalar()
+    if unknown_events:
+        sports.append((UNKNOWN_SPORT, unknown_events))
 
     networks = []
     if source_filter == 'free_networks':
@@ -2389,7 +2393,7 @@ def _station_filter_ids(args) -> set[int] | None:
     if country := args.get('country', ''):
         clauses.append(Channel.country == country)
     if sport := args.get('sport', ''):
-        clauses.append(Channel.sport == sport)
+        clauses.append(sport_filter_clause(sport))
     enabled = args.get('enabled', '')
     if enabled in ('0', '1'):
         clauses.append(Channel.is_enabled == (enabled == '1'))

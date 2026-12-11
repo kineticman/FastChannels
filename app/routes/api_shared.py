@@ -14,7 +14,7 @@ from ..xml_cache import (
     invalidate_xml_cache,
 )
 from .admin import _apply_admin_feed_membership_filters, _category_clause, _duplicate_name_sets, _language_clause, _network_clause
-from ..channel_tags import event_filter_clause
+from ..channel_tags import event_filter_clause, sport_filter_clause
 
 _GRACENOTE_RE = re.compile(r'^(\d+|(EP|SH|MV|SP|TR)\d+)$', re.I)
 _GRACENOTE_MODES = {'auto', 'manual', 'off'}
@@ -153,7 +153,7 @@ def _apply_channel_filters(q, filters: dict | None = None):
     if country := filters.get('country'):
         q = q.filter(Channel.country == country)
     if sport := filters.get('sport'):
-        q = q.filter(Channel.sport == sport)
+        q = q.filter(sport_filter_clause(sport))
     if filters.get('featured') == '1':
         q = q.filter(or_(Channel.tags.ilike('%featured%'), Channel.content_swap_count > 0))
     if (event_clause := event_filter_clause(filters.get('event'))) is not None:
