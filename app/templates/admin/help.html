@@ -136,7 +136,7 @@
           <li>The built-in <code>Default</code> feed includes all enabled channels.</li>
           <li>Create custom feeds to filter by source, category, language, country, or Gracenote, pick events by sport, or pin hand-picked channels.</li>
           <li>Each feed has its own stable <code>/feeds/&lt;slug&gt;/m3u</code> and <code>/epg.xml</code> — cached for fast delivery.</li>
-          <li><code>/m3u/gracenote</code> feed variants are for Channels DVR guide matching via Gracenote.</li>
+          <li>For Channels DVR (2026.08.25 or newer), a feed's <code>/m3u/mixed</code> playlist matches channels with a Gracenote ID to Gracenote and guides the rest from the feed's <code>epg.xml</code>. The separate <code>/m3u/gracenote</code> playlists are being retired.</li>
           <li><code>Add to Channels DVR</code> registers the feed directly in your DVR. Configure the DVR URL in <code>Settings</code> first.</li>
         </ul>
       </section>

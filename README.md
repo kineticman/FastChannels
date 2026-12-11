@@ -239,8 +239,8 @@ A built-in **Default** feed is created automatically and includes all enabled ch
 /feeds/default/epg.xml
 /feeds/sports/m3u
 /feeds/sports/epg.xml
-/feeds/sports/m3u/gracenote    # Channels DVR Gracenote variant
-/feeds/sports/m3u/mixed        # both in one playlist
+/feeds/sports/m3u/gracenote    # Gracenote half of an older split feed (being retired)
+/feeds/sports/m3u/mixed        # Channels DVR: Gracenote and XMLTV channels in one playlist
 /feeds/sports/native/m3u       # every channel on the scraped guide, no Gracenote
 /feeds/sports/native/epg.xml
 ```
@@ -436,7 +436,7 @@ Gracenote station IDs link channels to Channels DVR's guide database for rich EP
 - **Manual** — you set the ID yourself; a scrape never overwrites it
 - **Off** — the channel is excluded from Gracenote routing entirely
 
-Feeds expose a `/m3u/gracenote` variant that emits Gracenote IDs for Channels DVR. A curated community CSV fills in IDs for sources that don't expose native ones; configure or browse it from **Settings**.
+A feed's `/m3u/mixed` playlist carries these Gracenote IDs to Channels DVR (2026.08.25 or newer); the separate `/m3u/gracenote` playlists are [being retired](docs/gracenote-mixed-guide.md). A curated community CSV fills in IDs for sources that don't expose native ones; configure or browse it from **Settings**.
 
 ### Channel flags
 

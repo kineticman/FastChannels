@@ -234,7 +234,7 @@ from FastChannels (step 1) as well as from ADBTuner.
    Channels DVR custom source and set its stream format to **MPEG-TS**.
 
 The bridge playlist holds only the bridge-only channels, so keep your regular
-playlist too. With ah4c and a feed in mixed guide mode, **Add whole feed as one
+playlist too. With ah4c and a feed on one mixed playlist, **Add whole feed as one
 source** replaces both with one source.
 
 Before the first real tune, **Run check** at the top of the Bridge page tests
@@ -266,10 +266,12 @@ channel with two ways to tune it.
 
 - **Use one feed** for every channel that shares a device. Limits are per
   source, so two feeds on one capture card will still fight over it.
-- **Prefer guide mode "One mixed playlist".** Split mode registers two sources
-  (`… Android Bridge` and `… Android Bridge Gracenote`), each with its own
-  limit, so a limit of `1` on both still allows two tunes. Mixed mode (Channels
-  DVR 2026.08.25 or newer) makes it one source.
+- **Older split feeds: switch to one mixed playlist.** A feed still on separate
+  standard and Gracenote playlists registers two sources (`… Android Bridge` and
+  `… Android Bridge Gracenote`), each with its own limit, so a limit of `1` on
+  both still allows two tunes. Switching it on the Feeds page (Channels DVR
+  2026.08.25 or newer) makes it one source. Separate playlists are
+  [being retired](gracenote-mixed-guide.md).
 - Rollover only covers channels both bridges can play.
 
 ## Troubleshooting
