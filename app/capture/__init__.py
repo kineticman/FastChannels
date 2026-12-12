@@ -51,8 +51,16 @@ WATCH_BASE = os.environ.get('FC_CAPTURE_WATCH_BASE', 'http://127.0.0.1:5523')
 
 CHROME_BIN = '/usr/bin/google-chrome-stable'
 
-# Sources whose license servers refuse Linux Chrome. Empty since 2026-11-21: all three that
-# the 2026-11-19/20 spike found were our request, not Linux Chrome.
+# Sources whose license servers refuse Linux Chrome.
+#   peacock — HTTP 400 OVP_00114 "Unsupported browser/client" on every license request.
+#             Sky's license server reads platform_name out of the Widevine challenge
+#             (ChromeCDM / Linux) and refuses it; that field is set inside the CDM, not
+#             by us. Verified 2026-12-11 with a real Linux Chrome challenge against
+#             playouts minted as ANDROID/TABLET, PC/COMPUTER and with skyott's request
+#             shape, with and without X-SkyOTT headers and a browser user agent: all
+#             refused, while the service-certificate request on the same token succeeds.
+#             Android CDMs (FastChannels Player) are licensed.
+# The three that the 2026-11-19/20 spike found were our request, not Linux Chrome:
 #   dazn_tve — HTTP 403 code 10802 "Device not allowed to receive a license". The license
 #              server checks that the request's user agent platform matches the CDM's own
 #              (client_info platform_name); we always presented a Mac. dazn_tve.py now sends
@@ -64,7 +72,7 @@ CHROME_BIN = '/usr/bin/google-chrome-stable'
 # works, at SD (576p): that is all a software CDM is allowed. cnn_tve (same Warner license
 # stack, same six key ids) had the identical failure and the identical fix, verified 2026-11-21.
 # Also verified working that day: philo, roku, versant_tve, vix, tennis_tve.
-INCOMPATIBLE_SOURCES = frozenset()
+INCOMPATIBLE_SOURCES = frozenset({'peacock'})
 
 # Sources with no stream of their own to hand a player: the provider's website has to
 # run in a real browser, signed in (app/capture/sites.py). Built-in Capture plays
