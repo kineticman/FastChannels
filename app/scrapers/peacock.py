@@ -256,7 +256,7 @@ class PeacockScraper(BaseScraper):
                    headers={**BASE_SKYOTT, 'User-Agent': UA,
                             'Content-Type': 'application/x-www-form-urlencoded'}, timeout=15)
         if not r.ok:
-            logger.warning('[peacock] code verify refused: HTTP %s %s', r.status_code, (r.text or '')[:300])
+            logger.warning('[peacock] code verify refused: HTTP %s %s', r.status_code, (r.text or '')[:1500])
             if r.status_code in (400, 401, 404, 422):
                 raise PeacockLoginError(
                     'That code was not accepted. Use the code from the newest email only '
