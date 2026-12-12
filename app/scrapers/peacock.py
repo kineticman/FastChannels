@@ -217,7 +217,9 @@ class PeacockScraper(BaseScraper):
     license_url = f'{OVP}/drm/widevine/acquirelicense'  # truthy marker; get_license_url() below is the real one
 
     config_schema = [
-        ConfigField('email', 'Email', placeholder='you@example.com'),
+        ConfigField('email', 'Email', placeholder='you@example.com',
+                    help_text='Plays through FastChannels Player, ADBTuner, ah4c, HDMI or Charon. '
+                              "Built-in Capture can't play Peacock: its license server refuses Linux Chrome."),
     ]
     config_required = True
     audit_requires_config = ['user_token']
