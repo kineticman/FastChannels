@@ -235,6 +235,7 @@ class PeacockScraper(BaseScraper):
                    headers={**BASE_SKYOTT, 'User-Agent': UA,
                             'Content-Type': 'application/x-www-form-urlencoded'}, timeout=15)
         if not r.ok:
+            logger.warning('[peacock] send code refused: HTTP %s %s', r.status_code, (r.text or '')[:300])
             raise PeacockLoginError(f'Peacock sign-in failed (HTTP {r.status_code}).')
         token = (r.json().get('properties') or {}).get('data', {}).get('token')
         if not token:
@@ -255,7 +256,13 @@ class PeacockScraper(BaseScraper):
                    headers={**BASE_SKYOTT, 'User-Agent': UA,
                             'Content-Type': 'application/x-www-form-urlencoded'}, timeout=15)
         if not r.ok:
-            raise PeacockLoginError('That code was not accepted — request a new one.')
+            logger.warning('[peacock] code verify refused: HTTP %s %s', r.status_code, (r.text or '')[:300])
+            if r.status_code in (400, 401, 404, 422):
+                raise PeacockLoginError(
+                    'That code was not accepted. Use the code from the newest email only '
+                    '(each Send/Resend cancels the earlier ones), or request a new one.')
+            raise PeacockLoginError(
+                f'Peacock refused the sign-in (HTTP {r.status_code}). Wait a few minutes and request a new code.')
         # Verify sets MESSO web session cookies; the authorize call below mints
         # an OAuth access_token from that same session (no password needed).
         r = s.get(f'{RANGO}/oauth/authorize/service/international',
@@ -271,7 +278,9 @@ class PeacockScraper(BaseScraper):
             if 'access_token=' in loc:
                 access_token = loc.split('access_token=')[1].split('&')[0]
         if not access_token:
-            raise PeacockLoginError('Peacock sign-in did not complete (no access token).')
+            logger.warning('[peacock] no access token after verify: HTTP %s %s', r.status_code, (r.text or '')[:300])
+            raise PeacockLoginError(
+                f'Peacock sign-in did not complete (no access token, HTTP {r.status_code}).')
 
         device_id = str(uuid.uuid4())
         persona_id = cls._fetch_persona_id(access_token)
