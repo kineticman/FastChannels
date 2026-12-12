@@ -338,7 +338,11 @@ Every setup comes down to the same thing: pass `/dev/dri` into the container
   reached the LXC without permission to use it; the Logs page has the reason
   (look for `[capture]` lines).
 - **Synology:** in **Container Manager**, create a **Project** and paste the
-  compose file from the README, with the `devices:` lines added. Only Synology
+  compose file from the README, with the `devices:` lines added. A container
+  made through the plain Container Manager **Container** screen has no way to
+  pass `/dev/dri`. If you'd rather use SSH, create it with `docker run` or
+  `docker create` and include `--device /dev/dri:/dev/dri`; without that flag
+  there is no hardware GPU. Only Synology
   models with an Intel CPU have `/dev/dri`. On models with an ARM CPU, leave the
   `devices:` lines out; Built-in Capture is experimental there and encodes on the
   CPU (see [ARM and Mac](#arm-and-mac)). Synology's website lists the CPU for
