@@ -431,9 +431,13 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
             _log_page(response, containers)
         if self.REQUIRED_CAROUSEL not in found:
             titles = ', '.join(repr(c.get('title')) for c in containers if c.get('title'))
-            hint = '' if found else '; check the Amazon sign-in on the Amazon Prime Free source'
-            raise RuntimeError(f'Amazon sports page has no {self.REQUIRED_CAROUSEL!r} list; '
-                               f'refusing a partial scrape (rows found: {titles or "none"}){hint}')
+            message = (f'Amazon sports page has no {self.REQUIRED_CAROUSEL!r} list; '
+                       f'refusing a partial scrape (rows found: {titles or "none"})')
+            # With the other main row there, Amazon has left this one out of
+            # a single response (prod 2026-12-12); the next request has it.
+            if found:
+                raise ScrapeRetrySoonError(f'{message}.')
+            raise RuntimeError(f'{message}; check the Amazon sign-in on the Amazon Prime Free source')
         params = {**self.PAGINATE_DEFAULT_PARAMS, 'pageId': 'Sports',
                   'widgetScheme': 'web-explore-v46', 'variant': 'desktopLinux'}
         params['dynamicFeatures'] = [*params['dynamicFeatures'],
