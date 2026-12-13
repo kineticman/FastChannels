@@ -526,7 +526,7 @@ If one source should sign in with a different TV provider than the rest, choose 
 | A+E Networks TVE | A&E, Lifetime, History, FYI and sister networks | **Default off.** No DRM bridge needed |
 | AMC Networks TVE | AMC, BBC America, IFC, WE tv | **Default off.** No DRM bridge needed |
 | SundanceTV | SundanceTV (24/7) | **Default off.** Needs a Sundance account as well as your provider. Clear HLS, no DRM bridge |
-| beIN SPORTS CONNECT | beIN SPORTS and beIN SPORTS XTRA, each in English and Spanish | **Default off.** Signed in with a phone link, or a direct beIN SPORTS CONNECT subscription instead of a provider. Clear HLS, no DRM bridge |
+| beIN SPORTS CONNECT | beIN SPORTS and beIN SPORTS XTRA, each in English and Spanish, plus live match events (next 48 hours) | **Default off.** Signed in with a phone link, or a direct beIN SPORTS CONNECT subscription instead of a provider. Clear HLS, no DRM bridge |
 | CNN TVE | CNN, CNN International, HLN | **Default off.** One sign-in covers all three. DRM bridge |
 | C-SPAN TVE | C-SPAN, C-SPAN2, C-SPAN3 (24/7) | **Default off.** Clear HLS, no DRM bridge |
 | DAZN | DAZN 1, Rally TV, Red Bull TV, Unbeaten, Fubo Sports; YES and MSG | **Default off.** The free channels need a free DAZN account (signed in with a phone link); YES and MSG need a provider that carries them. DRM bridge |

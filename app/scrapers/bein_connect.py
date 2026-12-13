@@ -21,6 +21,11 @@ Key facts established by probing:
   auth-user-token only when signed in) → Vimeo player config → HLS. Clear
   fMP4, up to 1080p. The CDN URL carries an expiry.
 - Guide: borrowed from the Gracenote station (app/guide_cache.py).
+- Events: /upcoming-events (public, ?page=N) lists every live and upcoming
+  match, one page per audio language; its hover card has the start (Eastern,
+  no year), competition, match and language. An event's /events/<slug> page
+  plays like a channel's, with no HLS URL until the stream starts. Carried as
+  temporary event channels.
 """
 from __future__ import annotations
 
@@ -32,12 +37,17 @@ import logging
 import re
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
+
+from zoneinfo import ZoneInfo
 
 import requests
 
-from .base import BaseScraper, ChannelData, ConfigField, ProgramData
+from .base import (EVENT_CHANNEL_TAG, BaseScraper, ChannelData, ConfigField, ProgramData,
+                   ScrapeRetrySoonError, StreamDeadError)
 from ..gracenote_map import resolve_gracenote
+from ..sports import infer_sport
 from ..tve.accounts import tve_account_for
 from ..tve.adobe_pass import TVEAuthError, TVENotAuthorizedError
 
@@ -70,6 +80,85 @@ _LOGO_OVERRIDES = {
     'bein-xtra': 'https://provider-static.plex.tv/epg/cms/production/df24287c-ba1c-461f-b686-b1842ba47857/beIN_SPORTS_XTRA_LOGO.png',
 }
 _SLUGS = {v[0]: slug for slug, v in _CHANNELS.items()}
+
+EVENT_PREFIX = 'event:'
+EVENT_SCHEME = f'{SCHEME}event/'
+_EVENT_LOOKAHEAD = timedelta(hours=48)
+_EVENT_GRACE = timedelta(hours=1)
+_LIVE_EXTENSION = timedelta(minutes=45)   # still "Live" past its expected end
+_MAX_EVENT_PAGES = 10
+_SITE_TZ = ZoneInfo('America/New_York')   # the listing's "(ET)"
+_EVENT_HOURS = {'Soccer': 2.25, 'MMA': 4, 'Padel': 5}
+_DEFAULT_EVENT_HOURS = 3
+# Competitions whose names don't say "soccer" ("Ligue 2", "Taca de Portugal").
+_SOCCER_RE = re.compile(r'\b(lig|liga|ligue|league|coupe|copa|ta[cç]a|cup|ekstraklasa)\b', re.I)
+
+
+def _event_start(text: str, now: datetime) -> datetime | None:
+    """"12/13 - 1:25 PM (ET)" → UTC; the year is whichever puts it nearest now."""
+    m = re.match(r'(\d{1,2})/(\d{1,2})\D+?(\d{1,2}):(\d{2})\s*([AP])M', text or '')
+    if not m:
+        return None
+    month, day, hour, minute = (int(x) for x in m.groups()[:4])
+    hour = hour % 12 + (12 if m.group(5) == 'P' else 0)
+    found = []
+    for year in (now.year - 1, now.year, now.year + 1):
+        try:
+            found.append(datetime(year, month, day, hour, minute, tzinfo=_SITE_TZ).astimezone(timezone.utc))
+        except ValueError:
+            pass
+    return min(found, key=lambda d: abs(d - now)) if found else None
+
+
+def _league(competition: str) -> str:
+    """"2026-2027 Coupe de France (Round of 64)" → "Coupe de France"."""
+    text = re.sub(r'\s*\([^)]*\)\s*$', '', competition)
+    text = re.sub(r'^\d{4}[-/]\d{4}\s+', '', text)
+    return re.sub(r'\s+(Matchday|Round)\b.*$', '', text).strip() or competition
+
+
+def parse_events(page: str, now: datetime) -> list[dict]:
+    """The events on one page of the listing; `start` is None if unreadable."""
+    events = []
+    for card in re.split(r'<li\s+class="js-collection-item', page)[1:]:
+        slug = re.search(r'/upcoming-events/events/([a-z0-9-]+)', card)
+        if not slug:
+            continue
+        tip = re.search(r'class="tooltip background-white".*?<p>(.*?)</p>', card, re.S)
+        lines = [' '.join(html.unescape(x).split()) for x in re.split(r'<br\s*/?>', tip.group(1))] if tip else []
+        audio = ''
+        if lines and (m := re.fullmatch(r'\((.+?)\s*-\s*Audio\)', lines[-1])):
+            audio = m.group(1)
+            lines.pop()
+        title = re.search(r'<strong title="([^"]+)"', card)
+        title = html.unescape(title.group(1)).strip() if title else slug.group(1).replace('-', ' ').title()
+        competition = lines[1] if len(lines) > 1 else ''
+        match = lines[2] if len(lines) > 2 else title
+        art = re.search(r'<img alt="[^"]*" src="([^"]+)"', card)
+        sport = infer_sport([competition, match])
+        if not sport and competition.startswith('FIBA'):
+            sport = 'Basketball'
+        elif not sport and _SOCCER_RE.search(competition):
+            sport = 'Soccer'
+        events.append({
+            'slug': slug.group(1),
+            'start': _event_start(lines[0] if lines else '', now),
+            'live': "collection-item-is-live-now-tag'" in card,
+            'competition': competition,
+            'league': _league(competition) if competition else None,
+            'match': match,
+            'audio': audio,
+            'sport': sport,
+            'art': html.unescape(art.group(1)) if art else None,
+        })
+    return events
+
+
+def _event_name(event: dict) -> str:
+    name = f'{event["league"]} - {event["match"]}' if event['league'] else event['match']
+    audio = {'': '', 'English': '', 'Spanish': 'Español', 'Int.Sound': 'International Sound'}.get(
+        event['audio'], event['audio'])
+    return (f'{name} ({audio})' if audio else name)[:256]
 
 
 def new_mvpd_body(mso_id: str) -> dict:
@@ -190,7 +279,9 @@ class BeinConnectScraper(BaseScraper):
     is_premium = True
     is_beta = False
     added_in = '6.3.0'
-    scrape_interval = 720
+    scrape_interval = 120
+    # Events are temporary channels with nothing to check before they start;
+    # audit_candidates leaves them out.
     stream_audit_enabled = True
 
     config_schema = [
@@ -199,6 +290,8 @@ class BeinConnectScraper(BaseScraper):
                              {'value': 'subscription', 'label': 'beIN SPORTS CONNECT subscription'}]),
         ConfigField('email', 'beIN CONNECT email', placeholder='email@example.com'),
         ConfigField('password', 'beIN CONNECT password', field_type='password', secret=True),
+        ConfigField('include_events', 'Include live events', field_type='toggle', default='true',
+                    help_text='Matches in the next 48 hours, as temporary channels, one per match and audio language.'),
     ]
 
     def __init__(self, config: dict | None = None):
@@ -230,12 +323,100 @@ class BeinConnectScraper(BaseScraper):
                 country='US',
                 gracenote_id=resolve_gracenote('bein_connect', lookup_key=cid) or station,
             ))
+        self.hide_missing_event_channels = True
+        self._events = self._live_events()
+        for event, start, end in self._events:
+            cid = f'{EVENT_PREFIX}{event["slug"]}'
+            out.append(ChannelData(
+                source_channel_id=cid,
+                name=_event_name(event),
+                slug=f'bein-connect-{event["slug"]}',
+                logo_url=event['art'],
+                stream_url=f'{EVENT_SCHEME}{event["slug"]}',
+                stream_type='hls',
+                category='Sports',
+                language='es' if event['audio'] == 'Spanish' else 'en',
+                country='US',
+                guide_key=cid,
+                tags=[EVENT_CHANNEL_TAG, 'beIN'],
+                sport=event['sport'],
+                league=event['league'],
+                gracenote_mode='off',
+                retire_at=end + _EVENT_GRACE,
+                delete_at=end + _EVENT_GRACE + timedelta(hours=24),
+            ))
         return out
+
+    def _listing(self, now: datetime) -> list[dict]:
+        events: dict[str, dict] = {}
+        for page in range(1, _MAX_EVENT_PAGES + 1):
+            try:
+                r = requests.get(f'{SITE}/upcoming-events', params={'page': page}, timeout=30,
+                                 headers={'User-Agent': UA, 'Accept': _HTML_ACCEPT})
+                r.raise_for_status()
+            except requests.RequestException as exc:
+                raise ScrapeRetrySoonError(f'beIN event list failed to load ({type(exc).__name__}).') from exc
+            found = parse_events(r.text, now)
+            # No cards and no card container is not an empty schedule.
+            if page == 1 and not found and 'js-load-more-items-container' not in r.text:
+                raise ScrapeRetrySoonError('beIN event list was not recognised.')
+            events.update((e['slug'], e) for e in found)
+            # Its "Show More" link; asking past the last page is an HTTP 400.
+            if f'page={page + 1}"' not in r.text:
+                break
+        return list(events.values())
+
+    def _live_events(self) -> list[tuple[dict, datetime, datetime]]:
+        """(event, start, end) for matches on now or starting within 48 hours."""
+        self.kept_channel_ids = frozenset()
+        if str(self.config.get('include_events', 'true')).lower() in ('false', '0', 'off', ''):
+            return []
+        now = datetime.now(timezone.utc)
+        out, unread = [], set()
+        for event in self._listing(now):
+            start = event['start']
+            if not start:
+                unread.add(f'{EVENT_PREFIX}{event["slug"]}')
+                continue
+            end = start + timedelta(hours=_EVENT_HOURS.get(event['sport'], _DEFAULT_EVENT_HOURS))
+            if event['live'] and end <= now:
+                end = now + _LIVE_EXTENSION
+            if start < now + _EVENT_LOOKAHEAD and end > now:
+                out.append((event, start, end))
+        if unread:
+            logger.warning('[bein_connect] no start time for %d listed events', len(unread))
+            self.kept_channel_ids = frozenset(unread)
+        return sorted(out, key=lambda e: (e[1], e[0]['slug']))
 
     def fetch_epg(self, channels: list[ChannelData], **kwargs) -> list[ProgramData]:
         from ..guide_cache import station_programs
         programs = []
+        if not hasattr(self, '_events'):
+            try:
+                self._events = self._live_events()
+            except ScrapeRetrySoonError as exc:
+                logger.warning('[bein_connect] %s', exc)
+                self._events = []
+        wanted = {ch.source_channel_id for ch in channels}
+        for event, start, end in self._events:
+            cid = f'{EVENT_PREFIX}{event["slug"]}'
+            if cid not in wanted:
+                continue
+            detail = [event['competition'], event['match'], f'{event["audio"]} audio' if event['audio'] else '']
+            programs.append(ProgramData(
+                source_channel_id=cid,
+                title=_event_name(event),
+                start_time=start,
+                end_time=end,
+                description='. '.join(x for x in detail if x) + '. Live on beIN SPORTS CONNECT.',
+                poster_url=event['art'],
+                category=';'.join(x for x in ('Sports Event', event['sport'], event['league']) if x),
+                is_live=True,
+                episode_id=event['slug'],
+            ))
         for ch in channels:
+            if ch.source_channel_id.startswith(EVENT_PREFIX):
+                continue
             station = ch.gracenote_id or _CHANNELS.get(_SLUGS.get(ch.source_channel_id), (None,) * 4)[3]
             try:
                 programs.extend(station_programs(ch.source_channel_id, station, 'bein_connect'))
@@ -304,32 +485,52 @@ class BeinConnectScraper(BaseScraper):
 
     # ── playback ─────────────────────────────────────────────────────────────
 
+    audit_skip_reason = 'Event channel: checked when it plays, not by the audit'
+
+    def audit_candidates(self, query):
+        from ..models import Channel
+        return query.filter(Channel.stream_url.notlike(f'{EVENT_SCHEME}%'))
+
     def resolve(self, raw_url: str) -> str:
         if not raw_url.startswith(SCHEME):
             raise ValueError(f'Unsupported beIN stream URL: {raw_url}')
-        cid = raw_url[len(SCHEME):]
-        slug = _SLUGS.get(cid)
-        if not slug:
-            raise ValueError(f'Unknown beIN channel: {cid}')
+        event = raw_url.startswith(EVENT_SCHEME)
+        if event:
+            slug = raw_url[len(EVENT_SCHEME):]
+            if not re.fullmatch(r'[a-z0-9-]+', slug):
+                raise ValueError(f'Unsupported beIN stream URL: {raw_url}')
+            cid, label = f'{EVENT_PREFIX}{slug}', 'this event'
+        else:
+            cid = raw_url[len(SCHEME):]
+            slug = _SLUGS.get(cid)
+            if not slug:
+                raise ValueError(f'Unknown beIN channel: {cid}')
+            label = _CHANNELS[slug][1]
         key, _ = self._login_key()
         streams = dict(self.cache.get('bein_streams') or {})
         hit = streams.get(cid) or {}
         if hit.get('key') == key and hit.get('until', 0) > time.time():
             return hit['url']
 
-        embed_url = self._embed_url(slug, self._session_cookie())
-        if not embed_url:
-            embed_url = self._embed_url(slug, self._session_cookie(force=True))
+        try:
+            embed_url = self._embed_url(slug, self._session_cookie())
+            if not embed_url:
+                embed_url = self._embed_url(slug, self._session_cookie(force=True))
+        except requests.HTTPError as exc:
+            if event and exc.response is not None and exc.response.status_code == 404:
+                raise StreamDeadError('beIN event has ended') from exc
+            raise
         if not embed_url:
             if (self.cache.get('bein_session') or {}).get('denied'):
                 raise TVENotAuthorizedError('beIN: your TV provider plan does not include beIN SPORTS.')
-            raise TVENotAuthorizedError(f'beIN: your account cannot watch {_CHANNELS[slug][1]}.')
+            raise TVENotAuthorizedError(f'beIN: your account cannot watch {label}.')
 
         url = self._stream_from_embed(embed_url)
         until = time.time() + _STREAM_CACHE_TTL
         expiry = re.search(r'exp=(\d{10})', url)
         if expiry:
             until = min(until, int(expiry.group(1)) - 120)
+        streams = {k: v for k, v in streams.items() if v.get('until', 0) > time.time()}
         streams[cid] = {'key': key, 'url': url, 'until': until}
         self._update_cache('bein_streams', streams)
         return url
@@ -362,5 +563,5 @@ class BeinConnectScraper(BaseScraper):
         else:
             url = cdn.get('avc_url') or cdn.get('url')
         if not url:
-            raise RuntimeError('beIN: the stream config had no HLS URL (channel off air?)')
+            raise RuntimeError('beIN: the stream config had no HLS URL (off air, or not started yet)')
         return url
