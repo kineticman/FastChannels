@@ -311,6 +311,15 @@ class StreamDeadError(Exception):
     """Raised by audit_resolve() when a channel is confirmed dead (not a transient error)."""
 
 
+class StreamUnavailableError(Exception):
+    """Raised when a channel is expected to be unavailable right now but is not
+    dead — an event before its start, an off-air window. Handled explicitly by
+    play() (503, warning), both stream-audit loops (an expected verdict, no
+    error-budget cost; a channel disabled by an earlier verdict keeps that
+    verdict's row status instead of 'unavailable') and the channel inspector
+    ('unavailable' status): never as a failure or a confirmed-dead."""
+
+
 class ScrapeSkipError(Exception):
     """Raised when a scraper should skip the current run without treating it as a hard failure."""
 

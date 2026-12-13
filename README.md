@@ -222,7 +222,7 @@ The Channels page is where you fine-tune your lineup after scraping.
 - **Enable/Disable toggle** — removes a channel from M3U/EPG output without deleting it
 - **Gracenote ID** — click any Gracenote field to edit it inline; auto-saves on tab-out. Useful if a channel is missing guide data and you know its station ID.
 - **Preview (eye icon)** — shows current/next program info and an in-browser stream preview
-- **Inspect (magnifying glass)** — does a live check of that one channel's stream: confirms it's Live, or tells you it's DRM, Dead, VOD, or not sending data. Useful for spot-checking without running a full audit.
+- **Inspect (magnifying glass)** — does a live check of that one channel's stream: confirms it's Live, or tells you it's DRM, Dead, VOD, not sending data, or **Not up yet** (an event whose stream hasn't started or isn't up yet — recheck it after the scheduled start). Useful for spot-checking without running a full audit.
 
 **Bulk actions:** Check any rows (or use "select all") and a bulk action bar appears at the bottom — enable or disable everything selected at once.
 

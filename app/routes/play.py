@@ -81,7 +81,7 @@ _CSPAN_PROXY_SESSION.headers.update(_CSPAN_CDN_HEADERS)
 
 
 from ..scrapers.amazon_prime_free import AMAZON_DRM_SOURCES
-from ..scrapers.base import StreamDeadError
+from ..scrapers.base import StreamDeadError, StreamUnavailableError
 from ..tve.adobe_pass import TVEAuthError, TVENotAuthorizedError
 from .tasks import trigger_channel_auto_disable
 
@@ -3681,6 +3681,17 @@ def play(source_name: str, channel_id: str):
             trigger_channel_auto_disable(channel.id, 'NotAuthorized')
             resolved_url = None
             resolve_dead = True
+        except StreamUnavailableError as e:
+            # Expected right now but not dead — an event before its start, an
+            # off-air window. Same 503 as a transient failure, but a warning:
+            # players and bridge sweeps retry these routinely, and an ERROR
+            # per attempt buries real resolve failures.
+            logger.warning(
+                '[play] stream unavailable request_id=%s ip=%s source=%s channel_id=%s channel_name=%s: %s',
+                getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name, e,
+            )
+            resolved_url = None
+            resolve_error = str(e)
         except TVEAuthError as e:
             # A missing or expired TV-provider sign-in is an expected 503,
             # not an unhandled scraper failure. The per-network settings row

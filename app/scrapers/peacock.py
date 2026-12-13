@@ -43,7 +43,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 from .base import (BaseScraper, ChannelData, ConfigField, EVENT_CHANNEL_TAG, ProgramData,
-                   infer_language_from_metadata)
+                   StreamUnavailableError, infer_language_from_metadata)
 from ..sports import normalize_league, sport_for_league
 from ..tve.adobe_pass import TVENotAuthorizedError
 
@@ -89,7 +89,9 @@ EVENT_UNCATEGORIZED = 'Other'
 HOME_PAGE_ID = '32849634-d3d3-11e9-bbc6-d7a405d0af9d'
 LIVE_UPCOMING_RAIL_ID = '6152c818-45b4-11ed-bfab-eb5db787c42d'
 EVENT_END_GRACE_SECONDS = 2 * 3600  # matches ESPN's event-channel retirement grace
+EVENT_START_GRACE_SECONDS = 15 * 60  # manifest-probe 5xx window after the cached start (see _check_event_manifest)
 EVENT_LOOKAHEAD_HOURS = 48  # how far out "Live & Upcoming" becomes a channel (ESPN/Amazon Sports use the same)
+EVENT_START_TOLERANCE_SECONDS = 10 * 60  # cached-start staleness window: inside it, fall through to the manifest probe instead of refusing on the timestamp alone
 
 # Guide channel "sections" (Peacock's own shelf names) -> our category, first hit
 # wins. Anything unlisted falls back to the channel's classification, then
@@ -549,18 +551,51 @@ class PeacockScraper(BaseScraper):
 
     # ── Playback / DRM ───────────────────────────────────────────────────────
 
+    def _event_start(self, channel_id: str):
+        """Cached scheduled start for an event channel, or None."""
+        return (self.cache.get(EVENT_STARTS_CACHE_KEY) or {}).get(
+            channel_id.removeprefix(EVENT_CHANNEL_PREFIX))
+
+    def _raise_if_not_started(self, channel_id: str) -> None:
+        """Raise StreamUnavailableError if the cached start is in the future
+        by more than the tolerance window. Called at the top of resolve
+        (audit_resolve delegates to resolve), so /play tunes and audits
+        short-circuit BEFORE minting a playout (the audit-only pre-check
+        left every pre-start tune minting one, then refusing on the
+        manifest probe). Inside the tolerance
+        window the cached start may be stale (event moved earlier), so
+        fall through and let the manifest probe decide. Accepted tradeoff:
+        an event moved earlier by MORE than the tolerance still refuses
+        until the next scrape refreshes the cache — the alternative
+        (always probing) reintroduces a playout mint per pre-start retry."""
+        start = self._event_start(channel_id)
+        if start and time.time() < start - EVENT_START_TOLERANCE_SECONDS:
+            when = datetime.fromtimestamp(start, tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+            raise StreamUnavailableError(f'Peacock: event has not started yet (scheduled for {when})')
+
     def audit_resolve(self, raw_url: str) -> str:
-        if (raw_url or '').removeprefix(SCHEME).startswith(EVENT_CHANNEL_PREFIX):
-            # An upcoming event has no stream yet; its place in the schedule is the check.
-            return raw_url
+        # Plain delegation: resolve() runs the same _raise_if_not_started
+        # pre-check for event ids (before any playout is minted), so a
+        # future event raises StreamUnavailableError here too, a due event
+        # gets the entitlement check, and no-start/linear go straight
+        # through. The audit records the raise as an expected verdict.
         return self.resolve(raw_url)
 
     def _check_event_manifest(self, channel_id: str, mpd_url: str) -> None:
         """Peacock mints a playout for an event before it airs, but the CDN has no
-        manifest until the stream is up (404 or 500, seen 2026-12-11). Say so here
-        instead of redirecting the player to it."""
+        manifest until the stream is up. Refuse on 404/410 (any time) and on
+        5xx only inside the start window (before the cached start, or within
+        EVENT_START_GRACE_SECONDS past it); anything else is left to the
+        player, so a CDN refusing this probe cannot block a tune that would
+        have played. 404 and 500 are the ones seen hitting this (2026-12-11).
+        Answer 503 here instead of redirecting the player to a manifest that
+        is not up."""
+        # Single-shot probe, deliberately NOT self.session: that session's
+        # retry adapter re-GETs several 5xx (incl. 500) before deciding, and
+        # a 500 here already means "no manifest yet" — retrying it would
+        # delay every pre-start 503 on the /play path by up to ~30s.
         try:
-            r = self.session.get(mpd_url, headers={'User-Agent': UA}, timeout=10, stream=True)
+            r = requests.get(mpd_url, headers={'User-Agent': UA}, timeout=5, stream=True)
             status = r.status_code
             r.close()
         except requests.RequestException as e:
@@ -568,15 +603,35 @@ class PeacockScraper(BaseScraper):
             return
         if status < 400:
             return
-        start = (self.cache.get(EVENT_STARTS_CACHE_KEY) or {}).get(channel_id.removeprefix(EVENT_CHANNEL_PREFIX))
+        if status not in (404, 410) and status < 500:
+            logger.info('[peacock] event manifest check for %s returned HTTP %s; '
+                        'letting the tune proceed', channel_id, status)
+            return
+        start = self._event_start(channel_id)
         if start and time.time() < start:
+            # Kept for the message wording: resolve() short-circuits only
+            # beyond the tolerance window, so a refusal landing here (inside
+            # the window, or a sub-second race) still names the start time.
             when = datetime.fromtimestamp(start, tz=timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
-            raise RuntimeError(f'Peacock: event has not started yet (scheduled for {when}); '
-                               f'its stream is not up (manifest HTTP {status})')
-        raise RuntimeError(f'Peacock: event stream is not up (manifest HTTP {status})')
+            raise StreamUnavailableError(f'Peacock: event has not started yet (scheduled for {when}); '
+                                         f'its stream is not up (manifest HTTP {status})')
+        if status >= 500 and (start is None or time.time() >= start + EVENT_START_GRACE_SECONDS):
+            # Past its start by more than the grace window, a 5xx here is a
+            # CDN blip, not "not up yet" — let the tune (and the player's own
+            # retry) proceed instead of blocking a live event with a 503.
+            logger.info('[peacock] event manifest check for %s returned HTTP %s (event already started); '
+                        'letting the tune proceed', channel_id, status)
+            return
+        raise StreamUnavailableError(f'Peacock: event stream is not up (manifest HTTP {status})')
 
     def resolve(self, raw_url: str) -> str:
         channel_id = (raw_url or '').removeprefix(SCHEME)
+        if channel_id.startswith(EVENT_CHANNEL_PREFIX):
+            # Short-circuit a not-yet-started event before anything else:
+            # no token refresh, no playout mint (each retry would otherwise
+            # POST /video/playouts/event against the account just to be
+            # refused on the manifest probe below).
+            self._raise_if_not_started(channel_id)
         # Scrapes are hours apart but the userToken lives ~hours; refresh here
         # too or playout 400s with OVP_00007 "Expired OTT user token".
         self.pre_run_setup()

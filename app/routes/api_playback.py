@@ -13,7 +13,7 @@ from ..models import Channel, Program, AppSettings, Feed
 from ..scrapers import registry
 from ..scrapers.playlist import is_playlist_source
 from ..scrapers.amazon_prime_free import AMAZON_DRM_SOURCES
-from ..scrapers.base import EVENT_CHANNEL_TAG, StreamDeadError
+from ..scrapers.base import EVENT_CHANNEL_TAG, StreamDeadError, StreamUnavailableError
 from ..channel_tags import is_event_channel
 from ..hls import (
     inspect_hls_drm,
@@ -179,6 +179,8 @@ def _inspect_drm_bridge(ch, source, scraper_cls):
             mpd_url = scraper.resolve(ch.stream_url)
     except StreamDeadError as e:
         return jsonify({'status': 'dead', 'detail': str(e)})
+    except StreamUnavailableError as e:
+        return jsonify({'status': 'unavailable', 'detail': str(e)})
     except Exception as e:
         return jsonify({'status': 'error', 'detail': f'DASH resolve failed: {e}'})
     finally:
@@ -266,7 +268,7 @@ def inspect_channel(channel_id):
     Single-channel inspector: resolve the stream URL directly, parse the HLS manifest,
     check for DRM/VOD, then pull one segment to confirm video data is flowing.
     Returns: { status, detail, segment_bytes }
-      status: 'live' | 'drm' | 'dead' | 'vod' | 'no_data' | 'error'
+      status: 'live' | 'drm' | 'dead' | 'vod' | 'no_data' | 'error' | 'unavailable'
     """
     ch     = Channel.query.get_or_404(channel_id)
     source = ch.source
@@ -294,6 +296,8 @@ def inspect_channel(channel_id):
             resolved_url = scraper.resolve(ch.stream_url)
         except StreamDeadError as e:
             return jsonify({'status': 'dead', 'detail': str(e)})
+        except StreamUnavailableError as e:
+            return jsonify({'status': 'unavailable', 'detail': str(e)})
         except Exception as e:
             return jsonify({'status': 'error', 'detail': f'URL resolve failed: {e}'})
         finally:
@@ -352,6 +356,8 @@ def inspect_channel(channel_id):
                 return jsonify({'status': 'live', 'detail': 'Session-based CDN — verified via feed (client playback should work)'})
             except StreamDeadError as e:
                 return jsonify({'status': 'dead', 'detail': str(e)})
+            except StreamUnavailableError as e:
+                return jsonify({'status': 'unavailable', 'detail': str(e)})
             except Exception:
                 pass  # fall through to normal manifest fetch
 

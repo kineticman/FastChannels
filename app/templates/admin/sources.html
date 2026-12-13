@@ -434,6 +434,7 @@
     .audit-last-result .aud-auth    { color: var(--danger); }
     .audit-last-result .aud-drm     { color: var(--warning); }
     .audit-last-result .aud-403     { color: var(--warning); }
+    .audit-last-result .aud-unavailable { color: var(--warning); }
     .audit-last-result .aud-ok      { color: var(--success-soft); }
     .audit-last-result .aud-bridge  { color: var(--info-soft, #7eb8f7); }
     .audit-last-result .aud-partial { color: var(--text-muted, #888); font-style: italic; }
@@ -955,6 +956,7 @@
     .audit-row-reason.drm          { color: var(--warning); }
     .audit-row-reason.rate-limited { color: var(--warning); }
     .audit-row-reason.skipped      { color: var(--text-muted); font-weight: 500; }
+    .audit-row-reason.unavailable  { color: var(--warning); }
     .btn-audit-reenable {
       background: var(--accent-bg); color: var(--accent-soft); border: none; border-radius: 4px;
       padding: 0.18rem 0.5rem; font-size: 0.72rem; cursor: pointer; white-space: nowrap;
@@ -2436,6 +2438,7 @@
     let _auditModalGrace      = 0;
     const _lastRecheckIds     = {};
     const _lastRecheckAuthIds = {};
+    const _lastRecheckUnavailIds = {};
     const _auditScopeBySource = {};
     const _auditEventCount    = {};
 
@@ -2503,6 +2506,7 @@
         if (data.vod)         bits.push(`<span class="aud-vod">${data.vod} VOD</span>`);
         if (data.flagged)     bits.push(`<span class="aud-drm">${data.flagged} DRM</span>`);
         if (data.skipped_403) bits.push(`<span class="aud-403">${data.skipped_403} blocked</span>`);
+        if (data.unavailable) bits.push(`<span class="aud-unavailable">${data.unavailable} not up yet</span>`);
         let statusText, note, sectionClass = 'audit-running-section';
         if (inCooldown) {
           const mins = Math.max(1, Math.ceil((data.cooldown_remaining || 0) / 60));
@@ -2531,7 +2535,7 @@
               ${ts ? `<div class="audit-summary-ts">${escapeHtml(ts)}</div>` : ''}
             </div>`;
         } else {
-          const ok  = Math.max(0, (result.checked || 0) - (result.vod || 0) - (result.flagged || 0) - (result.bridged || 0));
+          const ok  = Math.max(0, (result.checked || 0) - (result.vod || 0) - (result.flagged || 0) - (result.bridged || 0) - (result.unavailable || 0));
           const bits = [
             result.total       ? (result.aborted_reason && result.channel_count ? `${result.total} of ${result.channel_count} scanned` : `${result.total} scanned`) + (result.not_in_output ? ` (${result.not_in_output} not in output)` : '') : null,
             result.scope ? (result.scope === 'all' ? 'all channels' : 'linear only') : null,
@@ -2544,6 +2548,7 @@
             result.flagged     ? `<span class="aud-drm">${result.flagged} DRM</span>`              : null,
             result.bridged     ? `<span class="aud-bridge">${result.bridged} bridged (DRM)</span>` : null,
             result.skipped_403 ? `<span class="aud-403">${result.skipped_403} blocked</span>` : null,
+            result.unavailable ? `<span class="aud-unavailable">${result.unavailable} not up yet</span>` : null,
             result.errors      ? `${result.errors} errors`                                         : null,
           ].filter(Boolean);
           html += `
@@ -2563,17 +2568,28 @@
           const unauthorized = report.channels.filter(c => c.status === 'not-authorized');
           const limited = report.channels.filter(c => c.status === 'rate-limited');
           const errors  = report.channels.filter(c => c.status === 'error');
+          const unavailable = report.channels.filter(c => c.status === 'unavailable');
           const skipped = report.channels.filter(c => c.status === 'skipped');
 
           const formatReasonText = (reason, status) => {
             const text = String(reason || '').trim();
-            if (!text) return status === 'dead' ? 'Dead' : status === 'vod' ? 'VOD' : status === 'rate-limited' ? 'Blocked' : '';
+            if (!text) return status === 'dead' ? 'Dead' : status === 'vod' ? 'VOD' : status === 'rate-limited' ? 'Blocked' : status === 'unavailable' ? 'Not up yet' : '';
             if (status === 'dead') return 'Dead';
             if (status === 'vod') return 'VOD';
             if (status === 'not-authorized') return 'Not authorized';
             if (status === 'drm') return 'DRM';
             if (status === 'drm_bridge') return text ? `${text} (bridged)` : 'Bridged';
             if (status === 'skipped') return text;
+            if (status === 'unavailable') {
+              // Reasons arrive as 'StreamUnavailableError: Peacock: ...(manifest HTTP 404)'
+              // or 'HTTP 404: Peacock: ...' — strip both prefixes, keep the message.
+              const cleaned = text
+                .replace(/^StreamUnavailableError:\s*/, '')
+                .replace(/^HTTP\s+\d{3}:\s*/, '')
+                .replace(/\(manifest HTTP \d{3}\)\s*$/, '')
+                .trim();
+              return cleaned || 'Not up yet';
+            }
             const httpMatch = text.match(/^HTTP\s+(\d{3})(?::\s*(.*))?$/i);
             if (httpMatch) return `HTTP ${httpMatch[1]}`;
             const embeddedHttp = text.match(/\bHTTP\s+(\d{3})\b/i);
@@ -2600,6 +2616,7 @@
           html += renderGroup('DRM', drm, false);
           html += renderGroup('Bridged — DRM detected, kept active via a configured capture path', bridged, false);
           html += renderGroup('Blocked — geo/location or rate-limited, not a session problem', limited, false);
+          html += renderGroup('Not up yet — event stream not started or already ended', unavailable, false);
           html += renderGroup('Errors', errors, false);
           if (skipped.length === report.channels.length && result && result.checked > 0) {
             html += `<div class="audit-no-results" style="color:var(--success-soft);padding:0.75rem 0;">✓ All ${result.total || result.checked} checked channels are healthy.</div>`;
@@ -2608,12 +2625,21 @@
           html += `</div>`;
           _lastRecheckIds[sourceId] = limited.map(c => c.id).filter(Boolean);
           _lastRecheckAuthIds[sourceId] = unauthorized.map(c => c.id).filter(Boolean);
-        } else if (!result) {
-          html += `<div class="audit-no-results">No audit has been run yet. Choose which channels to check below.</div>`;
-        } else if (result && result.channel_count === 0) {
-          html += `<div class="audit-no-results">No channels matched this audit scope.</div>`;
-        } else if (result && result.checked > 0) {
-          html += `<div class="audit-no-results" style="color:var(--success-soft)">✓ All ${result.total || result.checked} channels are healthy.</div>`;
+          _lastRecheckUnavailIds[sourceId] = unavailable.map(c => c.id).filter(Boolean);
+        } else {
+          // No report rows (e.g. a recheck just cleared the last ones):
+          // clear the cached recheck ids too, or the buttons below keep
+          // offering ids whose rows are already gone.
+          _lastRecheckIds[sourceId] = [];
+          _lastRecheckAuthIds[sourceId] = [];
+          _lastRecheckUnavailIds[sourceId] = [];
+          if (!result) {
+            html += `<div class="audit-no-results">No audit has been run yet. Choose which channels to check below.</div>`;
+          } else if (result.channel_count === 0) {
+            html += `<div class="audit-no-results">No channels matched this audit scope.</div>`;
+          } else if (result.checked > 0) {
+            html += `<div class="audit-no-results" style="color:var(--success-soft)">✓ All ${result.total || result.checked} channels are healthy.</div>`;
+          }
         }
       }
 
@@ -2628,10 +2654,12 @@
 
       const recheckIds = _lastRecheckIds[sourceId] || [];
       const recheckAuthIds = _lastRecheckAuthIds[sourceId] || [];
+      const recheckUnavailIds = _lastRecheckUnavailIds[sourceId] || [];
       html += `
         <div class="audit-modal-actions">
           ${!isRunning && recheckIds.length ? `<button class="btn btn-audit" onclick="recheckRateLimited(${Number(sourceId)})">Recheck Rate-limited (${recheckIds.length})</button>` : ''}
           ${!isRunning && recheckAuthIds.length ? `<button class="btn btn-audit" onclick="recheckRateLimited(${Number(sourceId)}, 'auth')" title="Check only the channels the account was not entitled to, and turn on any that work again">Recheck Not authorized (${recheckAuthIds.length})</button>` : ''}
+          ${!isRunning && recheckUnavailIds.length ? `<button class="btn btn-audit" onclick="recheckRateLimited(${Number(sourceId)}, 'unavailable')" title="Check only the events whose stream was not up yet; one that has started now will play">Recheck Not up yet (${recheckUnavailIds.length})</button>` : ''}
           ${!isRunning ? `<button class="btn btn-audit" onclick="runAudit(${Number(sourceId)})">${result ? 'Run Audit Again' : 'Run Audit'}</button>` : ''}
           <button class="btn-cancel-modal" onclick="_closeAuditModal()">Close</button>
         </div>`;
@@ -2665,7 +2693,9 @@
     }
 
     async function recheckRateLimited(sourceId, kind) {
-      const ids = (kind === 'auth' ? _lastRecheckAuthIds : _lastRecheckIds)[sourceId] || [];
+      const ids = (kind === 'auth' ? _lastRecheckAuthIds
+               : kind === 'unavailable' ? _lastRecheckUnavailIds
+               : _lastRecheckIds)[sourceId] || [];
       if (!ids.length) return;
       const content = document.getElementById('audit-modal-content');
       if (!content) return;
@@ -2867,6 +2897,7 @@
           if (data.flagged)      bits.push(`${data.flagged} DRM`);
           if (data.dead)         bits.push(`${data.dead} dead`);
           if (data.skipped_403)  bits.push(`${data.skipped_403} blocked`);
+          if (data.unavailable)  bits.push(`${data.unavailable} not up yet`);
           return { cls: 'audit-status-running', text: '📋 ' + bits.join(' · ') };
         }
         return { cls: 'audit-status-running', text: 'Stream Audit running…' };
@@ -2890,7 +2921,7 @@
     function _renderLastAuditResult(sourceId, r) {
       const el = document.getElementById(`audit-last-result-${sourceId}`);
       if (!el || !r) return;
-      const ok    = (r.checked || 0) - (r.flagged || 0) - (r.vod || 0) - (r.bridged || 0);
+      const ok    = Math.max(0, (r.checked || 0) - (r.flagged || 0) - (r.vod || 0) - (r.bridged || 0) - (r.unavailable || 0));
       const when  = r.ts ? _relAgo(new Date(r.ts).getTime()) : '';
       const full  = r.ts ? new Date(r.ts).toLocaleString() : '';
       if (r.skipped_reason) {
@@ -2911,6 +2942,7 @@
       if (r.flagged)          bits.push(`${r.flagged} DRM`);
       if (r.bridged)          bits.push(`${r.bridged} bridged (DRM)`);
       if (r.skipped_403)      bits.push(`${r.skipped_403} blocked`);
+      if (r.unavailable)      bits.push(`${r.unavailable} not up yet`);
       if (r.errors)           bits.push(`${r.errors} errors`);
       const tag = r.aborted_reason ? ` (aborted — ${r.aborted_reason})` : r.partial ? ' (partial)' : '';
       // The row gets the short form; the abort reason (often a whole

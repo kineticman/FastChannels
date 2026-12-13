@@ -42,6 +42,7 @@ from app.scrapers.playlist import is_playlist_source, event_group_miss_limit, li
 from app.scrapers.base import (
     EVENT_CHANNEL_TAG,
     StreamDeadError,
+    StreamUnavailableError,
     ScrapeRetrySoonError,
     ScrapeSkipError,
     is_ssl_handshake_failure,
@@ -824,6 +825,48 @@ def _active_bridge_label(source_name: str) -> str:
 # never touched here.
 _AUTO_RECOVERABLE_REASONS = ('Dead', 'NotAuthorized')
 
+# Report-row statuses the bulk audit counts in `checked` (every such row
+# is appended after a checked += 1). The recheck reconciliation and both
+# prune paths key off this one set — keep it in step with the bulk writers.
+_COUNTED_STATUSES = ('unavailable', 'vod', 'drm', 'drm_bridge')
+
+
+def _recompute_row_counters(summary: dict, rows) -> None:
+    """Recompute the summary's row-status counters from report rows.
+    `errors` is deliberately NOT recomputed: the bulk audit increments it
+    for failures that write no row (transient resolve failures, cooldown
+    opt-outs, empty resolves), so the row count would understate it."""
+    for _key, _st in (('unavailable', 'unavailable'),
+                      ('not_authorized', 'not-authorized'),
+                      ('vod', 'vod'), ('flagged', 'drm'),
+                      ('bridged', 'drm_bridge'), ('dead', 'dead'),
+                      ('skipped_403', 'rate-limited')):
+        summary[_key] = sum(1 for c in rows if c.get('status') == _st)
+
+
+def _unavailable_row_status(ch) -> str:
+    """Report-row status for a StreamUnavailableError verdict.
+
+    A channel disabled by an earlier verdict stays disabled (the audit
+    leaves its flags untouched) — keep that verdict and count it, rather
+    than relabelling it "unavailable" and hiding that it is still off:
+    Dead -> 'dead', NotAuthorized -> 'not-authorized', VOD -> 'vod',
+    DRM:* -> 'drm', AuditError:* -> 'error'. An active channel (or one
+    whose disable reason is none of those) is a genuine 'unavailable'.
+    """
+    reason = ch.disable_reason or ''
+    if reason == 'Dead':
+        return 'dead'
+    if reason == 'NotAuthorized':
+        return 'not-authorized'
+    if reason == 'VOD':
+        return 'vod'
+    if reason.startswith('DRM'):
+        return 'drm'
+    if reason.startswith('AuditError'):
+        return 'error'
+    return 'unavailable'
+
 
 def _reactivate_recovered(ch) -> None:
     """Undo an automatic disable once the audit sees the stream work again."""
@@ -967,6 +1010,7 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
         not_authorized = 0
         errors   = 0
         skipped_403 = 0
+        unavailable = 0  # events due but not up yet (StreamUnavailableError) — expected, shown separately
         # A DRM (FairPlay) channel is bridged — kept active + marked requires_drm_bridge so
         # it flows into a bridge feed — only when BOTH some bridge mode is on (PrismCast
         # globally, or FastChannels Player for its trusted sources) AND the source has
@@ -1008,7 +1052,7 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
 
         import json as _json_audit
         def _audit_progress(done, total_, flagged_=0, dead_=0, vod_=0, errors_=0, skipped_403_=0, phase='checking',
-                             not_authorized_=0, cooldown_override: tuple | None = None):
+                             not_authorized_=0, unavailable_=0, cooldown_override: tuple | None = None):
             if not _redis_audit:
                 return
             try:
@@ -1038,6 +1082,7 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                         'flagged': flagged_, 'dead': dead_, 'vod': vod_, 'errors': errors_,
                         'skipped_403': skipped_403_,
                         'not_authorized': not_authorized_,
+                        'unavailable': unavailable_,
                         'cooldown_remaining': _cd_remaining,
                         'cooldown_reason': _cd_reason,
                         'current_index': getattr(_audit_progress, '_current_index', None),
@@ -1070,7 +1115,7 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                                 source_name, i, total, ch.source_channel_id, ch.name, (ch.stream_url or '')[:120])
                 _audit_progress._current_index = i
                 _audit_progress._current_channel = ch.name
-                _audit_progress(i - 1, total, flagged, dead, vod, errors, skipped_403, not_authorized_=not_authorized)
+                _audit_progress(i - 1, total, flagged, dead, vod, errors, skipped_403, not_authorized_=not_authorized, unavailable_=unavailable)
                 # Resolve the raw stream URL. Use audit_resolve() if the scraper
                 # provides a lighter-weight bulk-check variant (e.g. Plex skips tune).
                 _resolve = resolver_for_audit(getattr(scraper, 'audit_resolve', scraper.resolve))
@@ -1112,6 +1157,53 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                         'reason': _audit_reason_from_exception(auth_exc),
                     })
                     logger.info('[audit] not authorized: %s  (%s)', ch.name, auth_exc)
+                    continue
+                except StreamUnavailableError as unavail_exc:
+                    # Expected right now (event not started / late start / in
+                    # its end-grace tail), not a failure: no error-budget cost,
+                    # counters reset like the other expected verdicts. Two
+                    # raise paths can land here: audit_resolve's cached-start
+                    # pre-start raise, and resolve's manifest-probe refusal
+                    # (404/410, or 5xx inside the grace window).
+                    # A channel disabled by an earlier verdict stays disabled
+                    # (we leave its flags untouched) — keep that verdict and,
+                    # for the auto-recoverable ones, its Re-enable button,
+                    # instead of relabelling it "unavailable" and hiding that
+                    # it is still off. Counters must match the row status:
+                    # dead/not-authorized/error count toward their own
+                    # counter only; vod/drm ALSO count in `checked` (every
+                    # other vod/drm write follows a checked += 1 — see
+                    # _COUNTED_STATUSES); a genuine unavailable counts
+                    # checked+unavailable, exactly once.
+                    consecutive_errors = 0
+                    consecutive_skipped_403 = 0
+                    consecutive_transient_errors = 0
+                    status = _unavailable_row_status(ch)
+                    if status == 'not-authorized':
+                        not_authorized += 1
+                    elif status == 'dead':
+                        dead += 1
+                    elif status == 'vod':
+                        # Every other vod/drm write follows a checked += 1
+                        # and the recheck counted set assumes it, so count
+                        # this one the same way or ok drops by one for good.
+                        checked += 1
+                        vod += 1
+                    elif status == 'drm':
+                        checked += 1
+                        flagged += 1
+                    elif status == 'error':
+                        errors += 1
+                    else:
+                        checked += 1
+                        unavailable += 1
+                    report_channels.append({
+                        'id': ch.id,
+                        'name': ch.name,
+                        'status': status,
+                        'reason': _audit_reason_from_exception(unavail_exc),
+                    })
+                    logger.info('[audit] unavailable (expected): %s (%s)', ch.name, unavail_exc)
                     continue
                 except Exception as re_exc:
                     if _is_transient_network_error(re_exc):
@@ -1156,7 +1248,7 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                         _waited = 0
                         while _waited < wait:
                             _audit_progress(i - 1, total, flagged, dead, vod, errors,
-                                            skipped_403, phase='cooldown', not_authorized_=not_authorized)
+                                            skipped_403, phase='cooldown', not_authorized_=not_authorized, unavailable_=unavailable)
                             _time.sleep(min(15, wait - _waited))
                             _waited += 15
                             if not _cooldown_active():
@@ -1299,7 +1391,7 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                     # graduated backoff as before.
                     if r.status_code == 403 and consecutive_skipped_403 < 5:
                         _audit_progress(i - 1, total, flagged, dead, vod, errors, skipped_403,
-                                         not_authorized_=not_authorized,
+                                         not_authorized_=not_authorized, unavailable_=unavailable,
                                          cooldown_override=(10, 'HTTP 403 — geo-block check'))
                         _time.sleep(10)
                     elif r.status_code != 403 and consecutive_skipped_403 < 5:
@@ -1307,7 +1399,7 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                         logger.warning('[audit] %s rate-limited (%d), backing off %ds…',
                                        source_name, r.status_code, wait)
                         _audit_progress(i - 1, total, flagged, dead, vod, errors, skipped_403,
-                                         not_authorized_=not_authorized,
+                                         not_authorized_=not_authorized, unavailable_=unavailable,
                                          cooldown_override=(min(wait, 30), f'HTTP {r.status_code} — rate-limited'))
                         _time.sleep(min(wait, 30))
                     r = _run_with_signal_timeout(
@@ -1553,12 +1645,13 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                     persist_source_cache_updates(source.id, {'last_audit_result': {
                         'total': i, 'checked': checked, 'flagged': flagged, 'bridged': bridged,
                         'dead': dead, 'vod': vod, 'not_authorized': not_authorized, 'errors': errors, 'skipped_403': skipped_403,
+                        'unavailable': unavailable,
                         'ts': datetime.now(timezone.utc).isoformat(),
                         'partial': True,
                     }})
-                    _audit_progress(i, total, flagged, dead, vod, errors, skipped_403, not_authorized_=not_authorized)
-                    logger.info('[audit] %s: %d/%d — checked=%d flagged=%d dead=%d vod=%d not_authorized=%d errors=%d skipped_403=%d',
-                                source_name, i, total, checked, flagged, dead, vod, not_authorized, errors, skipped_403)
+                    _audit_progress(i, total, flagged, dead, vod, errors, skipped_403, not_authorized_=not_authorized, unavailable_=unavailable)
+                    logger.info('[audit] %s: %d/%d — checked=%d flagged=%d dead=%d vod=%d not_authorized=%d errors=%d skipped_403=%d unavailable=%d',
+                                source_name, i, total, checked, flagged, dead, vod, not_authorized, errors, skipped_403, unavailable)
 
                 if source_name == 'plex':
                     logger.debug('[audit-debug] %s %d/%d finish elapsed=%.2fs checked=%d dead=%d flagged=%d vod=%d errors=%d',
@@ -1594,6 +1687,7 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                 'not_in_output': not_in_output,
                 'checked': checked, 'flagged': flagged, 'bridged': bridged,
                 'dead': dead, 'vod': vod, 'not_authorized': not_authorized, 'errors': errors, 'skipped_403': skipped_403,
+                'unavailable': unavailable,
                 'ts': datetime.now(timezone.utc).isoformat(),
             },
             'last_audit_report': {
@@ -1602,8 +1696,8 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
             },
         })
         _audit_progress(0, 0, phase='done')
-        logger.info('[audit] %s: done — total=%d checked=%d flagged=%d bridged=%d dead=%d vod=%d not_authorized=%d errors=%d skipped_403=%d',
-                    source_name, total, checked, flagged, bridged, dead, vod, not_authorized, errors, skipped_403)
+        logger.info('[audit] %s: done — total=%d checked=%d flagged=%d bridged=%d dead=%d vod=%d not_authorized=%d errors=%d skipped_403=%d unavailable=%d',
+                    source_name, total, checked, flagged, bridged, dead, vod, not_authorized, errors, skipped_403, unavailable)
         # The audit decides which channels are bridge-only, so the playlists (regular
         # and every bridge output) change with it: rebuild now rather than at the next
         # scheduled refresh, or a user copying a playlist right after auditing gets the
@@ -1640,14 +1734,62 @@ def run_stream_audit_recheck(source_name: str, channel_ids: list):
             scraper.pre_run_setup()
         except Exception:
             pass
+        # Same DASH classification inputs the bulk audit uses, so a recheck
+        # of a started DRM event lands on its bridged/drm verdict instead
+        # of a plain pass (see the 200 branch below).
+        _bridge_capable_rc = bool(getattr(scraper_cls, 'license_url', None))
+        _drm_bridge_mode_rc = _drm_bridge_mode_for(source_name)
+        _always_drm_rc = getattr(scraper_cls, 'all_channels_require_drm_bridge', False)
+        _audit_ignore_vod_rc = getattr(scraper_cls, 'audit_ignore_vod', False)
 
         previous_scope = (load_source_cache(source.id).get('last_audit_result') or {}).get('scope', 'linear')
         channels_query = Channel.query.filter(Channel.id.in_(channel_ids), Channel.source_id == source.id)
         if previous_scope != 'all':
             channels_query = channels_query.filter(~event_channel_clause())
         channels = channels_query.all()
+        # Ids requested but not returned may be deleted channels OR channels
+        # filtered out by the scope clause above. Only prune rows whose ids
+        # are confirmed absent from the Channel table entirely.
+        _found_ids = {c.id for c in channels}
+        _absent_ids = set()
+        _not_returned = [cid for cid in channel_ids if cid not in _found_ids]
+        if _not_returned:
+            _present = {cid for cid, in db.session.query(Channel.id).filter(
+                Channel.id.in_(_not_returned)).all()}
+            _absent_ids = set(_not_returned) - _present
         total = len(channels)
         if not total:
+            # Every requested channel is gone (e.g. an ended event channel
+            # deleted since the audit). Prune confirmed-deleted rows from
+            # the saved report so stale 'Not up yet' entries stop counting
+            # against ok forever — the Recheck button would otherwise offer
+            # the same dead ids on every open until a full audit runs.
+            # `checked` drops by one per pruned COUNTED row (the bulk audit
+            # counted it); uncounted rows (dead/not-authorized/error/
+            # rate-limited) leave checked alone. `errors` keeps its bulk
+            # value (row-less failures included).
+            if _absent_ids:
+                _cache = load_source_cache(source.id)
+                _report = dict(_cache.get('last_audit_report') or {})
+                _all_rows = _report.get('channels') or []
+                _rows = [c for c in _all_rows if c.get('id') not in _absent_ids]
+                _pruned = [c for c in _all_rows if c.get('id') in _absent_ids]
+                if _pruned:
+                    _report['channels'] = _rows
+                    _report['ts'] = datetime.now(timezone.utc).isoformat()
+                    _summary = dict(_cache.get('last_audit_result') or {})
+                    _recompute_row_counters(_summary, _rows)
+                    if isinstance(_summary.get('checked'), int):
+                        _summary['checked'] = max(0, _summary['checked'] - sum(
+                            1 for c in _pruned
+                            if c.get('status') in _COUNTED_STATUSES))
+                    _summary['ts'] = datetime.now(timezone.utc).isoformat()
+                    persist_source_cache_updates(source.id, {
+                        'last_audit_report': _report,
+                        'last_audit_result': _summary,
+                    })
+                    logger.info('[audit-recheck] %s: pruned %d stale row(s) for deleted channels',
+                                source_name, len(_pruned))
             return
 
         _audit_key = f'audit:progress:{source_name}'
@@ -1658,6 +1800,8 @@ def run_stream_audit_recheck(source_name: str, channel_ids: list):
             _redis_rc = None
 
         import json as _json_rc
+        _unavail_so_far = 0
+
         def _rc_progress(done, total_, phase='checking'):
             if not _redis_rc:
                 return
@@ -1667,7 +1811,7 @@ def run_stream_audit_recheck(source_name: str, channel_ids: list):
                 else:
                     _redis_rc.setex(_audit_key, 600, _json_rc.dumps({
                         'phase': 'recheck', 'done': done, 'total': total_,
-                        'scope': previous_scope,
+                        'scope': previous_scope, 'unavailable': _unavail_so_far,
                         'ts': _time.time(),
                     }))
             except Exception:
@@ -1703,6 +1847,26 @@ def run_stream_audit_recheck(source_name: str, channel_ids: list):
                         'status': 'not-authorized',
                         'reason': _audit_reason_from_exception(auth_exc),
                     }
+                    _rc_progress(i, total)
+                    continue
+                except StreamUnavailableError as unavail_exc:
+                    # Expected right now (event not started / late start / in
+                    # its end-grace tail) — not a failure, not dead, not
+                    # rate-limited. Leave the channel as it stands. If it was
+                    # disabled by an earlier verdict, keep that verdict (and
+                    # its Re-enable button) instead of relabelling. Counting:
+                    # a recheck only refreshes the REASON for a row whose
+                    # status it keeps — the merge below recomputes counts
+                    # from row statuses and reconciles `checked`, so a
+                    # status change here that the bulk audit did not count
+                    # (e.g. rate-limited -> unavailable) is handled there.
+                    _status = _unavailable_row_status(ch)
+                    recheck_results[ch.id] = {
+                        'status': _status,
+                        'reason': _audit_reason_from_exception(unavail_exc),
+                    }
+                    if _status == 'unavailable':
+                        _unavail_so_far += 1
                     _rc_progress(i, total)
                     continue
                 except Exception as re_exc:
@@ -1754,7 +1918,95 @@ def run_stream_audit_recheck(source_name: str, channel_ids: list):
                     _rc_progress(i, total)
                     continue
 
-                # Live — re-enable if it was previously flagged
+                # 200: classify like the bulk audit. A started DRM channel
+                # (Peacock events are Widevine DASH) must land on its
+                # bridged/drm verdict — recording a plain pass would drop
+                # it from the report AND leave requires_drm_bridge unset,
+                # putting an unplayable stream in standard playlists until
+                # a full audit. Static/finished manifests are VOD.
+                _manifest_rc = r.text or ''
+                def _rc_drm_verdict(drm_type_rc):
+                    if _bridge_capable_rc and _drm_bridge_mode_rc:
+                        ch.requires_drm_bridge = True
+                        if not ch.is_active:
+                            ch.is_active = True
+                        if ch.disable_reason == 'NotAuthorized':
+                            ch.auto_enable()
+                        if not ch.is_enabled and (ch.disable_reason or '').startswith('DRM'):
+                            ch.auto_enable()
+                        ch.disable_reason = None
+                        return {'status': 'drm_bridge', 'reason': drm_type_rc}
+                    ch.requires_drm_bridge = False
+                    ch.is_active = False
+                    ch.is_enabled = False
+                    ch.disable_reason = f'DRM:{drm_type_rc}'
+                    return {'status': 'drm', 'reason': drm_type_rc}
+                if '<MPD ' in _manifest_rc or (_manifest_rc.lstrip().startswith('<?xml')
+                                                and '<MPD' in _manifest_rc):
+                    if 'type="static"' in _manifest_rc:
+                        if _audit_ignore_vod_rc:
+                            recheck_results[ch.id] = None  # ok (VOD ignored)
+                        else:
+                            ch.is_active = False
+                            ch.is_enabled = False
+                            ch.disable_reason = 'VOD'
+                            recheck_results[ch.id] = {'status': 'vod', 'reason': 'VOD'}
+                        _rc_progress(i, total)
+                        continue
+                    _low_rc = _manifest_rc.lower()
+                    _has_wv_rc = WIDEVINE_UUID in _low_rc
+                    _has_drm_rc = _has_wv_rc or PLAYREADY_UUID in _low_rc
+                    if _always_drm_rc or _has_drm_rc:
+                        _type_rc = 'PlayReady' if (_has_drm_rc and not _has_wv_rc) else 'Widevine'
+                        recheck_results[ch.id] = _rc_drm_verdict(_type_rc)
+                        _rc_progress(i, total)
+                        continue
+                    if getattr(ch, 'requires_drm_bridge', False):
+                        ch.requires_drm_bridge = False
+                else:
+                    # HLS: EXT-X-KEY/VOD markers live in the media playlist,
+                    # not a master — drill to the first variant like the
+                    # bulk audit, or a DRM master passes as clear.
+                    if '#EXT-X-STREAM-INF' in _manifest_rc:
+                        _si_rc = _parse_stream_info(_manifest_rc)
+                        if _si_rc:
+                            ch.stream_info = _si_rc
+                        _variant_rc = None
+                        for _line_rc in _manifest_rc.splitlines():
+                            _line_rc = _line_rc.strip()
+                            if _line_rc and not _line_rc.startswith('#'):
+                                _variant_rc = _urljoin(r.url, _line_rc)
+                                break
+                        if _variant_rc and not _variant_rc.lower().split('?')[0].endswith('.ts'):
+                            try:
+                                _rv_rc = sess.get(_variant_rc, timeout=10)
+                                if _rv_rc.status_code == 200:
+                                    _manifest_rc = _rv_rc.text
+                            except Exception:
+                                pass
+                    if (
+                        'EXT-X-PLAYLIST-TYPE:VOD' in _manifest_rc
+                        and '#EXT-X-ENDLIST' in _manifest_rc
+                    ):
+                        if _audit_ignore_vod_rc:
+                            recheck_results[ch.id] = None  # ok (VOD ignored)
+                        else:
+                            ch.is_active = False
+                            ch.is_enabled = False
+                            ch.disable_reason = 'VOD'
+                            recheck_results[ch.id] = {'status': 'vod', 'reason': 'VOD'}
+                        _rc_progress(i, total)
+                        continue
+                    _drm_rc = inspect_hls_drm(_manifest_rc)
+                    if not _drm_rc and _always_drm_rc:
+                        _drm_rc = {'drm_type': 'Widevine'}
+                    if _drm_rc:
+                        recheck_results[ch.id] = _rc_drm_verdict(_drm_rc.get('drm_type', 'DRM'))
+                        _rc_progress(i, total)
+                        continue
+                    if getattr(ch, 'requires_drm_bridge', False):
+                        ch.requires_drm_bridge = False
+                # Live and clear — re-enable if it was previously flagged
                 _reactivate_recovered(ch)
                 recheck_results[ch.id] = None  # ok
 
@@ -1771,6 +2023,32 @@ def run_stream_audit_recheck(source_name: str, channel_ids: list):
         _audit_cache = load_source_cache(source.id)
         report = dict(_audit_cache.get('last_audit_report') or {})
         existing = {c['id']: c for c in (report.get('channels') or []) if c.get('id')}
+        # Pre-merge snapshot for the `checked` reconciliation below — taken
+        # BEFORE the prune/merge overwrites `existing` (prune statuses are
+        # captured in _pruned_counted first, then the snapshot is rebuilt
+        # without the pruned ids so the loop treats them as absent).
+        _prev_status = {cid: c.get('status') for cid, c in existing.items()}
+        # Prune confirmed-deleted rows (ids absent from the Channel table)
+        # on this normal merge path too: a mixed recheck set must not leave
+        # deleted channels' rows in the report forever. Counted pruned rows
+        # subtract from `checked` in the reconciliation below (their ids
+        # have no recheck result, so the loop never sees them); uncounted
+        # rows leave `checked` alone.
+        _pruned_counted = 0
+        _pruned_rows = 0
+        if _absent_ids:
+            _pruned_counted = sum(
+                1 for cid in _absent_ids
+                if (existing.get(cid) or {}).get('status') in _COUNTED_STATUSES)
+            _pruned_rows = sum(1 for cid in _absent_ids if cid in existing)
+            for cid in _absent_ids:
+                existing.pop(cid, None)
+            _prev_status = {cid: c.get('status') for cid, c in existing.items()}
+        # Rows the unavailable branch (above) could not decide (disabled
+        # channel kept at its prior verdict: dead / not-authorized / vod /
+        # drm / error / unavailable) enter recheck_results with that status;
+        # the merge refreshes the reason and the reconciliation below
+        # adjusts `checked` only where the status actually changed category.
         for ch_id, result in recheck_results.items():
             if result is None:
                 # Now passing — remove from report
@@ -1783,20 +2061,70 @@ def run_stream_audit_recheck(source_name: str, channel_ids: list):
         report['channels'] = list(existing.values())
         report['ts'] = datetime.now(timezone.utc).isoformat()
 
-        # Update result summary skipped_403 count
+        # Update result summary counters from the merged rows, so they stay
+        # in step with the rows the templates list — EXCEPT `errors`
+        # (see _recompute_row_counters).
         result_summary = dict(_audit_cache.get('last_audit_result') or {})
-        still_limited = sum(1 for r in recheck_results.values() if r and r['status'] == 'rate-limited')
-        result_summary['skipped_403'] = still_limited
-        result_summary['not_authorized'] = sum(1 for c in existing.values() if c.get('status') == 'not-authorized')
+        _recompute_row_counters(result_summary, existing.values())
+        # `checked` reconciliation for recheck-merge (templates compute
+        # ok = checked - vod - flagged - bridged - unavailable). Row-status
+        # counters above are recomputed from merged rows except `errors`
+        # (bulk also counts row-less failures). The bulk audit counts a row
+        # in `checked` only for vod/drm/drm_bridge/
+        # unavailable verdicts (every such row is appended after a
+        # checked += 1); dead/not-authorized/error/rate-limited rows were
+        # never in `checked`, and passing channels append no row but WERE
+        # counted. Per rechecked channel, with prev = pre-merge status:
+        #  - prev is ABSENT (no previous row): no adjustment in either
+        #    direction — a bulk-counted pass and a never-scanned channel
+        #    are indistinguishable here (see the loop below).
+        #  - now is a counted row status (vod/drm/drm_bridge/unavailable):
+        #    +1 if prev was uncounted, else 0.
+        #  - now is an uncounted row status (rate-limited/error/dead/
+        #    not-authorized): -1 if prev was counted, else 0.
+        #  - now is None (channel passes): +1 if prev was uncounted (bulk
+        #    never counted it; a recheck pass must), else 0 — removing a
+        #    counted row WITHOUT subtracting is what lets a recovered
+        #    event finally show as ok.
+        # Disabled rows kept at their prior status by the unavailable
+        # branch above are prev == now, so no adjustment.
+        # Pruned confirmed-deleted counted rows subtract here (they were in
+        # `checked`; leaving them would raise ok for a channel that is gone).
+        _adj = -_pruned_counted
+        for ch_id, result in recheck_results.items():
+            if ch_id not in _prev_status:
+                # No previous row: we cannot tell a bulk-counted pass from
+                # a never-scanned channel with the data on hand, so adjust
+                # nothing in either direction. (The stale-button path that
+                # motivated an adjustment here is closed in the UI, which
+                # now clears its cached recheck ids with the report; via
+                # the API this case stays display-counts only.)
+                continue
+            _was_counted = _prev_status[ch_id] in _COUNTED_STATUSES
+            if result is None:
+                if not _was_counted:
+                    _adj += 1
+            elif result.get('status') in _COUNTED_STATUSES:
+                if not _was_counted:
+                    _adj += 1
+            else:
+                if _was_counted:
+                    _adj -= 1
+        if _adj and isinstance(result_summary.get('checked'), int):
+            result_summary['checked'] = max(0, result_summary['checked'] + _adj)
         result_summary['ts'] = datetime.now(timezone.utc).isoformat()
 
         persist_source_cache_updates(source.id, {
             'last_audit_report': report,
             'last_audit_result': result_summary,
         })
+        # The recheck changes the same bridge/disable flags the bulk audit
+        # does, so the cached playlists change with it: rebuild now rather
+        # than at the next scheduled refresh (dedup-safe).
+        _enqueue_xml_refresh_job()
         _rc_progress(0, 0, phase='done')
-        logger.info('[audit-recheck] %s: done — rechecked=%d still_limited=%d',
-                    source_name, total, still_limited)
+        logger.info('[audit-recheck] %s: done — rechecked=%d still_blocked=%d pruned_deleted=%d',
+                    source_name, total, result_summary.get('skipped_403', 0), _pruned_rows)
 
 
 def _make_progress_writer(source_name: str):

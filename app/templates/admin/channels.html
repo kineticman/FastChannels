@@ -925,6 +925,7 @@
     .inspect-badge.dead    { background: color-mix(in srgb, var(--surface) 70%, var(--bg)); color: var(--text-soft); }
     .inspect-badge.vod     { background: color-mix(in srgb, var(--surface) 70%, var(--bg)); color: var(--text-soft); }
     .inspect-badge.no_data { background: color-mix(in srgb, var(--warning-bg) 68%, var(--surface)); color: var(--warning); }
+    .inspect-badge.unavailable { background: color-mix(in srgb, var(--warning-bg) 68%, var(--surface)); color: var(--warning); }
     .inspect-badge.error   { background: var(--purple-panel-2); color: var(--purple-info); }
     .inspect-badge.spin    { background: transparent; color: var(--text-muted); animation: spin 0.8s linear infinite; }
     .channel-actions { display: flex; align-items: center; gap: 0.2rem; white-space: nowrap; }
@@ -2585,6 +2586,7 @@
       drm:     {{ ('🔒 DRM' if ui.show_drm else 'Unavailable in standard playlists') | tojson }},
       dead:    '💀 Dead',
       vod:     '📼 VOD',
+      unavailable: '⏳ Not up yet',
       no_data: '⚠ No Data',
       error:   '✕ Error',
     };
