@@ -675,6 +675,9 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
         from urllib.parse import quote as _quote
         _enc = _quote(ch.source_channel_id, safe='')
         preview_url = f'/play/{ch.source.name}/{_enc}/proxy.m3u8'
+        # beIN's proxy serves M3U clients too; ask it to relay segments as well.
+        if ch.source.name == 'bein_connect':
+            preview_url += '?browser=1'
 
     # Free Networks channels on CDNs whose CORS admits only their own site
     # (Network.browser_relay_hosts): relay the preview's playlists and segments.

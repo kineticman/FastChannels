@@ -625,8 +625,12 @@ def _bein_playlist(channel_id: str, variant: str | None):
         logger.warning('[bein-proxy] playlist fetch failed for %s: %s', channel.source_channel_id, type(e).__name__)
         return _unavailable_response()
 
+    # The admin player (?browser=1) can't load from the CDN itself; DVR clients do.
+    browser = request.args.get('browser') == '1'
+    relay = (_browser_relay_mapper('bein_connect', _url_quote(channel.source_channel_id, safe=''), scraper_cls)
+             if browser else None)
     if variant:
-        return _browser_playlist_response(rewrite_playlist(_trim_media_playlist(r.text), r.url))
+        return _browser_playlist_response(rewrite_playlist(_trim_media_playlist(r.text), r.url, relay))
     # Master: send each variant back here, named relative to the master so the
     # name stays valid when the address (and the token in its path) changes.
     base = f'/play/bein_connect/{_url_quote(channel.source_channel_id, safe="")}/variant.m3u8?v='
@@ -637,7 +641,7 @@ def _bein_playlist(channel_id: str, variant: str | None):
         if not absolute.startswith(root):
             return absolute
         rel = posixpath.relpath(urlsplit(absolute).path, master_dir)
-        return request.host_url.rstrip('/') + base + _url_quote(rel, safe='')
+        return request.host_url.rstrip('/') + base + _url_quote(rel, safe='') + ('&browser=1' if browser else '')
 
     return _browser_playlist_response(rewrite_playlist(r.text, master_url, to_variant))
 

@@ -285,6 +285,10 @@ class BeinConnectScraper(BaseScraper):
     # Events are temporary channels with nothing to check before they start;
     # audit_candidates leaves them out.
     stream_audit_enabled = True
+    # Vimeo's CDN allows browsers only from vimeo.com, so the admin player gets
+    # proxy.m3u8?browser=1 and segments come through /play/bein_connect/<id>/relay.
+    browser_master_proxy = True
+    browser_relay_hosts = frozenset({'live-ak.vimeocdn.com'})
 
     config_schema = [
         ConfigField('sign_in_method', 'How do you get beIN SPORTS?', field_type='select', default='tve',
