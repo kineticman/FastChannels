@@ -85,7 +85,9 @@ EVENT_PREFIX = 'event:'
 EVENT_SCHEME = f'{SCHEME}event/'
 _EVENT_LOOKAHEAD = timedelta(hours=48)
 _EVENT_GRACE = timedelta(hours=1)
-_LIVE_EXTENSION = timedelta(minutes=45)   # still "Live" past its expected end
+# Still "Live" past its expected end. With the grace, this must outlast the
+# 120-minute refresh or the channel retires before it is looked at again.
+_LIVE_EXTENSION = timedelta(minutes=90)
 _MAX_EVENT_PAGES = 10
 _SITE_TZ = ZoneInfo('America/New_York')   # the listing's "(ET)"
 _EVENT_HOURS = {'Soccer': 2.25, 'MMA': 4, 'Padel': 5}
@@ -402,7 +404,9 @@ class BeinConnectScraper(BaseScraper):
             cid = f'{EVENT_PREFIX}{event["slug"]}'
             if cid not in wanted:
                 continue
-            detail = [event['competition'], event['match'], f'{event["audio"]} audio' if event['audio'] else '']
+            audio = event['audio']
+            audio = 'International sound' if audio == 'Int.Sound' else f'{audio} audio' if audio else ''
+            detail = [event['competition'], event['match'], audio]
             programs.append(ProgramData(
                 source_channel_id=cid,
                 title=_event_name(event),
