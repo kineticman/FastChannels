@@ -518,10 +518,11 @@ def run_scraper(source_name: str, force_full: bool = False):
                 _upsert_started = datetime.now(timezone.utc)
                 _first_scrape = db.session.query(Channel.id).filter(
                     Channel.source_id == source.id).first() is None
+                collapse_note = None
                 for _attempt in range(3):
                     try:
                         if source.scrape_interval != 0:
-                            _upsert_channels(
+                            collapse_note = _upsert_channels(
                                 source, channels, _gracenote_auto_fill,
                                 active_geos=_active_geos,
                                 miss_threshold=getattr(scraper, 'channel_miss_threshold', _CHANNEL_MISS_THRESHOLD),
@@ -559,7 +560,9 @@ def run_scraper(source_name: str, force_full: bool = False):
                             # Set only here, on a successful full fetch; EPG-only
                             # runs and failed fetches leave it untouched so the next
                             # scrape retries the full fetch.
-                            source.last_channel_fetch_at = source.last_scraped_at
+                            # A collapsed lineup is a failed fetch.
+                            if not collapse_note:
+                                source.last_channel_fetch_at = source.last_scraped_at
                         db.session.commit()
                         # Clear so the EPG commit's _apply_scraper_config_updates
                         # only persists updates added during the EPG phase, not a
@@ -636,7 +639,7 @@ def run_scraper(source_name: str, force_full: bool = False):
                         _now = datetime.now(timezone.utc)
                         source.last_scraped_at     = _now
                         source.last_epg_success_at = _now
-                        source.last_error          = None
+                        source.last_error          = collapse_note
                         db.session.commit()
                         break
                     except _SAOperationalError as _dbe:
@@ -3038,7 +3041,9 @@ def _upsert_channels(source, channel_data_list, gracenote_auto_fill: bool = True
                      allow_suspicious_collapse: bool = False, pinned_channel_ids: frozenset = frozenset(),
                      excluded_channel_ids: frozenset = frozenset(),
                      hide_missing_event_channels: bool = False,
-                     kept_channel_ids: frozenset = frozenset()):
+                     kept_channel_ids: frozenset = frozenset()) -> str | None:
+    """Returns a note for Source.last_error when the fetched lineup was too
+    small to trust and the previous one was kept, else None."""
     existing = {ch.source_channel_id: ch for ch in source.channels.all()}
     # Build a guide_key → channel index so we can re-use an existing DB row
     # when a scraper assigns a new uuid to the same content (e.g. Vidaa rotating
@@ -3420,6 +3425,11 @@ def _upsert_channels(source, channel_data_list, gracenote_auto_fill: bool = True
     _sync_intrinsic_drm_bridge(source)
     db.session.flush()
     _refresh_auto_channel_numbers()
+
+    if suspicious_collapse and not allow_suspicious_collapse:
+        return (f'Channel refresh returned {len(seen)} channels where {organic_existing} were expected. '
+                'Keeping the previous lineup.')
+    return None
 
 
 def _prune_old_programs(batch_size: int = 1000):
