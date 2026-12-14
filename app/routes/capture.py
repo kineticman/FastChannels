@@ -222,7 +222,8 @@ def capture_playlist(channel_id: int):
         if why:
             return _text(f'{channel.name}: page not allowed ({why}).', 422)
     if channel.source and channel.source.name in capture.INCOMPATIBLE_SOURCES:
-        return _text(f'{channel.source.display_name} refuses Linux Chrome; it cannot be captured.', 422)
+        return _text(f'{channel.source.display_name} refuses Linux Chrome, so Built-in Capture '
+                     'skips it. Use FastChannels Player for it.', 422)
     if channel.id in capture.restricted_channel_ids():
         return _text(f'{channel.name} is only allowed on hardware players (its license keys are '
                      'restricted), so Built-in Capture skips it. Use FastChannels Player for it.', 422)
@@ -430,7 +431,8 @@ def capture_ts(channel_id: int):
         return _text('Built-in capture is not installed or is turned off.', 503)
     channel = Channel.query.get_or_404(channel_id)
     if channel.source and channel.source.name in capture.INCOMPATIBLE_SOURCES:
-        return _text(f'{channel.source.display_name} refuses Linux Chrome; it cannot be captured.', 422)
+        return _text(f'{channel.source.display_name} refuses Linux Chrome, so Built-in Capture '
+                     'skips it. Use FastChannels Player for it.', 422)
     if channel.id in capture.restricted_channel_ids():
         return _text(f'{channel.name} is only allowed on hardware players (its license keys are '
                      'restricted), so Built-in Capture skips it. Use FastChannels Player for it.', 422)

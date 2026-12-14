@@ -53,13 +53,12 @@ CHROME_BIN = '/usr/bin/google-chrome-stable'
 
 # Sources whose license servers refuse Linux Chrome.
 #   peacock — HTTP 400 OVP_00114 "Unsupported browser/client" on every license request.
-#             Sky's license server reads platform_name out of the Widevine challenge
-#             (ChromeCDM / Linux) and refuses it; that field is set inside the CDM, not
-#             by us. Verified 2026-12-11 with a real Linux Chrome challenge against
-#             playouts minted as ANDROID/TABLET, PC/COMPUTER and with skyott's request
-#             shape, with and without X-SkyOTT headers and a browser user agent: all
-#             refused, while the service-certificate request on the same token succeeds.
-#             Android CDMs (FastChannels Player) are licensed.
+#             Verified 2026-12-12 against Peacock's own web player (signed as NBCU-WEB-v8)
+#             in Linux Chrome: playout and certificate succeed, acquirelicense gets the
+#             same refusal, so no request of ours can pass. Chrome on Windows is licensed
+#             through our license proxy with the same Android-signed request, as are
+#             Android CDMs (FastChannels Player): the refusal is of the CDM's own
+#             platform_name=Linux. Linux ARM64 Chrome is untested.
 # The three that the 2026-11-19/20 spike found were our request, not Linux Chrome:
 #   dazn_tve — HTTP 403 code 10802 "Device not allowed to receive a license". The license
 #              server checks that the request's user agent platform matches the CDM's own
