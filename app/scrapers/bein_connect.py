@@ -90,7 +90,9 @@ _EVENT_GRACE = timedelta(hours=1)
 _LIVE_EXTENSION = timedelta(minutes=90)
 _MAX_EVENT_PAGES = 10
 _SITE_TZ = ZoneInfo('America/New_York')   # the listing's "(ET)"
-_EVENT_HOURS = {'Soccer': 2.25, 'MMA': 4, 'Padel': 5}
+# beIN publishes no end time. Its soccer replays run 2h07 to 2h52 (3h19 for a cup
+# tie), a few minutes of that before the listed start; too long beats a cut recording.
+_EVENT_HOURS = {'Soccer': 2.75, 'MMA': 4, 'Padel': 5}
 _DEFAULT_EVENT_HOURS = 3
 # Competitions whose names don't say "soccer" ("Ligue 2", "Taca de Portugal").
 _SOCCER_RE = re.compile(r'\b(lig|liga|ligue|league|coupe|copa|ta[cç]a|cup|ekstraklasa)\b', re.I)
