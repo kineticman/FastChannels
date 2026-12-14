@@ -57,9 +57,11 @@ def playlist_url(url: str) -> str | None:
 
 
 def add_segment_extension(url: str) -> str:
-    # FFmpeg looks only at what follows the last "." in the whole URL.
-    if url.lower().endswith(_MEDIA_EXTENSIONS):
+    # A URL whose path already names a media file is left alone: signed CDN URLs
+    # (NFL Channel, forum #4385) answer 403 if anything follows the signature.
+    if urlsplit(url).path.lower().endswith(_MEDIA_EXTENSIONS):
         return url
+    # For the rest, FFmpeg needs the URL itself to end in a known extension.
     return f"{url}{'&' if '?' in url else '?'}fc_ext=.ts"
 
 
