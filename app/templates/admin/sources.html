@@ -1109,7 +1109,7 @@
       <ul>
         {% for s in needs_config %}
         <li id="needs-config-item-{{ s.id }}">
-          <a href="#" onclick="scrollToConfig({{ s.id }}); return false;">{{ s.display_name }}</a>
+          <a href="#" onclick="scrollToConfig({{ s.id }}); return false;">{{ s.ui_name or s.display_name }}</a>
           <span class="banner-config-note"> — click to configure</span>
         </li>
         {% endfor %}
@@ -1222,7 +1222,7 @@
             {% endif %}
           {% endif %}
           <tr class="dash-row {% if not source.is_enabled %}disabled{% endif %}" id="dash-row-{{ source.id }}"
-              data-cat="{{ this_cat }}" data-search="{{ (source.display_name ~ ' ' ~ source.name) | lower }}"
+              data-cat="{{ this_cat }}" data-search="{{ (source.ui_name ~ ' ' ~ source.name) | lower }}"
               data-playback="{{ mix.get('kind', 'clear') }}"
               data-fc-player="{{ 'true' if mix.get('fc_player') else 'false' }}"
               data-advanced="{{ 'true' if advanced_sources.get(source.name) else 'false' }}"
@@ -1232,7 +1232,7 @@
               {% if is_custom or is_playlist %}data-keeps-channels="true"{% endif %}>
             <td class="col-source">
               <div class="source-name-wrap">
-                <span class="source-name">{{ source.display_name }}</span>
+                <span class="source-name">{{ source.ui_name }}</span>
                 {% if ui.lite and advanced_sources.get(source.name) %}<span class="config-badge" title="Available in advanced mode; enabled sources stay visible in lite mode">Advanced</span>{% endif %}
                 {% if not is_custom %}
                   {% if ui.show_drm and mix.get('kind') in ('drm', 'some') %}

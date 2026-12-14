@@ -54,6 +54,14 @@ class Source(db.Model):
     channels = db.relationship('Channel', backref='source', lazy='dynamic',
                                 cascade='all, delete-orphan')
 
+    @property
+    def ui_name(self):
+        """Label for admin pages only. Playlists, the guide and Channels DVR source
+        names keep display_name, so a rebrand here never changes a user's feeds."""
+        if self.name == 'localnow':
+            return 'BuzzFeed TV (Local Now)'
+        return self.display_name
+
     def next_scrape_at(self):
         """Return the datetime when this source is next due to be scraped, or None if never scraped."""
         if self.scrape_cron:

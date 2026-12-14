@@ -1227,7 +1227,7 @@
         <div class="src-order-list" id="src-order-list"></div>
         <select id="src-order-add" onchange="addSourceOrder(this)">
           <option value="">+ Add a source to number first…</option>
-          {% for s in order_sources %}<option value="{{ s.name }}">{{ s.display_name }}</option>{% endfor %}
+          {% for s in order_sources %}<option value="{{ s.name }}">{{ s.ui_name or s.display_name }}</option>{% endfor %}
         </select>
         <div class="help">Listed sources get the lowest numbers, in this order; every other source follows, in name order. Numbers stay put once given, so a change applies to new channels, and to all of them when you renumber the feed (saving offers to).</div>
       </div>
