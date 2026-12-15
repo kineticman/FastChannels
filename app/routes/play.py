@@ -3034,7 +3034,7 @@ def pbs_dash_proxy(channel_id: str):
         return _unavailable_response()
     scraper = scraper_cls(config=channel.source.config or {})
     try:
-        dash_url = scraper.resolve(channel.stream_url)
+        dash_url = scraper.resolve_dash(channel.stream_url)
     except Exception as e:
         logger.warning('[pbs-dash] resolve failed for %s: %s', raw_id[:40], e)
         return _unavailable_response()

@@ -387,25 +387,41 @@ class PBSScraper(BaseScraper):
         logger.info("[%s] %d EPG entries", self.source_name, len(programs))
         return programs
 
-    def resolve(self, raw_url: str) -> str:
-        parsed = self._parse_opaque(raw_url)
-        if not parsed:
-            return raw_url
-        station_id, profile, feed_cid = parsed
+    def _feed_urls(self, station_id: str, profile: str, feed_cid: str) -> tuple[str, str]:
+        """(non_drm_url, drm_dash_url) of one station feed, either possibly ''."""
         station = self._station(station_id)
         attrs = station.get("attributes") or {}
         for feed in attrs.get("livestream_feeds") or []:
             candidate_profile = (feed.get("profile") or "").strip()
             candidate_cid = (feed.get("associated_tvss_feed") or feed.get("cid") or candidate_profile).strip()
             if candidate_profile == profile and candidate_cid == feed_cid:
-                non_drm_url = (feed.get("non_drm_url") or "").strip()
-                if non_drm_url:
-                    return non_drm_url
-                drm_dash_url = (feed.get("drm_dash_url") or "").strip()
-                if drm_dash_url:
-                    return drm_dash_url
-                raise StreamDeadError(f"PBS feed {profile} for {station_id} no longer exposes a playable URL")
+                return ((feed.get("non_drm_url") or "").strip(),
+                        (feed.get("drm_dash_url") or "").strip())
         raise StreamDeadError(f"PBS feed {profile} not found for {station_id}")
+
+    def resolve(self, raw_url: str) -> str:
+        parsed = self._parse_opaque(raw_url)
+        if not parsed:
+            return raw_url
+        station_id, profile, _feed_cid = parsed
+        non_drm_url, drm_dash_url = self._feed_urls(*parsed)
+        if non_drm_url or drm_dash_url:
+            return non_drm_url or drm_dash_url
+        raise StreamDeadError(f"PBS feed {profile} for {station_id} no longer exposes a playable URL")
+
+    def resolve_dash(self, raw_url: str) -> str:
+        """The DRM DASH manifest of a channel scraped as DRM (stream_type 'dash'),
+        for /play/pbs/<id>/dash.mpd. resolve() prefers the clear HLS URL, which
+        that route can't serve as a manifest, so a feed that gains a clear stream
+        keeps playing as DASH until the next scrape turns it into an HLS channel."""
+        parsed = self._parse_opaque(raw_url)
+        if not parsed:
+            return raw_url
+        station_id, profile, _feed_cid = parsed
+        _non_drm_url, drm_dash_url = self._feed_urls(*parsed)
+        if drm_dash_url:
+            return drm_dash_url
+        raise StreamDeadError(f"PBS feed {profile} for {station_id} no longer has a DRM DASH stream")
 
     def audit_resolve(self, raw_url: str) -> str:
         return self.resolve(raw_url)
