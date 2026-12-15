@@ -215,7 +215,8 @@ def _rewrite(playlist: str, session_id: str) -> str:
 def capture_playlist(channel_id: int):
     if not capture.is_active():
         return _text('Built-in capture is not installed or is turned off.', 503)
-    channel = Channel.query.get_or_404(channel_id)
+    from .play import channel_for_keyed_id
+    channel = channel_for_keyed_id(channel_id)
     if is_page_channel(channel):
         note_self_urls(fastchannels_urls())
         why = check_page_url(channel.stream_url)
@@ -429,7 +430,8 @@ def _tuner_being_freed() -> bool:
 def capture_ts(channel_id: int):
     if not capture.is_active():
         return _text('Built-in capture is not installed or is turned off.', 503)
-    channel = Channel.query.get_or_404(channel_id)
+    from .play import channel_for_keyed_id
+    channel = channel_for_keyed_id(channel_id)
     if channel.source and channel.source.name in capture.INCOMPATIBLE_SOURCES:
         return _text(f'{channel.source.display_name} refuses Linux Chrome, so Built-in Capture '
                      'skips it. Use FastChannels Player for it.', 422)

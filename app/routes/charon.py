@@ -213,8 +213,8 @@ def play_charon(channel_id: int):
     """Hand the client to Charon: a 302 to its /stream/url for this channel's
     /watch page. The client then reads MPEG-TS straight from Charon, and gets
     Charon's own 503 when its tuners are all busy."""
-    from .play import _channel_is_retired, _client_ip, _gone_response, play
-    channel = Channel.query.get_or_404(channel_id)
+    from .play import _channel_is_retired, _client_ip, _gone_response, channel_for_keyed_id, play
+    channel = channel_for_keyed_id(channel_id)
     if _channel_is_retired(channel):
         return _gone_response()
     if not _charon_channel(channel):

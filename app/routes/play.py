@@ -121,6 +121,34 @@ def _gone_response() -> Response:
     )
 
 
+def channel_for_keyed_id(channel_id: int) -> Channel:
+    """The channel a bridge playlist URL (/play/capture|charon|prismcast/<id>,
+    /watch/<id>) means. Row ids are reused, since the channels table has no
+    AUTOINCREMENT, so playlists also carry ?src=<source>&scid=<source_channel_id>
+    (m3u._channel_key_query). When the id's row is gone or is now another channel,
+    the key finds the right one; 410 if that channel no longer exists. URLs
+    without the key (older playlists, internal redirects) go by id as before."""
+    src = (request.args.get('src') or '').strip()
+    scid = request.args.get('scid')
+    channel = Channel.query.get(channel_id)
+    if not src or scid is None:
+        if channel is None:
+            abort(404)
+        return channel
+    if (channel is not None and channel.source_channel_id == scid
+            and channel.source and channel.source.name == src):
+        return channel
+    keyed = (Channel.query.join(Source)
+             .filter(Source.name == src, Channel.source_channel_id == scid)
+             .first())
+    logger.warning('[play] channel id %s no longer matches its playlist key %s:%s; %s',
+                   channel_id, src, scid[:60],
+                   f'using channel id {keyed.id}' if keyed else 'that channel is gone')
+    if keyed is None:
+        abort(_gone_response())
+    return keyed
+
+
 def _channel_is_retired(channel: Channel) -> bool:
     deadline = getattr(channel, 'retire_at', None)
     if deadline is None:
@@ -4302,7 +4330,7 @@ def prismcast_bridge_ts(channel_id):
     """
     from ..models import AppSettings
     from ..generators.m3u import _prismcast_bridge_url
-    channel = Channel.query.get_or_404(channel_id)
+    channel = channel_for_keyed_id(channel_id)
     settings = AppSettings.get()
     prismcast_url = (settings.effective_prismcast_url() or '').strip().rstrip('/')
     if not settings.prismcast_capture_configured():
@@ -4334,7 +4362,7 @@ def watch(channel_id):
         qs['_v'] = '3'
         from urllib.parse import urlencode as _urlencode
         return redirect(f'{request.path}?{_urlencode(qs)}', 302)
-    channel = Channel.query.get_or_404(channel_id)
+    channel = channel_for_keyed_id(channel_id)
     info = _get_playback_info(channel, fast_mode=False, browser=True)
     settings = AppSettings.get()
     max_height = int(settings.prismcast_max_height or 0)
