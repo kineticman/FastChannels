@@ -7490,7 +7490,7 @@
       } catch (e) { _daznMsg(sourceId, 'Could not reach DAZN.'); }
     }
 
-    // ── Versant: TV provider for every channel, or MS NOW Membership for one ──
+    // ── Versant: TV provider for every channel, plus MS NOW Membership for one ─
     function renderVersantConfig(sourceId, values, cfg) {
       const info = (cfg && cfg.msnow) || {};
       const tveSignin = cfg && cfg.tve_signin ? renderTveSigninSection(sourceId, cfg.tve_signin) : '';
@@ -7499,24 +7499,25 @@
         ? `<div style="color:var(--success-soft);font-size:0.84rem;">✓ Signed in${info.email ? ` as ${escapeHtml(info.email)}` : ''} ${_epochAgo(info.signed_in_at)}</div>`
         : `<div style="color:var(--text-muted);font-size:0.84rem;">Not signed in.</div>`;
       if (info.signin_error) state += `<div class="help" style="color:var(--danger);">${escapeHtml(info.signin_error)}</div>`;
+      // The two sign-ins are independent: the TV provider covers every channel
+      // the plan includes, and a membership (optional) takes over MS NOW only,
+      // falling back to the provider if it fails.
       const direct = values.sign_in_method === 'subscription';
-      const choice = (value, title, text) => `
-        <button type="button" class="dz-choice-card${(direct ? 'subscription' : 'tve') === value ? ' on' : ''}"
-                data-method="${value}" onclick="msnowSetMethod(${sourceId}, '${value}')">
-          <span><b>${title}</b><span class="dz-sub">${text}</span></span>
-        </button>`;
       return `
-        ${DZ_CHOICE_CSS}
-        <div class="config-title">Versant Settings</div>
-        <div class="config-note">How do you get these channels?</div>
-        <div class="dz-choice">
-          ${choice('tve', 'My TV provider', 'Every channel here that your cable, satellite or streaming TV plan includes.')}
-          ${choice('subscription', 'MS NOW Membership', 'Sign in directly with your ms.now account. MS NOW only.')}
-        </div>
+        ${tveSignin}
+        <div class="config-note">Plays USA, E!, Syfy, Oxygen, CNBC, MS NOW and Golf Channel, whichever your TV plan includes. Only have an MS NOW Membership? Skip this and use the box below.</div>
+
+        <div class="config-title" style="margin-top:1.25rem">MS NOW Membership</div>
+        <label style="display:flex;gap:.5rem;align-items:center;margin:.25rem 0 .5rem;cursor:pointer">
+          <input type="checkbox" id="msnow-use-${sourceId}" ${direct ? 'checked' : ''}
+                 onchange="msnowSetMethod(${sourceId}, this.checked ? 'subscription' : 'tve')">
+          <span>Play MS NOW with my MS NOW Membership (ms.now's own subscription)</span>
+        </label>
+        <div class="config-note">Optional. The other Versant channels keep using your TV provider. If the membership sign-in fails, MS NOW falls back to your TV provider too.</div>
         <input type="hidden" id="cfg-${sourceId}-sign_in_method" data-key="sign_in_method" value="${direct ? 'subscription' : 'tve'}">
 
         <div id="msnow-direct-${sourceId}" style="${direct ? '' : 'display:none'}">
-          <div class="signin-box" style="margin-top:0">
+          <div class="signin-box" style="margin-top:.5rem">
             ${state}
             <div class="fields-grid" style="margin-top:.8rem">
               <div class="field">
@@ -7537,18 +7538,13 @@
             </div>
             <div id="msnow-status-${sourceId}" class="help"></div>
           </div>
-          <div class="config-note">The other Versant channels still need a TV provider. A TV provider sign-in you've already saved keeps working for them.</div>
         </div>
-        <div id="msnow-tve-${sourceId}" style="${direct ? 'display:none' : ''}">${tveSignin}</div>
         <span class="config-status" id="config-status-${sourceId}"></span>`;
     }
 
     async function msnowSetMethod(sourceId, method) {
       document.getElementById(`cfg-${sourceId}-sign_in_method`).value = method;
-      document.querySelectorAll(`#source-config-${sourceId} .dz-choice-card`).forEach(c =>
-        c.classList.toggle('on', c.dataset.method === method));
       document.getElementById(`msnow-direct-${sourceId}`).style.display = method === 'subscription' ? '' : 'none';
-      document.getElementById(`msnow-tve-${sourceId}`).style.display = method === 'subscription' ? 'none' : '';
       try { await saveSourceConfig(sourceId); } catch (e) { /* the status line shows it */ }
     }
 

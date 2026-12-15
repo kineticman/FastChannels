@@ -534,7 +534,7 @@ If one source should sign in with a different TV provider than the rest, choose 
 | Disney TVE | Your local ABC station, Freeform, FX, FXX, FXM, Nat Geo, Nat Geo Wild, Disney Channel, Disney Junior, Disney XD; free ABC News Live | **Default off.** Two provider sign-ins (ABC/FX/Nat Geo and the Disney channels). DRM bridge |
 | FOX TVE | FOX broadcast plus FS1/FS2 | **Default off.** No DRM bridge needed |
 | NBCUniversal TVE | Local NBC/Telemundo affiliate (auto-detected by IP, overridable), Bravo, NBC News NOW, NBC Sports Now, Telemundo and Universo channels; NBC Sports Bay Area, Boston, California and Philadelphia in their markets | **Default off.** DRM bridge |
-| Versant TVE | USA, E!, Syfy, Oxygen (East and West), CNBC, MS NOW, Golf Channel | **Default off.** One sign-in covers all 11. MS NOW can instead use an MS NOW Membership (email and password on the source card). DRM bridge |
+| Versant TVE | USA, E!, Syfy, Oxygen (East and West), CNBC, MS NOW, Golf Channel | **Default off.** One sign-in covers all 11. MS NOW can also use an MS NOW Membership (email and password on the source card) while the other channels keep the TV provider. DRM bridge |
 | Warner Bros. Discovery TVE | TBS, TNT, truTV, TCM East/West | **Default off.** Clear HLS, no DRM bridge |
 | Univision TVE | Univision, UniMás, Galavisión (East and West), TUDN; free N+ Univision 24/7, Zona TUDN, Canal ViX | **Default off.** Clear HLS, no DRM bridge |
 | Tennis Channel TVE | Tennis Channel; free Tennis Channel 2 and Pickleball TV | **Default off.** Tennis Channel plays through the DRM bridge; the free channels are clear |
