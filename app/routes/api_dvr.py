@@ -2241,6 +2241,7 @@ def _reconcile_drm_bridge_mode() -> None:
     recovered = 0
     intrinsic_flagged = 0
     disabled = 0
+    per_source: dict[str, list[str]] = {}
     for source_name in capable:
         if drm_bridge_mode_for(source_name):
             rows = (Channel.query.join(Source)
@@ -2254,6 +2255,8 @@ def _reconcile_drm_bridge_mode() -> None:
                 ch.auto_enable()
                 ch.disable_reason = None
             recovered += len(rows)
+            if rows:
+                per_source.setdefault(source_name, []).append(f'recovered {len(rows)}')
 
             # Also flag intrinsically bridge-only rows without waiting for audit.
             # Most DRM-capable sources only need DASH rows; all-DRM HLS sources such
@@ -2270,6 +2273,8 @@ def _reconcile_drm_bridge_mode() -> None:
                 for ch in intrinsic:
                     ch.requires_drm_bridge = True
                 intrinsic_flagged += len(intrinsic)
+                if intrinsic:
+                    per_source.setdefault(source_name, []).append(f'flagged {len(intrinsic)}')
         else:
             rows = (Channel.query.join(Source)
                     .filter(Source.name == source_name,
@@ -2281,6 +2286,10 @@ def _reconcile_drm_bridge_mode() -> None:
                 ch.is_enabled = False
                 ch.disable_reason = ch.disable_reason or 'DRM'
             disabled += len(rows)
+            if rows:
+                per_source.setdefault(source_name, []).append(f'disabled {len(rows)}')
+    breakdown = '; '.join(f'{name}: {", ".join(parts)}' for name, parts in sorted(per_source.items()))
     logger.info('[drm-bridge] mode reconciled — recovered %d disabled-DRM + flagged %d intrinsic, '
-                'disabled %d no-longer-bridged channel(s)', recovered, intrinsic_flagged, disabled)
+                'disabled %d no-longer-bridged channel(s)%s', recovered, intrinsic_flagged, disabled,
+                f' ({breakdown})' if breakdown else '')
     db.session.flush()
