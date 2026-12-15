@@ -36,6 +36,19 @@ _PROFILE_LABELS = {
     "kids-main": "PBS KIDS",
 }
 
+# PBS KIDS (kids-main) isn't a station feed: every station's drm_dash_url lands
+# on one of five national livestream.pbskids.org streams, chosen by time zone, and
+# widevine_license names it (".../license/widevine/est-dash"). Checked 2026-12-15
+# across 17 stations: Central stations get est, Arizona pst. All stations also
+# share one associated_tvss_feed, so the stream comes from the license URL.
+_KIDS_ZONE_LABELS = {
+    "est": "East",
+    "mst": "Mountain",
+    "pst": "Pacific",
+    "akst": "Alaska",
+    "hast": "Hawaii",
+}
+
 _NATIONAL_SECONDARY_PROFILES = frozenset({
     "ga-create",
     "ga-fnx",
@@ -287,13 +300,20 @@ class PBSScraper(BaseScraper):
             return None
         is_drm = not non_drm_url
 
-        dedupe_key = self._dedupe_key(station_id, profile, feed_cid)
+        kids_zone = self._kids_zone(feed) if profile == "kids-main" else None
+        # One channel per national PBS KIDS stream, however many stations it was
+        # picked from: the first station's channel stays, the rest are duplicates.
+        dedupe_key = (f"kids-main:{kids_zone}" if kids_zone
+                      else self._dedupe_key(station_id, profile, feed_cid))
         if dedupe_key in seen:
             return None
         seen.add(dedupe_key)
 
         label = self._profile_label_for(profile)
-        name = f"PBS {label}"
+        if kids_zone:
+            # The call sign stays in the name: community_map_keys reads it back.
+            label = f"{label} {_KIDS_ZONE_LABELS[kids_zone]}"
+        name = label if label.startswith("PBS ") else f"PBS {label}"
         if call_sign and profile.startswith("ga-local-subchannel"):
             derived = (subchannel_labels or {}).get(profile)
             name = f"PBS {call_sign} ({derived})" if derived else f"PBS {call_sign} {label}"
@@ -315,6 +335,14 @@ class PBSScraper(BaseScraper):
             tags=["PBS", label] + (["DRM"] if is_drm else []),
             gracenote_id=gracenote_id,
         )
+
+    @staticmethod
+    def _kids_zone(feed: dict) -> str | None:
+        """est/mst/pst/akst/hast: which national PBS KIDS stream a kids-main feed
+        is, from its widevine_license. None if PBS publishes something else."""
+        license_url = (feed.get("widevine_license") or "").strip().rstrip("/")
+        zone = license_url.rsplit("/", 1)[-1].removesuffix("-dash")
+        return zone if zone in _KIDS_ZONE_LABELS else None
 
     @staticmethod
     def _gracenote_key(call_sign: str, profile: str) -> str | None:
@@ -530,9 +558,13 @@ class PBSScraper(BaseScraper):
             has_drm = bool((feed.get("drm_dash_url") or "").strip())
             if not has_clear and not has_drm:
                 continue
+            label = self._profile_label_for(profile)
+            kids_zone = self._kids_zone(feed) if profile == "kids-main" else None
+            if kids_zone:
+                label = f"{label} {_KIDS_ZONE_LABELS[kids_zone]}"
             feeds_out.append({
                 "profile": profile,
-                "label": self._profile_label_for(profile),
+                "label": label,
                 "type": "clear" if has_clear else "drm",
             })
         return {"feeds": feeds_out, "already_curated": station_id in _DEFAULT_STATIONS}
