@@ -5686,8 +5686,13 @@
         const r = await fetch(`/api/sources/${sourceId}/hbomax-login/state`);
         const d = await r.json().catch(() => ({}));
         if (d.state === 'success') {
-          statusEl.innerHTML = '<span style="color:var(--success-soft)">&#10003; Signed in</span>';
-          setTimeout(() => loadSourceConfig(sourceId, 'hbomax'), 700);
+          const planNote = d.message && d.message !== 'Signed in to HBO Max.';
+          statusEl.innerHTML = planNote
+            ? `<span style="color:var(--warning-soft)">${escapeHtml(d.message)}</span>`
+            : '<span style="color:var(--success-soft)">&#10003; Signed in</span>';
+          // A plan note stays on screen; the card reload would replace it.
+          if (!planNote) setTimeout(() => loadSourceConfig(sourceId, 'hbomax'), 700);
+          if (btn) btn.disabled = false;
           return;
         }
         if (d.state === 'error') {

@@ -14,7 +14,7 @@ Flow: auth.hbomax.com -> dismiss the recurring "Legal Terms" consent modal (JS
 click; its Agree button is type=submit inside #layer-root-modal and intercepts
 pointer events) -> email step -> /auth/login?flow=login password step -> submit
 each with Enter on the focused field -> poll until the `st` cookie is
-non-anonymous.
+non-anonymous, then try one HBO channel to check the plan.
 """
 from __future__ import annotations
 
@@ -38,28 +38,71 @@ def _login_status(state: str, message: str = '') -> dict:
     return {'state': state, 'message': message, 'at': int(time.time())}
 
 
-def _decode_anonymous(token: str):
+def _claims(token: str) -> dict:
     try:
-        p = token.split('.')[1]
+        p = (token or '').split('.')[1]
         p += '=' * (-len(p) % 4)
-        return json.loads(base64.urlsafe_b64decode(p)).get('anonymous')
+        claims = json.loads(base64.urlsafe_b64decode(p))
+        return claims if isinstance(claims, dict) else {}
     except Exception:  # noqa: BLE001
-        return None
+        return {}
+
+
+def _is_user_token(token: str) -> bool:
+    """Whether an st token is a signed-in user session. Goes by the token's
+    `anonymous` claim, or by its subject if that claim is ever dropped."""
+    claims = _claims(token)
+    if 'anonymous' in claims:
+        return claims['anonymous'] is False
+    return str(claims.get('sub') or '').startswith('USERID:')
+
+
+def _is_hbomax_cookie(c: dict) -> bool:
+    domain = (c.get('domain') or '').lstrip('.').lower()
+    return any(domain == d or domain.endswith('.' + d) for d in ('hbomax.com', 'max.com'))
 
 
 def _capture_session(ctx) -> dict | None:
     """Return {'cookies': [...], 'device_id': ...} once the st cookie is a real
-    (non-anonymous) user session, else None."""
-    cookies = ctx.cookies()
-    st = next((c for c in cookies if c['name'] == 'st'), None)
-    if not st or _decode_anonymous(st['value']) is not False:
+    user session, else None. Only HBO Max's own cookies are kept: the API needs
+    no others, and third-party cookies have no business going to it."""
+    cookies = [c for c in ctx.cookies() if _is_hbomax_cookie(c)]
+    st = next((c for c in cookies if c['name'] == 'st' and _is_user_token(c['value'])), None)
+    if not st:
         return None
-    device_id = next((c['value'] for c in cookies if c['name'] == 'GI_WEB_SDK_SONIC_DEVICE_ID'), None)
+    device_id = (next((c['value'] for c in cookies if c['name'] == 'GI_WEB_SDK_SONIC_DEVICE_ID'), None)
+                 or _claims(st['value']).get('deviceId'))
     return {
-        'cookies': [{'name': c['name'], 'value': c['value']} for c in cookies],
+        # Every other st (an anonymous one left from before sign-in) is dropped,
+        # so the API cannot pick the wrong one.
+        'cookies': [{'name': c['name'], 'value': c['value']} for c in cookies
+                    if c['name'] != 'st' or c is st],
         'device_id': device_id or str(uuid.uuid4()),
         'captured_at': int(time.time()),
     }
+
+
+def check_plan(config: dict) -> str | None:
+    """After sign-in, try to start one HBO channel. Returns a note for the user
+    when the account's plan does not include the HBO channels, else None.
+    Any other failure is only logged: it must not undo a good sign-in."""
+    from ..tve.adobe_pass import TVENotAuthorizedError
+    from .hbomax import CHANNEL_SCHEME, HBOMaxScraper
+
+    try:
+        scraper = HBOMaxScraper(config=dict(config))
+        scraper._cache = {}    # no bootstrap state cached from an earlier session
+        channels = scraper._linear_channels()
+        ch = channels[0]
+        scraper.resolve(f'{CHANNEL_SCHEME}{ch["id"]}/{ch["edit_id"]}')
+    except TVENotAuthorizedError as exc:
+        logger.warning('[hbomax] signed in, but the plan check failed: %s', exc)
+        return ('Signed in, but this HBO Max account has no plan that includes the HBO channels. '
+                'If you get HBO Max through a provider (Philo, a TV, mobile or internet plan), '
+                'link that subscription to this account at hbomax.com.')
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('[hbomax] post-sign-in plan check could not run: %s', exc)
+    return None
 
 
 def _drive_login(page, ctx, email: str, password: str) -> dict | None:
@@ -193,7 +236,9 @@ def run_hbomax_login(source_id: int) -> None:
             'signin_error': None,
         })
         logger.info('[hbomax] signed in; cookie jar captured (%d cookies)', len(session['cookies']))
-        set_status('success', 'Signed in to HBO Max.')
+        set_status('signing-in', 'Signed in. Checking your plan…')
+        note = check_plan({**cfg, 'cookie_jar': session})
+        set_status('success', note or 'Signed in to HBO Max.')
         if src.is_enabled:
             from ..routes.tasks import trigger_scrape
             trigger_scrape('hbomax', force_full=True)
@@ -206,14 +251,15 @@ def save_manual_st(source_id: int, st_value: str, device_id: str | None = None) 
     from ..models import Source
 
     st_value = (st_value or '').strip()
-    if _decode_anonymous(st_value) is not False:
+    if not _is_user_token(st_value):
         return {'ok': False, 'error': 'That is not a signed-in st token (it is missing or anonymous).'}
     src = Source.query.filter_by(name='hbomax').first()
     if not src:
         return {'ok': False, 'error': 'HBO Max source not found.'}
     session = {
         'cookies': [{'name': 'st', 'value': st_value}],
-        'device_id': device_id or str(uuid.uuid4()),
+        # The token carries the device it was issued to; use that, not a new one.
+        'device_id': device_id or _claims(st_value).get('deviceId') or str(uuid.uuid4()),
         'captured_at': int(time.time()),
     }
     persist_source_config_updates(src.id, {

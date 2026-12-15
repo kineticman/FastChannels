@@ -447,7 +447,9 @@ class HBOMaxScraper(BaseScraper):
             logger.warning('[hbomax] playbackInfo refused for %s: HTTP %s code=%r body=%.300s',
                            edit_id, r.status_code, _err(r), (r.text or '').replace('\n', ' '))
         if r.status_code in (401, 403):
-            # cookie session rejected → drop it so the next sign-in refreshes
+            # Cookie session rejected: flag sign-in needed. The stored jar is
+            # kept (a passing 401 must not sign the user out); signing in again
+            # replaces it.
             if 'anonymous' in _err(r) or r.status_code == 401:
                 logger.warning('[hbomax] session rejected (HTTP %s); re-auth needed', r.status_code)
                 raise self._sign_in_needed()
