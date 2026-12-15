@@ -553,6 +553,7 @@ def ah4c_activity() -> dict:
             'channel': str(entry.get('Name') or entry.get('Channel') or '')[:120],
             'elapsed': max(0, int(entry.get('Elapsed') or 0)),
         })
+    power = _ah4c_powercycle_configured(base)
     tuners = []
     for index, entry in enumerate(data['Tuners']):
         if not isinstance(entry, dict):
@@ -562,8 +563,71 @@ def ah4c_activity() -> dict:
             'address': str(entry.get('Tunerip') or '')[:120],
             'active': entry.get('Active') is True,
             'readers': readers.get(index, []),
+            'powercycle': index < len(power) and power[index] is True,
         })
     return {'tuners': tuners, 'status_url': f'{base}/status'}
+
+
+def _ah4c_powercycle_configured(base: str) -> list:
+    """ah4c's GET /api/tuners/powercycle: which tuners have a POWERCYCLEn command.
+    Older ah4c has no such route; any failure means no Power cycle buttons, never a
+    broken activity card."""
+    try:
+        resp = requests.get(f'{base}/api/tuners/powercycle', timeout=_AH4C_STATUS_TIMEOUT)
+        if resp.status_code != 200:
+            return []
+        configured = resp.json().get('configured')
+        return configured if isinstance(configured, list) else []
+    except (requests.RequestException, ValueError, AttributeError):
+        return []
+
+
+# ah4c's POST /api/tuner/<n>/release answers: what each status means to the user.
+_AH4C_RELEASE_MESSAGES = {
+    'stopped': 'Stopped the tune. The tuner is free.',
+    'unstuck': 'The tuner was marked busy with nothing streaming. Ran the stop script and freed it.',
+    'idle': 'The tuner was already free.',
+    'stopping': 'Stopped the stream; the stop script is still running. Refresh in a moment.',
+    'busy': 'A tune is starting on this tuner right now. Left it alone.',
+}
+
+# ah4c lets a POWERCYCLEn command run for up to 60 s.
+_AH4C_POWERCYCLE_TIMEOUT = 75
+
+
+def _ah4c_tuner_post(path: str, timeout: float) -> tuple[int, dict]:
+    base = _ah4c_base_url()
+    resp = requests.post(f'{base}{path}', timeout=timeout)
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {}
+    return resp.status_code, body if isinstance(body, dict) else {}
+
+
+def release_ah4c_tuner(index: int) -> tuple[bool, str]:
+    """Stop whatever ah4c tuner <index> is streaming and free it (ah4c runs the
+    channel's stop script). Returns (ok, message)."""
+    code, body = _ah4c_tuner_post(f'/api/tuner/{int(index)}/release', 30)
+    if code == 404:
+        return False, 'This ah4c cannot release tuners. Update ah4c to a newer version.'
+    if code != 200:
+        return False, str(body.get('error') or f'ah4c answered {code}.')
+    status = str(body.get('status') or '')
+    return status in ('stopped', 'unstuck', 'idle'), _AH4C_RELEASE_MESSAGES.get(status, f'ah4c answered: {status or "nothing"}')
+
+
+def powercycle_ah4c_tuner(index: int) -> tuple[bool, str]:
+    """Run ah4c's POWERCYCLEn command for tuner <index> (a smart plug or PoE port,
+    for a stick adb can't reach). Returns (ok, message)."""
+    code, body = _ah4c_tuner_post(f'/api/tuner/{int(index)}/powercycle', _AH4C_POWERCYCLE_TIMEOUT)
+    if code == 200:
+        return True, 'Power cycled. The device takes a minute or so to start up again.'
+    if code == 404:
+        return False, 'This ah4c cannot power cycle tuners. Update ah4c to a newer version.'
+    if body.get('unconfigured'):
+        return False, 'No power cycle command is set for this tuner in ah4c.'
+    return False, str(body.get('error') or f'ah4c answered {code}.')[:500]
 
 
 def _ah4c_player_captions_state(data) -> dict:

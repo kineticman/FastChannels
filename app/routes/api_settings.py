@@ -1363,6 +1363,24 @@ def get_ah4c_activity():
         return jsonify({'ok': False, 'message': 'Could not reach ah4c. Check its server URL and availability.'}), 502
 
 
+@settings_bp.route('/settings/fc-player/ah4c-tuner/<int:index>/<action>', methods=['POST'])
+def ah4c_tuner_action(index, action):
+    """Release or power cycle one ah4c tuner, through ah4c's own API."""
+    actions = {
+        'release': fc_player_bridge.release_ah4c_tuner,
+        'powercycle': fc_player_bridge.powercycle_ah4c_tuner,
+    }
+    if action not in actions or index < 0:
+        return jsonify({'ok': False, 'message': 'Unknown tuner action.'}), 404
+    try:
+        ok, message = actions[action](index)
+    except fc_player_bridge.FcPlayerNotConfigured:
+        return jsonify({'ok': False, 'message': 'Save an ah4c server URL first.'}), 400
+    except _req.RequestException:
+        return jsonify({'ok': False, 'message': 'Could not reach ah4c. Check its server URL and availability.'}), 502
+    return jsonify({'ok': ok, 'message': message})
+
+
 @settings_bp.route('/settings/fc-player/ah4c-captions', methods=['GET', 'POST'])
 def ah4c_player_captions():
     """ah4c's "Use FastChannels Player captions" switch (a CC track made from the
