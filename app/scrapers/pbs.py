@@ -320,7 +320,19 @@ class PBSScraper(BaseScraper):
         elif call_sign:
             name = f"{name} ({call_sign})"
 
-        gracenote_id = resolve_gracenote("pbs", lookup_key=self._gracenote_key(call_sign, profile))
+        guide_key = f"pbs:{feed_cid}"
+        if kids_zone:
+            # By stream, not station: the per-station rows all named the East
+            # station (101364), a guide 2-5 hours off for the other streams.
+            gracenote_id = resolve_gracenote("pbs", lookup_key=self._kids_gracenote_key(kids_zone))
+            if kids_zone != "est":
+                # The other streams' schedules differ from East's, so they get their
+                # own guide_key. The change counts as new content on the next scrape,
+                # which re-syncs an auto Gracenote ID even to none, so the old East
+                # ID goes. East keeps its key so its channels aren't flagged.
+                guide_key = f"pbs:kids-{kids_zone}"
+        else:
+            gracenote_id = resolve_gracenote("pbs", lookup_key=self._gracenote_key(call_sign, profile))
 
         return ChannelData(
             source_channel_id=f"{station_id}:{profile}:{feed_cid}",
@@ -331,7 +343,7 @@ class PBSScraper(BaseScraper):
             country="US",
             language="en",
             stream_type="dash" if is_drm else "hls",
-            guide_key=f"pbs:{feed_cid}",
+            guide_key=guide_key,
             tags=["PBS", label] + (["DRM"] if is_drm else []),
             gracenote_id=gracenote_id,
         )
@@ -343,6 +355,13 @@ class PBSScraper(BaseScraper):
         license_url = (feed.get("widevine_license") or "").strip().rstrip("/")
         zone = license_url.rsplit("/", 1)[-1].removesuffix("-dash")
         return zone if zone in _KIDS_ZONE_LABELS else None
+
+    @staticmethod
+    def _kids_gracenote_key(zone: str) -> str:
+        """Community CSV key for a national PBS KIDS stream, e.g. PBS_KIDS_est.
+        Checked 2026-12-15 against PBS's schedules: est is Gracenote 101364, pst
+        112914 (PBSKWST); no station was found for mst, akst or hast."""
+        return f"PBS_KIDS_{zone}"
 
     @staticmethod
     def _gracenote_key(call_sign: str, profile: str) -> str | None:
@@ -372,6 +391,11 @@ class PBSScraper(BaseScraper):
             return []
         _station_id, profile, _feed_cid = parts
         name = channel.name or ""
+        if profile == "kids-main":
+            # "PBS KIDS Pacific (KQED)": the stream's label, put there by _build_channel.
+            for zone, zone_label in _KIDS_ZONE_LABELS.items():
+                if name.startswith(f"PBS KIDS {zone_label} "):
+                    return [cls._kids_gracenote_key(zone)]
         pattern = cls._LOCAL_SUBCHANNEL_NAME_RE if profile.startswith("ga-local-subchannel") else cls._TRAILING_CALLSIGN_RE
         match = pattern.search(name)
         if not match:
