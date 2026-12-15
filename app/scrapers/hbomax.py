@@ -441,6 +441,11 @@ class HBOMaxScraper(BaseScraper):
             headers=self._headers({'Content-Type': 'application/json',
                                    **({'x-wbd-session-state': state} if state else {})}),
             json=self._playback_body(edit_id), timeout=25)
+        if not r.ok:
+            # Keep the raw refusal in the log: provider-billed (Philo etc.) plans
+            # may return codes we don't classify yet.
+            logger.warning('[hbomax] playbackInfo refused for %s: HTTP %s code=%r body=%.300s',
+                           edit_id, r.status_code, _err(r), (r.text or '').replace('\n', ' '))
         if r.status_code in (401, 403):
             # cookie session rejected → drop it so the next sign-in refreshes
             if 'anonymous' in _err(r) or r.status_code == 401:
