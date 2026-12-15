@@ -566,6 +566,50 @@ def ah4c_activity() -> dict:
     return {'tuners': tuners, 'status_url': f'{base}/status'}
 
 
+def _ah4c_player_captions_state(data) -> dict:
+    """The part of ah4c's GET/POST /api/captions answer the Bridge card shows.
+
+    "player" is ah4c's "Use FastChannels Player captions" switch: ah4c reads the
+    text FastChannels Player shows and writes it as a CC track. It is separate from
+    "enabled", ah4c's own speech-to-text captions, which this never reads or sends.
+    ah4c before 2026.12.14 has no "player" field, so it reports supported=False."""
+    config = data.get('config') if isinstance(data, dict) else None
+    if not isinstance(config, dict):
+        raise ValueError('ah4c returned an invalid captions payload')
+    supported = isinstance(config.get('player'), bool)
+    warnings = data.get('playerWarnings') if supported else None
+    return {
+        'supported': supported,
+        'enabled': supported and config['player'],
+        'warnings': [str(w)[:300] for w in warnings if w][:16] if isinstance(warnings, list) else [],
+        'captions_url': f'{_ah4c_base_url()}/captions',
+    }
+
+
+def ah4c_player_captions() -> dict:
+    """Read ah4c's FastChannels Player captions switch."""
+    base = _ah4c_base_url()
+    resp = requests.get(f'{base}/api/captions', timeout=_AH4C_STATUS_TIMEOUT)
+    if resp.status_code == 404:
+        return {'supported': False, 'enabled': False, 'warnings': [], 'captions_url': f'{base}/captions'}
+    resp.raise_for_status()
+    return _ah4c_player_captions_state(resp.json())
+
+
+def set_ah4c_player_captions(enabled: bool) -> dict:
+    """Turn ah4c's FastChannels Player captions on or off. ah4c's POST /api/captions
+    starts from its saved settings and changes only the fields sent, so speech
+    captions, model and tuner selection are left as they are. Takes effect from the
+    next tune, with no ah4c restart."""
+    base = _ah4c_base_url()
+    current = ah4c_player_captions()
+    if not current['supported']:
+        raise ValueError('This ah4c has no FastChannels Player captions setting. Update ah4c to 2026.12.14 or newer.')
+    resp = requests.post(f'{base}/api/captions', json={'player': bool(enabled)}, timeout=_AH4C_STATUS_TIMEOUT)
+    resp.raise_for_status()
+    return _ah4c_player_captions_state(resp.json())
+
+
 def ah4c_tuner_ips() -> list[tuple[int, str]]:
     """(tuner number, address) for each tuner device ah4c has configured (its
     TUNERn_IP values), read from ah4c's own GET /api/status JSON

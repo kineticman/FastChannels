@@ -1363,6 +1363,28 @@ def get_ah4c_activity():
         return jsonify({'ok': False, 'message': 'Could not reach ah4c. Check its server URL and availability.'}), 502
 
 
+@settings_bp.route('/settings/fc-player/ah4c-captions', methods=['GET', 'POST'])
+def ah4c_player_captions():
+    """ah4c's "Use FastChannels Player captions" switch (a CC track made from the
+    player's captions). Read from and written to ah4c itself; FastChannels keeps no
+    copy, so the card always shows what ah4c has."""
+    try:
+        if request.method == 'POST':
+            data = request.get_json(force=True) or {}
+            if not isinstance(data.get('enabled'), bool):
+                return jsonify({'ok': False, 'message': 'enabled must be true or false.'}), 400
+            state = fc_player_bridge.set_ah4c_player_captions(data['enabled'])
+        else:
+            state = fc_player_bridge.ah4c_player_captions()
+    except fc_player_bridge.FcPlayerNotConfigured:
+        return jsonify({'ok': False, 'message': 'Save an ah4c server URL first.'})
+    except ValueError as e:
+        return jsonify({'ok': False, 'message': str(e) or 'ah4c returned invalid captions data.'}), 502
+    except _req.RequestException:
+        return jsonify({'ok': False, 'message': 'Could not reach ah4c. Check its server URL and availability.'}), 502
+    return jsonify({'ok': True, **state})
+
+
 @settings_bp.route('/settings/adbtuner/setup', methods=['POST'])
 def adbtuner_setup():
     """Install the FastChannels Player configuration in ADBTuner and create (or

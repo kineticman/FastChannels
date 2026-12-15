@@ -456,6 +456,7 @@ async function saveFcPlayerAh4cSettings() {
   const url = document.getElementById('fc-player-ah4c-url').value.trim();
   if (await saveSettings({fc_player_ah4c_url: url || null}, 'fc-player-ah4c-status')) {
     loadAh4cActivity();
+    loadAh4cPlayerCaptions();
   }
 }
 
@@ -559,6 +560,83 @@ document.addEventListener('DOMContentLoaded', () => {
   const grid = document.getElementById('adbtuner-tuners');
   if (grid && grid.dataset.load) loadAdbtunerStatus();
 });
+
+// ah4c's "Use FastChannels Player captions" switch, read from and saved to ah4c itself.
+function _renderAh4cPlayerCaptions(data) {
+  const block = document.getElementById('ah4c-captions-block');
+  const box = document.getElementById('ah4c-player-captions');
+  const status = document.getElementById('ah4c-captions-status');
+  const warnings = document.getElementById('ah4c-captions-warnings');
+  if (!block) return;
+  if (!data.ok) {
+    // No ah4c URL yet: nothing to show. Unreachable: keep the row, say why.
+    block.hidden = !block.dataset.loaded;
+    box.disabled = true;
+    status.textContent = data.message || 'Could not reach ah4c.';
+    status.className = 'save-status error';
+    return;
+  }
+  block.hidden = false;
+  block.dataset.loaded = '1';
+  status.textContent = '';
+  status.className = 'save-status';
+  box.checked = !!data.enabled;
+  box.disabled = !data.supported;
+  if (!data.supported) {
+    status.textContent = 'Needs ah4c 2026.12.14 or newer.';
+    status.className = 'save-status error';
+  }
+  warnings.replaceChildren();
+  for (const text of data.warnings || []) {
+    const li = document.createElement('li');
+    li.textContent = text;
+    warnings.appendChild(li);
+  }
+  warnings.hidden = !(data.warnings || []).length;
+}
+
+async function loadAh4cPlayerCaptions() {
+  if (!document.getElementById('ah4c-captions-block')) return;
+  let data;
+  try {
+    data = await (await fetch('/api/settings/fc-player/ah4c-captions')).json();
+  } catch (e) {
+    data = {ok: false, message: 'Could not reach ah4c.'};
+  }
+  _renderAh4cPlayerCaptions(data);
+}
+
+async function saveAh4cPlayerCaptions() {
+  const box = document.getElementById('ah4c-player-captions');
+  const status = document.getElementById('ah4c-captions-status');
+  const wanted = box.checked;
+  box.disabled = true;
+  status.textContent = 'Saving…';
+  status.className = 'save-status';
+  let data;
+  try {
+    const response = await fetch('/api/settings/fc-player/ah4c-captions', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({enabled: wanted}),
+    });
+    data = await response.json();
+  } catch (e) {
+    data = {ok: false, message: 'Could not reach ah4c.'};
+  }
+  if (!data.ok) {
+    box.checked = !wanted;
+    box.disabled = false;
+    status.textContent = data.message || 'Could not save.';
+    status.className = 'save-status error';
+    return;
+  }
+  _renderAh4cPlayerCaptions(data);
+  status.textContent = 'Saved in ah4c.';
+  status.className = 'save-status ok';
+}
+
+document.addEventListener('DOMContentLoaded', loadAh4cPlayerCaptions);
 
 async function saveAh4cCaptureFallover() {
   const enabled = document.getElementById('ah4c-capture-fallover').checked;
