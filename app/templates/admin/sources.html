@@ -5645,8 +5645,11 @@
             <span class="advanced-chevron">▼</span>
           </button>
           <div class="advanced-body">
-            <div class="config-note">If the automatic sign-in won't work, sign in at play.hbomax.com in your own browser,
-              open DevTools → Application → Cookies, copy the value of the <code>st</code> cookie, and paste it here.</div>
+            <div class="config-note">If the automatic sign-in won't work, sign in at www.hbomax.com in your own browser and
+              start any show so the site talks to its API. Open DevTools → Network, click any request to an
+              <code>api.hbomax.com</code> address, and under Request Headers → Cookie copy the value after <code>st=</code>
+              (up to the next <code>;</code>). Paste it here. The <code>st</code> cookie belongs to the API address, so it
+              does not show under Application → Cookies for www.hbomax.com.</div>
             <div class="field field-full">
               <label for="hbomax-st-${sourceId}">st cookie value</label>
               <textarea id="hbomax-st-${sourceId}" rows="3" style="width:100%;font-family:monospace;font-size:0.8rem"
