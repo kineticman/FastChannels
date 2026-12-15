@@ -34,8 +34,10 @@ SIGNIN_URL = 'https://auth.hbomax.com/'
 _LOGIN_TIMEOUT = 90.0
 
 
-def _login_status(state: str, message: str = '') -> dict:
-    return {'state': state, 'message': message, 'at': int(time.time())}
+def _login_status(state: str, message: str = '', step: str = '') -> dict:
+    """`step` is where a running sign-in is, for the admin's step list:
+    browser, email, password, confirm, plan."""
+    return {'state': state, 'message': message, 'step': step, 'at': int(time.time())}
 
 
 def _claims(token: str) -> dict:
@@ -105,8 +107,10 @@ def check_plan(config: dict) -> str | None:
     return None
 
 
-def _drive_login(page, ctx, email: str, password: str) -> dict | None:
-    """Run the web sign-in form; return a captured session dict or None."""
+def _drive_login(page, ctx, email: str, password: str, on_step=None) -> dict | None:
+    """Run the web sign-in form; return a captured session dict or None.
+    on_step(step) is called as each step starts."""
+    on_step = on_step or (lambda step: None)
 
     def kill_modal(appear_wait=6.0, clear_wait=8.0):
         end = time.time() + appear_wait
@@ -151,6 +155,7 @@ def _drive_login(page, ctx, email: str, password: str) -> dict | None:
 
     page.goto(SIGNIN_URL, timeout=45000, wait_until='domcontentloaded')
     kill_modal()
+    on_step('email')
     email_el = type_verify(
         'input[type=email],input[type=text],input[type=tel],input[inputmode=email]', email)
     if not email_el:
@@ -158,10 +163,12 @@ def _drive_login(page, ctx, email: str, password: str) -> dict | None:
     email_el.press('Enter')
     time.sleep(4)
     kill_modal()
+    on_step('password')
     pw_el = type_verify('input[type=password]', password)
     if not pw_el:
         raise RuntimeError('could not reach the password step')
     pw_el.press('Enter')
+    on_step('confirm')
 
     deadline = time.time() + _LOGIN_TIMEOUT
     while time.time() < deadline:
@@ -187,8 +194,20 @@ def run_hbomax_login(source_id: int) -> None:
     with flask_app.app_context():
         r = redis.from_url(flask_app.config['REDIS_URL'])
 
-        def set_status(state: str, message: str = '') -> None:
-            r.setex(HBOMAX_LOGIN_STATUS_KEY, _STATUS_TTL, json.dumps(_login_status(state, message)))
+        step_now = {'step': ''}
+
+        def set_status(state: str, message: str = '', step: str | None = None) -> None:
+            # An error keeps the step it happened at, so the admin can mark it.
+            if step is not None:
+                step_now['step'] = step
+            r.setex(HBOMAX_LOGIN_STATUS_KEY, _STATUS_TTL,
+                    json.dumps(_login_status(state, message, step_now['step'])))
+
+        step_text = {
+            'email': 'Entering your email…',
+            'password': 'Entering your password…',
+            'confirm': 'Waiting for HBO Max to confirm the sign-in…',
+        }
 
         src = Source.query.filter_by(name='hbomax').first()
         if not src:
@@ -210,13 +229,14 @@ def run_hbomax_login(source_id: int) -> None:
         import os
         profile_dir = os.path.join(_PROFILE_BASE, f'hbomax-{uuid.uuid4().hex[:8]}')
         os.makedirs(profile_dir, exist_ok=True)
-        set_status('signing-in', 'Opening the HBO Max sign-in…')
+        set_status('signing-in', 'Opening the HBO Max sign-in…', 'browser')
         session = None
         try:
             with Camoufox(headless='virtual', os='windows', humanize=True, window=(1280, 800),
                           persistent_context=True, user_data_dir=profile_dir) as ctx:
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
-                session = _drive_login(page, ctx, email, password)
+                session = _drive_login(page, ctx, email, password,
+                                       on_step=lambda s: set_status('signing-in', step_text[s], s))
         except Exception as exc:  # noqa: BLE001
             # Playwright's message can quote what was being typed: its type only.
             why = type(exc).__name__ if type(exc).__module__.startswith('playwright') else str(exc)[:300]
@@ -236,9 +256,9 @@ def run_hbomax_login(source_id: int) -> None:
             'signin_error': None,
         })
         logger.info('[hbomax] signed in; cookie jar captured (%d cookies)', len(session['cookies']))
-        set_status('signing-in', 'Signed in. Checking your plan…')
+        set_status('signing-in', 'Signed in. Checking your plan…', 'plan')
         note = check_plan({**cfg, 'cookie_jar': session})
-        set_status('success', note or 'Signed in to HBO Max.')
+        set_status('success', note or 'Signed in to HBO Max.', 'done')
         if src.is_enabled:
             from ..routes.tasks import trigger_scrape
             trigger_scrape('hbomax', force_full=True)

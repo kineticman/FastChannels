@@ -2674,7 +2674,7 @@ def hbomax_login_start(source_id):
     cfg = source.config or {}
     if not (cfg.get('email') or '').strip() or not cfg.get('password'):
         return jsonify({'error': 'Add your HBO Max email and password first.'}), 400
-    status = _login_status('signing-in', 'Starting the HBO Max sign-in…')
+    status = _login_status('signing-in', 'Starting the HBO Max sign-in…', 'browser')
     _redis.from_url(current_app.config['REDIS_URL']).setex(
         HBOMAX_LOGIN_STATUS_KEY, 420, json.dumps(status))
     get_signin_queue().enqueue('app.scrapers.hbomax_login.run_hbomax_login', source.id, job_timeout=300)

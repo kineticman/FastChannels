@@ -988,6 +988,22 @@
     .modal p strong { color: var(--danger); }
     .modal-actions { display: flex; justify-content: flex-end; gap: 0.75rem; }
 
+    /* HBO Max sign-in status modal */
+    .signin-steps { list-style: none; margin: 0 0 1rem; padding: 0; }
+    .signin-steps li { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0;
+      color: var(--text-muted); font-size: 0.9rem; }
+    .signin-steps .ss-icon { width: 1.2rem; text-align: center; flex-shrink: 0; }
+    .signin-steps li.done { color: var(--text-soft); }
+    .signin-steps li.done .ss-icon { color: var(--success-soft); }
+    .signin-steps li.active { color: var(--text-strong); font-weight: 600; }
+    .signin-steps li.active .ss-icon { color: var(--focus-accent); animation: pulse 1.2s ease-in-out infinite; }
+    .signin-steps li.failed { color: var(--danger-soft); }
+    .signin-result { font-size: 0.9rem; line-height: 1.5; margin-bottom: 1.25rem; min-height: 1.4em; }
+    .signin-result.ok { color: var(--success-soft); }
+    .signin-result.warn { color: var(--warning-soft); }
+    .signin-result.err { color: var(--danger-soft); }
+    .signin-result.muted { color: var(--text-muted); }
+
     /* Channel catalog modal */
     .catalog-box { width: 780px; max-width: 95vw; height: 86vh; padding: 1.35rem 1.5rem 1.1rem; }
     .catalog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; flex-shrink: 0; }
@@ -1574,6 +1590,20 @@
   </div>
 
   <!-- Spectrum interactive browser sign-in -->
+  <div class="modal-overlay" id="hbomax-login-modal" onclick="if (event.target === this) closeHBOMaxLoginModal()">
+    <div class="modal" onclick="event.stopPropagation()" style="max-width:460px;">
+      <h2>Signing in to HBO Max</h2>
+      <ul class="signin-steps" id="hbomax-login-steps"></ul>
+      <div class="signin-result muted" id="hbomax-login-result">This usually takes under a minute. You can close this
+        window; the sign-in keeps going.</div>
+      <div class="modal-actions">
+        <button class="btn btn-run" type="button" id="hbomax-login-retry" style="display:none"
+                onclick="hbomaxSignIn(_hbomaxModalSource)">Try again</button>
+        <button class="btn btn-cancel" type="button" id="hbomax-login-close" onclick="closeHBOMaxLoginModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-overlay" id="spectrum-login-modal" onclick="closeSpectrumLoginModal(event)">
     <div class="modal" onclick="event.stopPropagation()" style="max-width:1340px;">
       <h2>Sign in to Spectrum</h2>
@@ -5660,25 +5690,83 @@
         </div>`;
     }
 
+    // ── HBO Max sign-in status modal ──
+    const HBOMAX_STEPS = [
+      ['browser',  'Open HBO Max in a background browser'],
+      ['email',    'Enter your email'],
+      ['password', 'Enter your password'],
+      ['confirm',  'Wait for HBO Max to confirm'],
+      ['plan',     'Check your plan'],
+    ];
+    let _hbomaxModalSource = null;
+    let _hbomaxModalReload = false;
+
+    function _hbomaxRenderModal(step, state, message) {
+      const idx = state === 'success' ? HBOMAX_STEPS.length
+        : Math.max(0, HBOMAX_STEPS.findIndex(s => s[0] === step));
+      document.getElementById('hbomax-login-steps').innerHTML = HBOMAX_STEPS.map(([key, label], i) => {
+        let cls = '', icon = '&#9675;';
+        if (i < idx) { cls = 'done'; icon = '&#10003;'; }
+        else if (i === idx && state === 'error') { cls = 'failed'; icon = '&#10007;'; }
+        else if (i === idx) { cls = 'active'; icon = '&#9679;'; }
+        return `<li class="${cls}"><span class="ss-icon">${icon}</span>${escapeHtml(label)}</li>`;
+      }).join('');
+      const res = document.getElementById('hbomax-login-result');
+      const title = document.querySelector('#hbomax-login-modal h2');
+      const planNote = state === 'success' && message && message !== 'Signed in to HBO Max.';
+      if (state === 'success') {
+        title.textContent = planNote ? 'Signed in, with a problem' : 'Signed in to HBO Max';
+        res.className = 'signin-result ' + (planNote ? 'warn' : 'ok');
+        res.textContent = planNote ? message : 'Signed in. Your HBO Max channels are refreshing now.';
+      } else if (state === 'error') {
+        title.textContent = 'HBO Max sign-in failed';
+        res.className = 'signin-result err';
+        res.textContent = message || 'Sign-in failed.';
+      } else {
+        title.textContent = 'Signing in to HBO Max';
+        res.className = 'signin-result muted';
+        res.textContent = (message ? message + ' ' : '') + 'You can close this window; the sign-in keeps going.';
+      }
+      const finished = state === 'success' || state === 'error';
+      document.getElementById('hbomax-login-retry').style.display = state === 'error' ? '' : 'none';
+      document.getElementById('hbomax-login-close').textContent = finished ? 'Done' : 'Close';
+    }
+
+    function closeHBOMaxLoginModal() {
+      document.getElementById('hbomax-login-modal').classList.remove('open');
+      if (_hbomaxModalReload && _hbomaxModalSource) loadSourceConfig(_hbomaxModalSource, 'hbomax');
+      _hbomaxModalReload = false;
+    }
+
     async function hbomaxSignIn(sourceId) {
       const btn = document.getElementById(`hbomax-signin-btn-${sourceId}`);
       const statusEl = document.getElementById(`hbomax-status-${sourceId}`);
-      // Save the email/password first so the background job has them.
-      await saveSourceConfig(sourceId);
-      btn.disabled = true;
-      statusEl.innerHTML = '<span style="color:var(--text-muted)">Starting sign-in…</span>';
+      // Save the email/password first so the background job has them. (On
+      // "Try again" the card may be closed; the saved values are used then.)
+      if (document.getElementById(`source-config-${sourceId}`)) {
+        try { await saveSourceConfig(sourceId); } catch (e) { /* use the saved values */ }
+      }
+      if (btn) btn.disabled = true;
+      _hbomaxModalSource = sourceId;
+      _hbomaxModalReload = false;
+      _hbomaxRenderModal('browser', 'signing-in', 'Starting sign-in…');
+      document.getElementById('hbomax-login-modal').classList.add('open');
+      if (statusEl) statusEl.innerHTML = '<span style="color:var(--text-muted)">Starting sign-in…</span>';
       try {
         const r = await fetch(`/api/sources/${sourceId}/hbomax-login/start`, {method: 'POST'});
         const d = await r.json().catch(() => ({}));
         if (!r.ok) {
-          statusEl.innerHTML = `<span style="color:var(--danger-soft)">${escapeHtml(d.error || 'Could not start sign-in.')}</span>`;
-          btn.disabled = false;
+          const msg = d.error || 'Could not start sign-in.';
+          _hbomaxRenderModal('browser', 'error', msg);
+          if (statusEl) statusEl.innerHTML = `<span style="color:var(--danger-soft)">${escapeHtml(msg)}</span>`;
+          if (btn) btn.disabled = false;
           return;
         }
         hbomaxPollState(sourceId, Date.now() + 150000);
       } catch (e) {
-        statusEl.innerHTML = '<span style="color:var(--danger-soft)">Network error starting sign-in.</span>';
-        btn.disabled = false;
+        _hbomaxRenderModal('browser', 'error', 'Network error starting sign-in.');
+        if (statusEl) statusEl.innerHTML = '<span style="color:var(--danger-soft)">Network error starting sign-in.</span>';
+        if (btn) btn.disabled = false;
       }
     }
 
@@ -5688,26 +5776,37 @@
       try {
         const r = await fetch(`/api/sources/${sourceId}/hbomax-login/state`);
         const d = await r.json().catch(() => ({}));
+        const modalOpen = document.getElementById('hbomax-login-modal').classList.contains('open');
+        if (_hbomaxModalSource === sourceId) _hbomaxRenderModal(d.step || 'browser', d.state, d.message);
         if (d.state === 'success') {
           const planNote = d.message && d.message !== 'Signed in to HBO Max.';
-          statusEl.innerHTML = planNote
+          if (statusEl) statusEl.innerHTML = planNote
             ? `<span style="color:var(--warning-soft)">${escapeHtml(d.message)}</span>`
             : '<span style="color:var(--success-soft)">&#10003; Signed in</span>';
-          // A plan note stays on screen; the card reload would replace it.
-          if (!planNote) setTimeout(() => loadSourceConfig(sourceId, 'hbomax'), 700);
+          // A plan note stays on the card; the card reload would replace it.
+          // With the modal open, the card reloads when it is closed.
+          if (!planNote) {
+            if (modalOpen) _hbomaxModalReload = true;
+            else setTimeout(() => loadSourceConfig(sourceId, 'hbomax'), 700);
+          }
           if (btn) btn.disabled = false;
           return;
         }
         if (d.state === 'error') {
-          statusEl.innerHTML = `<span style="color:var(--danger-soft)">${escapeHtml(d.message || 'Sign-in failed.')}</span>`;
+          if (statusEl) statusEl.innerHTML = `<span style="color:var(--danger-soft)">${escapeHtml(d.message || 'Sign-in failed.')}</span>`;
           if (btn) btn.disabled = false;
           return;
         }
-        statusEl.innerHTML = `<span style="color:var(--text-muted)">${escapeHtml(d.message || 'Signing in…')}</span>`;
+        if (statusEl) statusEl.innerHTML = `<span style="color:var(--text-muted)">${escapeHtml(d.message || 'Signing in…')}</span>`;
         if (Date.now() < deadline) {
-          setTimeout(() => hbomaxPollState(sourceId, deadline), 3000);
+          setTimeout(() => hbomaxPollState(sourceId, deadline), 2000);
         } else {
-          statusEl.innerHTML = '<span style="color:var(--warning-soft)">Sign-in is taking longer than expected — check back shortly.</span>';
+          const slow = 'Sign-in is taking longer than expected — check back shortly.';
+          if (statusEl) statusEl.innerHTML = `<span style="color:var(--warning-soft)">${slow}</span>`;
+          if (_hbomaxModalSource === sourceId) {
+            const res = document.getElementById('hbomax-login-result');
+            res.className = 'signin-result warn'; res.textContent = slow;
+          }
           if (btn) btn.disabled = false;
         }
       } catch (e) {
