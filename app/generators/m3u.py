@@ -1022,18 +1022,30 @@ def _auto_capture_play_url(ch, base_url: str) -> str:
     return f'{base_url}/play/auto-capture/{source_name}/{channel_id}.m3u8'
 
 
+def row_birth(ch) -> str:
+    """The row's created_at as digits: set once at insert, so it tells the same
+    row apart from a later channel that reused its id."""
+    created = getattr(ch, 'created_at', None)
+    return created.strftime('%Y%m%d%H%M%S%f') if created else ''
+
+
 def _channel_key_query(ch) -> str:
-    """?src=&scid= for a playlist URL that names a channel by its row id. Row ids
-    are reused (no AUTOINCREMENT: a deleted top row's id goes to the next new
-    channel), so a DVR holding an older playlist could reach another channel by
-    id alone. The id routes check this key (play.channel_for_keyed_id)."""
-    source_name = ch.source.name if ch.source else ''
-    return (f'src={_url_quote(source_name, safe="")}'
-            f'&scid={_url_quote(ch.source_channel_id or "", safe="")}')
+    """?src=&scid=&r= for a playlist URL that names a channel by its row id, or ''
+    when the channel has no key. Row ids are reused (no AUTOINCREMENT: a deleted
+    top row's id goes to the next new channel), so a DVR holding an older playlist
+    could reach another channel by id alone. The id routes check this key
+    (play.channel_for_keyed_id); r tells them a row whose source_channel_id was
+    changed in place is still the same channel."""
+    if not ch.source or not ch.source_channel_id:
+        return ''
+    query = (f'?src={_url_quote(ch.source.name, safe="")}'
+             f'&scid={_url_quote(ch.source_channel_id, safe="")}')
+    birth = row_birth(ch)
+    return f'{query}&r={birth}' if birth else query
 
 
 def _capture_play_url(ch, base_url: str, ext: str = 'm3u8') -> str:
-    return f'{base_url}/play/capture/{ch.id}.{ext}?{_channel_key_query(ch)}'
+    return f'{base_url}/play/capture/{ch.id}.{ext}{_channel_key_query(ch)}'
 
 
 def _auto_charon_play_url(ch, base_url: str) -> str:
@@ -1051,7 +1063,7 @@ def _charon_play_url(ch, base_url: str) -> str:
     # Resolved by /play/charon/<id>.ts (app/routes/charon.py), which 302s to the
     # Charon server's /stream/url for this channel's /watch page. Charon answers
     # MPEG-TS, and 503 itself when all of its tuners are busy.
-    return f'{base_url}/play/charon/{ch.id}.ts?{_channel_key_query(ch)}'
+    return f'{base_url}/play/charon/{ch.id}.ts{_channel_key_query(ch)}'
 
 
 def _ah4c_play_url(ch, ah4c_base_url: str) -> str:
@@ -1780,7 +1792,7 @@ def _prismcast_bridge_url(ch, prismcast_url: str, inner_base_url: str) -> str:
     # DRM -> route through PrismCast's headless Chrome (EME decrypt + capture).
     # profile=keyboardFullscreen makes PrismCast press 'f', which the /watch
     # page turns into a real fullscreen; without it, capture may stay windowed.
-    watch_url = f'{inner_base_url}/watch/{ch.id}?{_channel_key_query(ch)}'
+    watch_url = f'{inner_base_url}/watch/{ch.id}{_channel_key_query(ch)}'
     return f'{prismcast_url}/play?url={_url_quote(watch_url, safe="")}&profile={_PRISMCAST_PROFILE}'
 
 
@@ -1788,7 +1800,7 @@ def _prismcast_bridge_ts_url(ch, base_url: str) -> str:
     # MPEG-TS variant: resolved server-side by /play/prismcast/<id>.ts (app/routes/play.py),
     # which triggers the same PrismCast capture and 302s to its raw-TS sibling path
     # instead of the HLS one — for fallback chains that need a consistent TS container.
-    return f'{base_url}/play/prismcast/{ch.id}.ts?{_channel_key_query(ch)}'
+    return f'{base_url}/play/prismcast/{ch.id}.ts{_channel_key_query(ch)}'
 
 
 def generate_prismcast_m3u(filters: dict = None, base_url: str = None, *,

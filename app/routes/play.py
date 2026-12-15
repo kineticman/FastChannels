@@ -125,13 +125,18 @@ def channel_for_keyed_id(channel_id: int) -> Channel:
     """The channel a bridge playlist URL (/play/capture|charon|prismcast/<id>,
     /watch/<id>) means. Row ids are reused, since the channels table has no
     AUTOINCREMENT, so playlists also carry ?src=<source>&scid=<source_channel_id>
-    (m3u._channel_key_query). When the id's row is gone or is now another channel,
-    the key finds the right one; 410 if that channel no longer exists. URLs
-    without the key (older playlists, internal redirects) go by id as before."""
+    &r=<row birth> (m3u._channel_key_query). When the id's row is now another
+    channel, the key finds the right one. When the key finds nothing but the id's
+    row has the same birth, it's the same row with its source_channel_id (or source
+    name) changed in place, e.g. rehome_by_guide_key, so that row is used. Otherwise
+    410. URLs without the key (older playlists, internal redirects, channels with
+    no source_channel_id) go by id as before."""
+    from ..generators.m3u import row_birth
     src = (request.args.get('src') or '').strip()
-    scid = request.args.get('scid')
+    scid = request.args.get('scid') or ''
+    birth = (request.args.get('r') or '').strip()
     channel = Channel.query.get(channel_id)
-    if not src or scid is None:
+    if not src or not scid:
         if channel is None:
             abort(404)
         return channel
@@ -141,12 +146,18 @@ def channel_for_keyed_id(channel_id: int) -> Channel:
     keyed = (Channel.query.join(Source)
              .filter(Source.name == src, Channel.source_channel_id == scid)
              .first())
-    logger.warning('[play] channel id %s no longer matches its playlist key %s:%s; %s',
-                   channel_id, src, scid[:60],
-                   f'using channel id {keyed.id}' if keyed else 'that channel is gone')
-    if keyed is None:
-        abort(_gone_response())
-    return keyed
+    if keyed is not None:
+        logger.warning('[play] channel id %s no longer matches its playlist key %s:%s; using channel id %s',
+                       channel_id, src, scid[:60], keyed.id)
+        return keyed
+    if channel is not None and birth and row_birth(channel) == birth:
+        logger.info('[play] channel id %s was re-keyed in place (%s:%s -> %s:%s); using it',
+                    channel_id, src, scid[:60],
+                    channel.source.name if channel.source else '-', (channel.source_channel_id or '')[:60])
+        return channel
+    logger.warning('[play] channel id %s no longer matches its playlist key %s:%s, and that channel is gone',
+                   channel_id, src, scid[:60])
+    abort(_gone_response())
 
 
 def _channel_is_retired(channel: Channel) -> bool:
