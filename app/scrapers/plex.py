@@ -97,6 +97,18 @@ _PLEX_CATEGORY_MAP = {
     "music":            "Music",
 }
 
+# Plex's broader genre groups (renamed late 2026). Each mixes several of our
+# categories (explore holds Nature, History, Horror, Sci-Fi, ...), so they are
+# only a last resort: used when no mapped genre and no name rule gives one.
+_PLEX_FALLBACK_MAP = {
+    "explore":           "Nature",
+    "food-home-culture": "Lifestyle",
+    "bingeworthy":       "Drama",
+    "adrenaline-sci-fi": "Action & Adventure",
+    "daytime-tv-games":  "Entertainment",
+    "global":            "International",
+}
+
 
 # ── RSC parsing helpers ────────────────────────────────────────────────────────
 
@@ -548,18 +560,20 @@ class PlexScraper(BaseScraper):
             headers["X-Plex-Version"] = "4.145.1"
         return headers
 
-    def _fetch_genre_maps(self) -> tuple[dict[str, str], dict[str, list[str]], set[str]]:
+    def _fetch_genre_maps(self) -> tuple[dict[str, str], dict[str, list[str]], set[str], dict[str, str]]:
         """
         Fetch per-genre channel lists to build category/tag/language metadata.
         Returns:
-          cat_map     — channel_id → primary category label
-          tags_map    — channel_id → list of all category labels
-          spanish_ids — channel_ids in the 'en-espanol' genre bucket
+          cat_map      — channel_id → primary category label
+          tags_map     — channel_id → list of all category labels
+          spanish_ids  — channel_ids in the 'en-espanol' genre bucket
+          fallback_map — channel_id → last-resort label from a broad genre group
         Returns empty collections if the genre endpoint is unavailable.
         """
-        cat_map:     dict[str, str]       = {}
-        tags_map:    dict[str, list[str]] = {}
-        spanish_ids: set[str]             = set()
+        cat_map:      dict[str, str]       = {}
+        tags_map:     dict[str, list[str]] = {}
+        spanish_ids:  set[str]             = set()
+        fallback_map: dict[str, str]       = {}
 
         try:
             root = self.session.get(
@@ -571,7 +585,7 @@ class PlexScraper(BaseScraper):
             root.raise_for_status()
         except Exception as exc:
             logger.warning("[plex] genre root fetch failed: %s", exc)
-            return cat_map, tags_map, spanish_ids
+            return cat_map, tags_map, spanish_ids, fallback_map
 
         genre_slugs: list[str] = []
         for elem in root.json().get("MediaProvider", {}).get("Feature", []):
@@ -584,11 +598,18 @@ class PlexScraper(BaseScraper):
                 break
 
         if not genre_slugs:
-            return cat_map, tags_map, spanish_ids
+            return cat_map, tags_map, spanish_ids, fallback_map
+
+        # A genre in neither map is dropped; say so, so the next Plex rename shows.
+        unknown = [g for g in genre_slugs
+                   if g not in _PLEX_CATEGORY_MAP and g not in _PLEX_FALLBACK_MAP and g != "featured"]
+        if unknown:
+            logger.info("[plex] genre group(s) with no category mapping: %s", ", ".join(unknown))
 
         headers = self._provider_headers()
         for genre_slug in genre_slugs:
             label = _PLEX_CATEGORY_MAP.get(genre_slug)
+            fallback = _PLEX_FALLBACK_MAP.get(genre_slug)
             try:
                 r = self.session.get(
                     f"{_EPG_HOST}/lineups/plex/channels",
@@ -607,6 +628,8 @@ class PlexScraper(BaseScraper):
                     continue
                 if genre_slug == "en-espanol":
                     spanish_ids.add(cid)
+                if fallback:
+                    fallback_map.setdefault(cid, fallback)
                 if label:
                     if cid not in cat_map:
                         cat_map[cid] = label
@@ -622,7 +645,8 @@ class PlexScraper(BaseScraper):
         cat_map     = {_normalize_plex_id(k) or k: v for k, v in cat_map.items()}
         tags_map    = {_normalize_plex_id(k) or k: v for k, v in tags_map.items()}
         spanish_ids = {_normalize_plex_id(k) or k for k in spanish_ids}
-        return cat_map, tags_map, spanish_ids
+        fallback_map = {_normalize_plex_id(k) or k: v for k, v in fallback_map.items()}
+        return cat_map, tags_map, spanish_ids, fallback_map
 
     # ── fetch_channels ─────────────────────────────────────────────────────────
 
@@ -653,7 +677,7 @@ class PlexScraper(BaseScraper):
             logger.error("[plex] channel list fetch failed: %s", exc)
             return []
 
-        cat_map, tags_map, spanish_ids = self._fetch_genre_maps()
+        cat_map, tags_map, spanish_ids, fallback_map = self._fetch_genre_maps()
 
         channels: dict[str, ChannelData] = {}
         for ch in root.findall(".//Channel"):
@@ -681,7 +705,8 @@ class PlexScraper(BaseScraper):
                 stream_url        = f"plex://{raw_id or channel_id}",
                 logo_url          = logo,
                 slug              = slug,
-                category          = cat_map.get(channel_id) or _category_for_channel(name, None),
+                category          = (cat_map.get(channel_id) or _category_for_channel(name, None)
+                                     or fallback_map.get(channel_id)),
                 language          = lang,
                 country           = "US",
                 stream_type       = "hls",
