@@ -103,6 +103,11 @@ def _jwt_payload(token: str) -> dict:
         return {}
 
 
+def _title_key(title: str) -> str:
+    """Lowercase letters and digits only: 'MOTV HuntStream' -> 'motvhuntstream'."""
+    return re.sub(r'[^a-z0-9]', '', (title or '').lower())
+
+
 def _page_blob(html: str, name: str) -> dict:
     i = html.index(f'window.{name}')
     return json.JSONDecoder().raw_decode(html[html.index('{', i):])[0]
@@ -201,7 +206,10 @@ class ViewLiftTVEScraper(MvpdCooldownMixin, BaseScraper):
     def _page_config(self) -> dict:
         cache_key = f'{self.key}_page'
         cached = self.cache.get(cache_key) or {}
-        if cached and time.time() - float(cached.get('cached_at', 0)) < _PAGE_TTL:
+        # Saved before channels carried a 'name' (5.x): re-read, so a renamed
+        # channel id is matched again at once rather than after the TTL.
+        fresh_format = all('name' in c for c in (cached.get('channels') or {}).values())
+        if cached and fresh_format and time.time() - float(cached.get('cached_at', 0)) < _PAGE_TTL:
             return cached
         try:
             r = self.session.get(self.live_page_url, headers={'User-Agent': UA}, timeout=20)
@@ -216,13 +224,19 @@ class ViewLiftTVEScraper(MvpdCooldownMixin, BaseScraper):
             m = re.search(r'window\.xApiKey="([^"]+)"', r.text)
             channels = {}
             for ch in linear.get('channels') or []:
-                known = (self.channels.get(ch.get('id') or '')
-                         or self.channels.get((ch.get('title') or '').strip().lower()))
+                title = (ch.get('title') or '').strip()
+                known = self._known_channel(ch.get('id') or '', title)
                 if not known:
-                    logger.warning('[%s] skipping unrecognised channel %r', self.source_name, ch.get('title'))
-                    continue
+                    # A channel the table doesn't list yet: carry it under an id
+                    # made from its title rather than drop it.
+                    cid = _title_key(title)
+                    if not cid or not ch.get('id'):
+                        continue
+                    known = (cid, title)
+                    logger.info('[%s] new channel %r (%s) — not in the channel table, added as %r',
+                                self.source_name, title, ch.get('id'), cid)
                 channels[known[0]] = {
-                    'vl_id': ch['id'], 'title': ch.get('title'), 'logo': ch.get('thumbnail'),
+                    'vl_id': ch['id'], 'title': ch.get('title'), 'name': known[1], 'logo': ch.get('thumbnail'),
                     'epg_url': (ch.get('epgInfo') or {}).get('vlUrl') or '',
                 }
             config = {
@@ -245,12 +259,28 @@ class ViewLiftTVEScraper(MvpdCooldownMixin, BaseScraper):
         self._update_cache(cache_key, config)
         return config
 
+    def _known_channel(self, vl_id: str, title: str) -> tuple[str, str] | None:
+        """The (id, name) entry for a page channel: by ViewLift id, by title,
+        then by title against our names without the brand prefix, so a channel
+        the site relaunches under a new id ("Huntstream" for "MOTV HuntStream")
+        keeps its id and settings."""
+        known = self.channels.get(vl_id) or self.channels.get(title.lower())
+        if known:
+            return known
+        key = _title_key(title)
+        prefix = _title_key(self.guide_prefix)
+        for entry in self.channels.values():
+            name = _title_key(entry[1])
+            if key and key in (name, name.removeprefix(prefix)):
+                return entry
+        return None
+
     def fetch_channels(self) -> list[ChannelData]:
         names = dict(self.channels.values())
         return [
             ChannelData(
                 source_channel_id=cid,
-                name=names[cid],
+                name=ch.get('name') or names.get(cid) or ch.get('title') or cid,
                 slug=f'{self.scheme.removesuffix("://")}-{cid}',
                 logo_url=ch.get('logo'),
                 stream_url=f'{self.scheme}{cid}',

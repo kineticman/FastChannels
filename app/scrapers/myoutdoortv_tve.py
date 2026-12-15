@@ -53,11 +53,14 @@ class MyOutdoorTVTVEScraper(ViewLiftTVEScraper, BaseScraper):
     scheme = 'motv-tve://'
     guide_prefix = 'MOTV'
     channel_category = 'Outdoors'
+    # HuntStream and WhitetailStream were relaunched under new ids by 2026-12-13,
+    # when Just Dropped arrived and Seasons left the page.
     channels = {
-        '5bbe7ace-d18a-4a16-81ad-00b2e101cdf5': ('whitetail', 'MOTV WhitetailStream'),
+        '56e39c81-ac4c-4ca6-ad69-f4d70f2c76a4': ('whitetail', 'MOTV WhitetailStream'),
         '59761bc3-b675-449a-acb1-ffe06bbe465a': ('seasons', 'MOTV Seasons'),
-        'f3ecb756-e3e9-4599-a844-cc61897111bb': ('huntstream', 'MOTV HuntStream'),
+        'e879dc0c-5a61-4a0b-9072-2ab230d4ba1c': ('huntstream', 'MOTV HuntStream'),
         'f785f400-aebc-4adc-819a-a3e0cc2fe388': ('bass', 'The Bass Channel featuring MLF'),
+        '119d1593-1e69-46d2-a123-4ff9dcadaec4': ('justdropped', 'MOTV Just Dropped'),
     }
     account_signup = 'email'
     otp_enabled = False
