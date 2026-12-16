@@ -535,6 +535,10 @@ def get_source_config(source_id):
                          **_espn_tve_info(saved)}
     if source.name == 'amazon_sports':
         extra['amazon_sports'] = _amazon_sports_info(saved)
+    if source.name == 'amazon_prime_free':
+        signed_in = bool((saved.get('cookie_header') or '').strip())
+        extra['amazon'] = {'signed_in': signed_in,
+                           'signed_in_at': saved.get('signed_in_at') if signed_in else None}
     if source.name == 'nfl':
         extra['nfl'] = _nfl_signin_info(saved)
     if source.name == 'cbs_sports':
@@ -1895,6 +1899,7 @@ def clear_amazon_auth(source_id):
     cfg = dict(source.config or {})
     cfg.pop('cookie_header', None)
     cfg.pop('browser_storage_state', None)
+    cfg.pop('signed_in_at', None)
     source.config = cfg
     SourceCache.query.filter(
         SourceCache.source_id == source.id,
@@ -3079,6 +3084,7 @@ def amazon_auth_status(source_id):
                     cfg = dict(source.config or {})
                     cfg['cookie_header'] = result['cookie_header']
                     cfg['browser_storage_state'] = result['storage_state']
+                    cfg['signed_in_at'] = datetime.now(timezone.utc).isoformat()
                     source.config = cfg
                     db.session.commit()
                     logger.info('[amazon-auth] persisted cookies to source config source_id=%s', source_id)

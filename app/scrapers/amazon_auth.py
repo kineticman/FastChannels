@@ -215,7 +215,7 @@ def _wait_for_otp(r, source_id: int) -> str | None:
 # ── Amazon rx challenge ────────────────────────────────────────────────────────
 
 _RX_FAILED_MSG = ("Amazon's browser check rejected the sign-in. "
-                  'Try again in a few minutes, or paste cookies manually.')
+                  'Try again in a few minutes.')
 
 # Set on the document a form is submitted from; a new document lacks it.
 _MARK_JS = '() => { window.__fcSubmitPending = true; }'
