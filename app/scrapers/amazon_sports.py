@@ -115,7 +115,9 @@ _TITLE_FIELDS = (
 )
 # Reasons that rights and live state already explain. Anything else (a
 # blackout or regional block, say) is surfaced in the event's description.
-_EXPECTED_REASONS = frozenset({'NO_ENTITLEMENT', 'LIVE_EVENT_IN_FUTURE'})
+_EXPECTED_REASONS = frozenset({'NO_ENTITLEMENT', 'LIVE_EVENT_IN_FUTURE', 'LIVE_EVENT_ENDED'})
+# The sports page can still call an event live a little after it ends.
+_ENDED_REASON = 'LIVE_EVENT_ENDED'
 # How an entitled event is labelled for the access filter, by entitlementType.
 # Amazon names free-with-ads events' benefit "Prime", which reads as if Prime
 # were needed.
@@ -840,6 +842,9 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
         offers = {}
         for asin, card in cards.items():
             info = titles.get(asin) or {}
+            if _ENDED_REASON in (info.get('blocked_reasons') or []):
+                logger.debug('[amazon-sports] %s: event ended, leaving it out', asin)
+                continue
             cues = card.get('entitlementCues') or {}
             schedule = info.get('schedule') or {}
             offers[asin] = {
