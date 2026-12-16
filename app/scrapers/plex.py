@@ -246,15 +246,69 @@ def _rand_rsc() -> str:
     return "".join(random.choices(string.ascii_lowercase + string.digits, k=5))
 
 
-def _retry_after_seconds(response: requests.Response, *, default: float, cap: float) -> float:
-    """Parse a numeric Retry-After header (seconds form only), clamped to `cap`."""
-    raw = response.headers.get("Retry-After")
-    if raw:
+# ── Playback identity ─────────────────────────────────────────────────────────
+# epg.provider.plex.tv rate-limits per anonymous token, not per IP (probe
+# 2026-12-16): a burst of /grid requests on one token left that token's
+# manifests answering 429 with Retry-After: 60, while a second token from the
+# same IP kept working. So playback (resolve, tune, the playlist proxy) runs on
+# its own anonymous identity, apart from the scrape/audit one, and a 429 there
+# is answered by minting a new identity rather than waiting out the minute.
+#
+# The identity lives in Redis so every gunicorn worker and the play path share
+# one, and a rotation by one request is adopted by the others instead of each
+# minting its own. Source.config keeps a copy for restarts (Redis has no
+# persistence).
+_PLAYBACK_IDENTITY_KEY = "plex:playback-identity"
+_PLAYBACK_ROTATE_LOCK = "plex:playback-identity:lock"
+# A refused identity is replaced at most once per this many seconds. If the new
+# one is refused as well, Plex is limiting more than one token (the IP, say),
+# and minting an anonymous user on every playlist reload would only add load.
+_PLAYBACK_MINT_COOLDOWN = 30
+_PLAYBACK_MINTED_KEY = "plex:playback-identity:minted"
+_PLAYBACK_COOLDOWN_WARNED_KEY = "plex:playback-identity:cooldown-warned"
+_redis_client = None
+
+
+def _redis():
+    """Shared Redis handle, or None when it can't be reached (callers fall back
+    to the copy in Source.config)."""
+    global _redis_client
+    if _redis_client is None:
         try:
-            return min(float(raw), cap)
-        except ValueError:
-            pass
-    return min(default, cap)
+            import os
+            import redis
+            _redis_client = redis.from_url(
+                os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
+                decode_responses=True, socket_timeout=2, socket_connect_timeout=2,
+            )
+        except Exception as exc:
+            logger.warning("[plex] Redis unavailable for playback identity: %s", type(exc).__name__)
+            return None
+    return _redis_client
+
+
+def _shared_playback_identity() -> dict | None:
+    r = _redis()
+    if r is None:
+        return None
+    try:
+        raw = r.get(_PLAYBACK_IDENTITY_KEY)
+        data = json.loads(raw) if raw else None
+    except Exception:
+        return None
+    if isinstance(data, dict) and data.get("client_id") and data.get("token"):
+        return data
+    return None
+
+
+def token_from_url(url: str) -> str | None:
+    """The X-Plex-Token carried in a Plex playlist URL (either case)."""
+    from urllib.parse import parse_qs, urlsplit
+    query = parse_qs(urlsplit(url).query)
+    for name in ("X-Plex-Token", "x-plex-token"):
+        if query.get(name):
+            return query[name][0]
+    return None
 
 
 def _build_category_map(rsc_objects: list[dict]) -> tuple[dict[str, str], set[str], dict[str, list[str]]]:
@@ -442,6 +496,9 @@ class PlexScraper(BaseScraper):
         self._psid = self.config.get("playback_session_id") or str(uuid4())
         self._pid  = self.config.get("playback_id") or str(uuid4())
         self._auth_token: str | None = self.config.get("auth_token")
+        # Playback identity (see _PLAYBACK_IDENTITY_KEY), loaded lazily.
+        self._pb_client_id: str | None = None
+        self._pb_token: str | None = None
         self._tune_session = requests.Session()
 
         if not self.config.get("client_id"):
@@ -545,6 +602,139 @@ class PlexScraper(BaseScraper):
             len(self._rsc_cache),
         )
         return self._rsc_cache
+
+    def _adopt_playback_identity(self, data: dict) -> None:
+        self._pb_client_id = data["client_id"]
+        self._pb_token = data["token"]
+
+    def _mint_playback_identity(self, reason: str) -> bool:
+        """New anonymous user under a new client id, shared via Redis and config."""
+        client_id = str(uuid4())
+        headers = {"Accept": "application/json", "Content-Type": "application/json",
+                   "X-Plex-Client-Identifier": client_id}
+        token = None
+        for attempt in (1, 2):
+            try:
+                if attempt == 2:
+                    # Same cookie seed _ensure_auth does, only when the plain POST failed.
+                    self.session.get("https://watch.plex.tv/", timeout=15)
+                r = self.session.post("https://plex.tv/api/v2/users/anonymous",
+                                      headers=headers, data=b"", timeout=15)
+                r.raise_for_status()
+                token = r.json()["authToken"]
+                break
+            except Exception as exc:
+                logger.warning("[plex] playback identity request failed (attempt %d): %s",
+                               attempt, type(exc).__name__)
+        if not token:
+            return False
+        data = {"client_id": client_id, "token": token, "minted_at": int(time.time())}
+        r = _redis()
+        if r is not None:
+            try:
+                r.set(_PLAYBACK_IDENTITY_KEY, json.dumps(data))
+            except Exception:
+                pass
+        self._update_config("playback_client_id", client_id)
+        self._update_config("playback_auth_token", token)
+        self._adopt_playback_identity(data)
+        logger.info("[plex] new playback identity %s (%s)", client_id[:8], reason)
+        return True
+
+    def _ensure_playback_auth(self, *, rejected: str | None = None, reason: str = "first use") -> bool:
+        """Make the playback identity usable.
+
+        rejected — a token Plex just refused (401/403/429). Another request may
+        have rotated already; its identity is adopted if it differs. Otherwise one
+        request takes a short Redis lock and mints a new identity while the rest
+        wait for it, so a burst of 429s across streams costs one anonymous user.
+        """
+        if rejected is None and self._pb_token:
+            return True
+        shared = _shared_playback_identity()
+        if shared and shared["token"] != rejected:
+            self._adopt_playback_identity(shared)
+            return True
+        if rejected is None and not shared:
+            # Redis empty (restart) or down: fall back to the persisted copy.
+            cid, tok = self.config.get("playback_client_id"), self.config.get("playback_auth_token")
+            if cid and tok:
+                data = {"client_id": cid, "token": tok}
+                r = _redis()
+                if r is not None:
+                    try:
+                        r.set(_PLAYBACK_IDENTITY_KEY, json.dumps(data), nx=True)
+                    except Exception:
+                        pass
+                self._adopt_playback_identity(_shared_playback_identity() or data)
+                return True
+        r = _redis()
+        have_lock = True
+        if r is not None:
+            try:
+                have_lock = bool(r.set(_PLAYBACK_ROTATE_LOCK, "1", nx=True, ex=20))
+            except Exception:
+                have_lock = True
+        if not have_lock:
+            # Someone else is minting; wait briefly for their result.
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                time.sleep(0.25)
+                shared = _shared_playback_identity()
+                if shared and shared["token"] != rejected:
+                    self._adopt_playback_identity(shared)
+                    return True
+            return False
+        try:
+            if rejected is not None and r is not None:
+                try:
+                    recent = not r.set(_PLAYBACK_MINTED_KEY, "1", nx=True, ex=_PLAYBACK_MINT_COOLDOWN)
+                except Exception:
+                    recent = False
+                if recent:
+                    # One warning a minute, not one per reload.
+                    try:
+                        warn = r.set(_PLAYBACK_COOLDOWN_WARNED_KEY, "1", nx=True, ex=60)
+                    except Exception:
+                        warn = False
+                    if warn:
+                        logger.warning(
+                            "[plex] new playback identity was refused too (%s) within %ds; not replacing it "
+                            "again yet — Plex may be limiting this IP rather than the token",
+                            reason, _PLAYBACK_MINT_COOLDOWN,
+                        )
+                    return False
+            return self._mint_playback_identity(reason)
+        finally:
+            if r is not None:
+                try:
+                    r.delete(_PLAYBACK_ROTATE_LOCK)
+                except Exception:
+                    pass
+
+    def rotate_playback_identity(self, rejected: str | None, reason: str) -> bool:
+        """Public hook for the playlist proxy: replace a refused playback token."""
+        return self._ensure_playback_auth(rejected=rejected or self._pb_token or "", reason=reason)
+
+    @property
+    def playback_identity_label(self) -> str:
+        """Short client-id prefix for logs (never the token)."""
+        return (self._pb_client_id or "-")[:8]
+
+    def _playback_manifest_url(self, channel_id: str) -> str:
+        return (
+            f"{_EPG_HOST}/library/parts/{channel_id}.m3u8"
+            f"?includeAllStreams=1"
+            f"&X-Plex-Product={quote_plus(_PRODUCT)}"
+            f"&X-Plex-Token={quote_plus(self._pb_token)}"
+        )
+
+    def _playback_get(self, channel_id: str) -> requests.Response:
+        return self.session.get(
+            self._playback_manifest_url(channel_id),
+            headers={"X-Plex-Client-Identifier": self._pb_client_id},
+            timeout=15, allow_redirects=True,
+        )
 
     def _provider_headers(self, *, accept: str = "application/json", provider_version: str | None = None) -> dict[str, str]:
         headers = {
@@ -1119,8 +1309,8 @@ class PlexScraper(BaseScraper):
         channel_id = raw_url[len("plex://"):]
 
 
-        if not self._ensure_auth():
-            raise RuntimeError("[plex] cannot resolve — auth failed")
+        if not self._ensure_playback_auth():
+            raise RuntimeError("[plex] cannot resolve — playback auth failed")
 
         # Tune wakes the channel on Plex's infrastructure, but playback does not
         # depend on it. Keep it truly best-effort so a slow tune endpoint cannot
@@ -1129,10 +1319,11 @@ class PlexScraper(BaseScraper):
             self._tune_session.post(
                 f"{_EPG_HOST}/channels/{channel_id}/tune",
                 headers={
-                    "Accept":               "application/json",
-                    "Content-Type":         "application/json",
-                    "X-Plex-Playback-Id":   self._pid,
-                    "X-Plex-Token":         self._auth_token,
+                    "Accept":                   "application/json",
+                    "Content-Type":             "application/json",
+                    "X-Plex-Playback-Id":       self._pid,
+                    "X-Plex-Client-Identifier": self._pb_client_id,
+                    "X-Plex-Token":             self._pb_token,
                 },
                 data=b"",
                 timeout=(2, 2),
@@ -1141,49 +1332,25 @@ class PlexScraper(BaseScraper):
             logger.debug("[plex] tune request failed (non-fatal): %s", exc)
 
         # Manifest request — Plex may redirect to MediaTailor or answer itself
-        manifest_url = (
-            f"{_EPG_HOST}/library/parts/{channel_id}.m3u8"
-            f"?includeAllStreams=1"
-            f"&X-Plex-Product={quote_plus(_PRODUCT)}"
-            f"&X-Plex-Token={quote_plus(self._auth_token)}"
-        )
-        r = self.session.get(manifest_url, timeout=15, allow_redirects=True)
+        r = self._playback_get(channel_id)
 
         if r.status_code == 200:
             final = r.url
             logger.debug("[plex] resolved %s → %s…", channel_id, final[:60])
             return final
 
-        # Token may have expired — refresh once and retry
-        if r.status_code in (401, 403):
-            logger.info("[plex] token rejected (%d), refreshing…", r.status_code)
-            self._auth_token = None
-            if self._ensure_auth(force=True):
-                manifest_url = (
-                    f"{_EPG_HOST}/library/parts/{channel_id}.m3u8"
-                    f"?includeAllStreams=1"
-                    f"&X-Plex-Product={quote_plus(_PRODUCT)}"
-                    f"&X-Plex-Token={quote_plus(self._auth_token)}"
-                )
-                r2 = self.session.get(manifest_url, timeout=15, allow_redirects=True)
+        # 401/403: token expired. 429: this token is rate-limited, for about a
+        # minute (Retry-After: 60); the limit is per token, so a new anonymous
+        # identity plays at once. Either way, switch identity and retry once.
+        if r.status_code in (401, 403, 429):
+            logger.info("[plex] manifest HTTP %d for %s on playback identity %s — switching",
+                        r.status_code, channel_id, (self._pb_client_id or "-")[:8])
+            if self._ensure_playback_auth(rejected=self._pb_token, reason=f"manifest HTTP {r.status_code}"):
+                r2 = self._playback_get(channel_id)
                 if r2.status_code == 200:
+                    logger.debug("[plex] resolved %s → %s… (new identity)", channel_id, r2.url[:60])
                     return r2.url
-
-        # epg.provider.plex.tv rate-limits the shared anonymous token; a 429
-        # here is often a short-lived blip rather than a sustained block. One
-        # bounded retry recovers most of those transparently instead of
-        # surfacing a failed recording to the caller. Honor Retry-After when
-        # present but cap it — recorders have limited patience for a single
-        # play request.
-        if r.status_code == 429:
-            wait = _retry_after_seconds(r, default=1.5, cap=3.0)
-            logger.info("[plex] manifest 429 for %s — retrying once in %.1fs", channel_id, wait)
-            time.sleep(wait)
-            r = self.session.get(manifest_url, timeout=15, allow_redirects=True)
-            if r.status_code == 200:
-                final = r.url
-                logger.debug("[plex] resolved %s → %s… (after 429 retry)", channel_id, final[:60])
-                return final
+                r = r2
 
         # A 404 here can mean our stored ID is stale rather than the channel
         # gone: Plex has changed the server prefix in it before. Disabling on

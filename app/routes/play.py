@@ -4031,7 +4031,7 @@ def play(source_name: str, channel_id: str):
     # Plex ad-break segment URLs have no extension, which ends the stream in
     # strict FFmpeg players; the proxy playlists add one (see plex_proxy).
     if source_name == 'plex':
-        return redirect(_plex_playlist_url(resolved_url) or resolved_url, 302)
+        return redirect(_plex_playlist_url(resolved_url, channel=channel.stream_url) or resolved_url, 302)
     return redirect(resolved_url, 302)
 
 
