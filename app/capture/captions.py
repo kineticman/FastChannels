@@ -12,6 +12,11 @@ track. With captions on, the session:
 
 The encoder runs with -copyts and no mux delay, so a frame's PTS is the wall
 time x11grab grabbed it (cc608.wall_clock), and page and frames share one clock.
+
+YouTube (TV) has no text track: its captions come inside the stream and the
+player draws them as page text. There CUE_JS turns the player's CC on, hides the
+caption box, and logs each change of the text with Date.now(), which is already
+the frames' clock. Each session turns CC off again when it ends (YT_CC_OFF_JS).
 """
 from __future__ import annotations
 
@@ -39,6 +44,44 @@ CUE_JS = r"""
   const out = {now: Date.now() / 1000, ct: v.currentTime, rate: v.playbackRate || 1,
                paused: v.paused, track: null, cues: []};
   const tracks = [...v.textTracks].filter((t) => t.kind === 'captions' || t.kind === 'subtitles');
+  const yt = !tracks.length && /(^|\.)youtube\.com$/.test(location.hostname) && v.closest('.html5-video-player');
+  if (yt) {
+    // YouTube (TV) has no text track: its player draws the captions it gets inside
+    // the stream. Turn them on, hide them, and log each change of the text on screen.
+    const st = window.__fcYt || (window.__fcYt = {log: [], last: null, clicked: 0});
+    if (!document.getElementById('__fcCcHide')) {
+      const s = document.createElement('style');
+      s.id = '__fcCcHide';
+      s.textContent = '.ytp-caption-window-container{opacity:0!important}';
+      document.documentElement.appendChild(s);
+    }
+    const btn = document.querySelector('.ypc-captions-button, .ytp-subtitles-button');
+    if (btn && btn.getAttribute('aria-pressed') === 'false' && Date.now() - st.clicked > 15000) {
+      st.clicked = Date.now();
+      btn.click();
+    }
+    const read = () => {
+      const txt = [...yt.querySelectorAll('.caption-window')].map((w) =>
+        [...w.querySelectorAll('.caption-visual-line')].map((l) => l.textContent.trim())
+          .filter(Boolean).join('\n')).filter(Boolean).join('\n');
+      if (txt !== st.last) {
+        st.last = txt;
+        st.log.push([Date.now() / 1000, txt]);
+        if (st.log.length > 200) st.log.shift();
+      }
+    };
+    if (st.on !== yt) {
+      if (st.obs) st.obs.disconnect();
+      st.obs = new MutationObserver(read);
+      st.obs.observe(yt, {subtree: true, childList: true, characterData: true});
+      st.on = yt;
+    }
+    read();
+    out.track = 'page|youtube';
+    out.cc = btn ? btn.getAttribute('aria-pressed') : null;
+    out.dom = st.log.splice(0);
+    return out;
+  }
   if (!tracks.length) return out;
   let t = tracks.includes(window.__fcCcTrack) ? window.__fcCcTrack : null;
   t = t || tracks.find((x) => x.mode === 'showing')
@@ -58,6 +101,23 @@ CUE_JS = r"""
   return out;
 })()
 """
+
+# Undoes the YouTube branch of CUE_JS. YouTube remembers the CC button in the
+# tuner's profile, so a later capture without captions would have them burned in.
+YT_CC_OFF_JS = r"""
+(() => {
+  const st = window.__fcYt;
+  if (st && st.obs) st.obs.disconnect();
+  delete window.__fcYt;
+  const s = document.getElementById('__fcCcHide');
+  if (s) s.remove();
+  const btn = document.querySelector('.ypc-captions-button, .ytp-subtitles-button');
+  if (btn && btn.getAttribute('aria-pressed') === 'true') { btn.click(); return 'off'; }
+  return btn ? 'was off' : 'no button';
+})()
+"""
+
+DOM_HOLD_SECONDS = 4.0      # a screen read off the page shows this long unless the text changes
 
 
 class ScreenBuilder:
@@ -121,6 +181,9 @@ class CaptionPipeline:
         self.builder = ScreenBuilder()
         self.track = None
         self.polls_failed = 0
+        self.dom_text = ''                # page-drawn captions: the text on screen now
+        self.dom_shown = ''               # ... the last screen handed to the scheduler
+        self.dom_end = 0.0                # ... and when that screen ends
         self._stop = threading.Event()
         self._poller: threading.Thread | None = None
 
@@ -132,6 +195,12 @@ class CaptionPipeline:
 
     def stop(self) -> None:
         self._stop.set()
+        if self.track == 'page|youtube':
+            try:
+                logger.info('[capture] session %s: captions: YouTube CC %s', self.id,
+                            self.evaluate(YT_CC_OFF_JS))
+            except Exception as e:
+                logger.info('[capture] session %s: captions: could not turn YouTube CC off (%s)', self.id, e)
 
     def _poll_loop(self) -> None:
         while not self._stop.wait(POLL_SECONDS):
@@ -148,7 +217,11 @@ class CaptionPipeline:
             if st.get('track') != self.track:
                 self.track = st.get('track')
                 logger.info('[capture] session %s: captions: %s', self.id,
-                            f'reading track {self.track}' if self.track else 'no caption track on the page')
+                            'reading the captions YouTube draws on the page' if self.track == 'page|youtube'
+                            else f'reading track {self.track}' if self.track else 'no caption track on the page')
+            if 'dom' in st:
+                self._dom_update(st)
+                continue
             if st.get('paused') or not st.get('cues') and not self.builder.cues:
                 continue
             ct, now, rate = float(st['ct']), float(st['now']), float(st.get('rate') or 1) or 1.0
@@ -156,6 +229,27 @@ class CaptionPipeline:
                 self.sched.reset()
             for s, e, text in self.builder.update(ct, st.get('cues') or []):
                 self.sched.add_screen(now + (s - ct) / rate, now + (e - ct) / rate, text)
+
+    def _dom_update(self, st: dict) -> None:
+        """Page-drawn captions: (wall time, text) for each change since the last poll.
+        The text was on screen from that moment, the same clock the frames carry.
+        One screen per poll at most, the newest, so a word-by-word roll-up never
+        queues more loading than the 608 stream can carry."""
+        changes = st.get('dom') or []
+        if changes:
+            at, self.dom_text = float(changes[-1][0]), changes[-1][1]
+        else:
+            at = float(st['now'])
+        text = self.dom_text
+        if not text:
+            return                     # the shown screen runs out within DOM_HOLD_SECONDS
+        if text == self.dom_shown and at < self.dom_end - 2:
+            return
+        # A new text, or the same one about to run out: (re)load it. Reloading the
+        # same words flips in an identical screen, which no one sees.
+        start = at if text != self.dom_shown else float(st['now'])
+        self.dom_shown, self.dom_end = text, start + DOM_HOLD_SECONDS
+        self.sched.add_screen(start, self.dom_end, text, replace=True)
 
     def stats(self) -> dict:
         return {'track': self.track, 'screens': self.sched.screens, 'skipped': self.sched.skipped}

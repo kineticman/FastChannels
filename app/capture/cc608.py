@@ -176,13 +176,17 @@ class CaptionScheduler:
         self._last_pair = NULL_PAIR
         self.screens = self.skipped = 0
 
-    def add_screen(self, start: float, end: float, text: str) -> None:
+    def add_screen(self, start: float, end: float, text: str, replace: bool = False) -> None:
+        """replace: drop screens still waiting to load, so this one is next (text read
+        off a page arrives late already; a queue of stale screens would only lag more)."""
         if end <= start or not _wrap(text):
             return
         with self._lock:
             if start < self._last_start:
                 return
             self._last_start = start
+            if replace:
+                self._pending.clear()
             self._pending.append((start, end, text))
 
     def reset(self) -> None:

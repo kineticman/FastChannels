@@ -855,6 +855,14 @@ class Session:
             self._start_ffmpeg()
             if self.captions:
                 self.captions.start_poller()
+            elif self.site == 'youtubetv':
+                # A captions session that didn't end cleanly can leave YouTube's
+                # remembered CC on, which would burn captions into this one.
+                try:
+                    if _evaluate(t.cdp_port, captions.YT_CC_OFF_JS) == 'off':
+                        logger.info('[capture] session %s: turned YouTube CC back off', self.id)
+                except Exception:
+                    pass
             self.state, self.live_at = 'live', time.time()
             logger.info('[capture] session %s channel id %s live on tuner %d (source video %s)',
                         self.id, self.channel_id, t.index, self.video_size)
