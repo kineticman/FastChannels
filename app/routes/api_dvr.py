@@ -107,11 +107,9 @@ def _mixed_guide_unsupported(dvr_url: str):
     push but ignores the Gracenote IDs, leaving those channels with no guide
     and no error anywhere.
 
-    Two cases, both read from /status:
-      * version older than _MIXED_GUIDE_MIN_DVR_VERSION — the feature isn't there;
-      * a new enough version on the stable track — the feature shipped in
-        pre-releases and we can't tell from here whether stable has it yet.
-    The request can carry confirm_mixed=true to push anyway. If /status can't
+    Read from /status: a version older than _MIXED_GUIDE_MIN_DVR_VERSION
+    doesn't have the feature. (Stable builds have carried it since the fall,
+    so the release track no longer matters.) The request can carry confirm_mixed=true to push anyway. If /status can't
     be fetched or has an unfamiliar version string, carry on and let the push
     itself report any connection problem.
     """
@@ -132,10 +130,6 @@ def _mixed_guide_unsupported(dvr_url: str):
                  '2026.08.25 or newer. Gracenote channels in this feed would show no guide. '
                  'Update Channels DVR, or switch this feed back to separate standard + '
                  'Gracenote playlists.')
-    elif status.get('prerelease') is False:
-        error = (f'Channels DVR {version} is on the stable track. Mixed guide sources '
-                 'arrived in the pre-release track and may not be in stable yet; if they '
-                 "aren't, Gracenote channels in this feed will show no guide.")
     else:
         return None
     return jsonify({
