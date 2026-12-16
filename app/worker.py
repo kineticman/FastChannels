@@ -2024,7 +2024,8 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
         if adbtuner_source_ready:
             m3u_artifacts.append((
                 'master-fc-player-adbtuner-source-m3u',
-                lambda fp: fp.write(generate_fc_player_m3u({}, base_url=base_url, gracenote=None)),
+                lambda fp: fp.write(generate_fc_player_m3u({}, base_url=base_url, gracenote=None,
+                                                       with_drm_matches=True)),
             ))
         if ah4c_url:
             m3u_artifacts.append((

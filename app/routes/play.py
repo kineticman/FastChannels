@@ -4169,6 +4169,13 @@ def _drm_event_handoff(channel):
             from ..ah4c_routing import claim_tuner
             if not claim_tuner(ah4c_url, f'{source_name}:{channel.source_channel_id}'):
                 target = capture_url
+    elif fc_player_bridge.adbtuner_bridge_active(settings):
+        # ADBTuner's source list carries every match (with_drm_matches), and it
+        # re-reads that list when asked for a key it doesn't know yet.
+        from ..adbtuner import stream_url as _adbtuner_stream_url
+        from ..generators.m3u import _tvg_id
+        target = _adbtuner_stream_url(settings.effective_adbtuner_url(), settings.adbtuner_list_id,
+                                      _tvg_id(channel))
     elif fc_player_bridge.hdmi_bridge_active(settings):
         target = f'/play/fc-player/{source_name}/{_url_quote(channel.source_channel_id, safe="")}.m3u8'
     elif capturable:

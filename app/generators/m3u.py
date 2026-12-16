@@ -1166,7 +1166,7 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
                             feed_chnum_start: int = None, namespace_start: int = None,
                             feed_id: int = None, gracenote: bool | None = False,
                             ah4c_base_url: str = None, adbtuner_base_url: str = None,
-                            adbtuner_list_id: int = None) -> str:
+                            adbtuner_list_id: int = None, with_drm_matches: bool = False) -> str:
     """
     FastChannels Player (app/fc_player/) DRM-bridge playlist.
 
@@ -1196,6 +1196,11 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
                     /stream/passthrough/<list_id>/<channel-id> (app/adbtuner.py).
                     ADBTuner keys its passthrough channels on the channel-id
                     attribute of the playlist it polls, which this writes.
+    with_drm_matches — also list every Paramount+ match (ADBTuner's source list
+                    only). A match's format is only known at tune time, so it
+                    stays in the regular playlists; a Widevine one is redirected
+                    to ADBTuner then (_drm_event_handoff), which can only play
+                    keys it has polled.
     """
     filters  = filters or {}
     base_url = (base_url or '').rstrip('/')
@@ -1228,6 +1233,8 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
             continue
         channels.append(ch)
         _seen.add(ch.id)
+    if with_drm_matches:
+        channels.extend(ch for ch in _paramount_match_channels() if ch.id not in _seen)
 
     chnum_map, warnings = _resolve_chnum_map(
         channels,
@@ -1284,6 +1291,16 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
             lines.append(_fc_player_play_url(ch, base_url))
 
     return '\n'.join(lines)
+
+
+def _paramount_match_channels() -> list:
+    """Enabled Paramount+ match channels, any format."""
+    from ..scrapers.paramount import EVENT_CHANNEL_PREFIX
+    return (Channel.query.join(Source)
+            .filter(Source.name == 'paramount', Source.is_enabled.is_(True),
+                    Channel.is_active.is_(True), Channel.is_enabled.is_(True),
+                    Channel.source_channel_id.like(f'{EVENT_CHANNEL_PREFIX}%'))
+            .all())
 
 
 def _fc_player_bridge_channels(filters: dict) -> list:
