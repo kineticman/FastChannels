@@ -7597,6 +7597,51 @@
       loadSourceConfig(sourceId, 'versant_tve');
     }
 
+    function renderReelzConfig(sourceId, schema, values, cfg) {
+      const info = (cfg && cfg.reelz_tve) || {};
+      const byKey = Object.fromEntries(schema.map(f => [f.key, f]));
+      const val = (k) => values[k] ?? (byKey[k] && byKey[k].default) ?? '';
+      const linkedAgo = _epochAgo(info.linked_at);
+      const detail = info.linked
+        ? `TV provider linked${linkedAgo ? ` ${linkedAgo}` : ''}`
+        : (info.signin_error || '');
+      const input = (k, type = 'text') => {
+        const f = byKey[k] || {};
+        const placeholder = f.placeholder ? `placeholder="${escapeHtml(f.placeholder)}"` : '';
+        return `
+          <div class="field field-full">
+            <label for="cfg-${sourceId}-${k}">${escapeHtml(f.label || k)}</label>
+            <input type="${type}" id="cfg-${sourceId}-${k}" data-key="${k}" data-secret="${!!f.secret}"
+                   value="${escapeHtml(String(val(k)))}" ${placeholder} autocomplete="off">
+            ${f.help_text ? `<div class="help">${escapeHtml(f.help_text)}</div>` : ''}
+          </div>`;
+      };
+      return `
+        <div class="config-title">REELZ Settings</div>
+        <div class="config-note">Watch REELZ with a TV provider that carries it, or a paid REELZ+ subscription.
+          The TV-provider setup below needs no captcha and no copying a link — you just finish the sign-in on
+          your provider's page.</div>
+        <div class="espn-auth-options">
+          ${codeLinkOption(sourceId, 'reelz', 'reelz_tve', 'link', 'TV provider', 'A TV package that includes REELZ',
+                   info.linked, detail,
+                   'Click Set up to get a short code and a link. Open the link (or scan the QR code), enter the ' +
+                   'code, and sign in with your TV provider. You will only get REELZ if your TV package carries it.',
+                   'Set up', false)}
+        </div>
+        <details class="espn-auth-option" style="margin-top:0.6rem">
+          <summary><span class="espn-auth-label"><strong>Other ways to sign in</strong>
+            <small>Paste a link URL, or use a paid REELZ+ email and password</small></span></summary>
+          <div class="espn-auth-body">
+            <div class="fields-grid">
+              ${input('session_link', 'password')}
+              ${input('email')}
+              ${input('password', 'password')}
+            </div>
+            ${_saveRow(sourceId)}
+          </div>
+        </details>`;
+    }
+
     function renderConfigFields(sourceId, sourceName, schema, values, cfg) {
       // TVE sources: the sign-in choice is the whole section, or follows the
       // source's own settings when it has any (NBC).
@@ -7659,6 +7704,8 @@
         return renderSpectrumConfig(sourceId, schema, values, cfg);
       } else if (sourceName === 'fox_one') {
         return renderFoxOneConfig(sourceId, schema, values, cfg);
+      } else if (sourceName === 'reelz_tve') {
+        return renderReelzConfig(sourceId, schema, values, cfg);
       } else if (sourceName === 'versant_tve') {
         return renderVersantConfig(sourceId, values, cfg);
       } else if (sourceName === 'dazn_tve') {

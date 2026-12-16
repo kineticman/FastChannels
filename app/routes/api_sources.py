@@ -553,6 +553,14 @@ def get_source_config(source_id):
                            'signed_in_at': saved.get('cookie_jar_captured_at'),
                            'signin_error': saved.get('signin_error'),
                            'plan_note': saved.get('plan_note')}
+    if source.name == 'reelz_tve':
+        extra['reelz_tve'] = {
+            'linked':         bool(saved.get('linked_at')),
+            'linked_at':      saved.get('linked_at'),
+            'has_link_token': bool(saved.get('session_link')),
+            'has_subscriber': bool(saved.get('email')),
+            'signin_error':   saved.get('signin_error'),
+        }
     if source.name == 'nsn':
         extra['nsn'] = _nsn_filter_info(source, saved)
     if source.name == 'mlb':
@@ -1744,6 +1752,97 @@ def clear_fox_one_direct_auth(source_id, kind):
     db.session.commit()
     persist_source_cache_updates(source.id, {DIRECT_CACHE_KEY: None, 'entitlements': None})
     return jsonify({'status': 'cleared'})
+
+
+# ── REELZ TV-provider link (mint without the captcha) ───────────────────────────
+# Mints the hidden REELZ+ LINK account through Katapy's app API — no reCAPTCHA,
+# no copy-paste of a token URL — then shows the user the activate page/code and
+# waits for them to finish their own TV-provider sign-in there. Entitlement is
+# judged by the live page (ReelzTVEScraper.has_live_access), never the app API.
+
+# Give the poll job a little over its own wait window before RQ reaps it.
+_LINK_POLL_JOB_TIMEOUT = 15 * 60 + 120
+
+
+def _reelz_source_or_400(source_id):
+    source = Source.query.get_or_404(source_id)
+    if source.name != 'reelz_tve':
+        return None, (jsonify({'error': 'not a REELZ source'}), 400)
+    return source, None
+
+
+@sources_bp.route('/sources/<int:source_id>/reelz-link/start', methods=['POST'])
+def reelz_link_start(source_id):
+    import uuid
+    import redis as _redis
+    from ..scrapers._reelz_katapy import KatapyError
+    from ..scrapers.reelz_tve import (ACTIVATE_PAGE, LINK_STATUS_KEY, ReelzTVEScraper,
+                                      link_status, run_link)
+    from .tasks import get_signin_queue
+
+    source, err = _reelz_source_or_400(source_id)
+    if err:
+        return err
+
+    scraper = ReelzTVEScraper(config=dict(source.config or {}))
+    try:
+        out = scraper.mint_link_account()
+    except KatapyError as exc:
+        return jsonify({'error': str(exc)}), 502
+
+    # mint_link_account mutates the scraper's config in memory; persist those
+    # keys to the source (this runs outside the scrape worker that would flush).
+    cfg = dict(source.config or {})
+    cfg.update(out['config'])
+    for key in ('signin_error', 'signin_error_at'):
+        cfg.pop(key, None)
+    source.config = cfg
+    db.session.commit()
+
+    # The provider link is bound to the device (katapy_device), so a re-setup on
+    # an already-linked device is live at once — report success instead of a code
+    # the user can't use. check_access may adopt a rotated token; persist it.
+    if scraper.check_access():
+        cfg = dict(source.config or {})
+        cfg.update(scraper._pending_config_updates)
+        cfg['linked_at'] = int(_time.time())
+        source.config = cfg
+        db.session.commit()
+        return jsonify({'state': 'success', 'message': 'Already linked — REELZ is ready.'})
+
+    ctx = {'run_id': uuid.uuid4().hex, 'token': out['config']['session_link'],
+           'activate_url': out['activate_url'], 'activation_code': out['activation_code']}
+    status = link_status(ctx, 'waiting',
+                         'Open the link and sign in with your TV provider to finish.')
+    _redis.from_url(current_app.config['REDIS_URL']).setex(LINK_STATUS_KEY, 720, json.dumps(status))
+    get_signin_queue().enqueue(run_link, ctx, job_timeout=_LINK_POLL_JOB_TIMEOUT)
+    # The shared code-link widget shows `url` + `code`: point it at the plain
+    # activate page, which takes the typed code (so the QR/phone path works).
+    return jsonify({**status, 'url': ACTIVATE_PAGE, 'code': out['activation_code']})
+
+
+@sources_bp.route('/sources/<int:source_id>/reelz-link/state')
+def reelz_link_state(source_id):
+    import redis as _redis
+    from ..scrapers.reelz_tve import LINK_STATUS_KEY
+
+    _, err = _reelz_source_or_400(source_id)
+    if err:
+        return err
+    raw = _redis.from_url(current_app.config['REDIS_URL']).get(LINK_STATUS_KEY)
+    return jsonify(json.loads(raw) if raw else {'state': 'idle'})
+
+
+@sources_bp.route('/sources/<int:source_id>/reelz-link/stop', methods=['POST'])
+def reelz_link_stop(source_id):
+    import redis as _redis
+    from ..scrapers.reelz_tve import LINK_STATUS_KEY
+
+    _, err = _reelz_source_or_400(source_id)
+    if err:
+        return err
+    _redis.from_url(current_app.config['REDIS_URL']).delete(LINK_STATUS_KEY)
+    return jsonify({'status': 'stopped'})
 
 
 # ── Amazon auto-login ──────────────────────────────────────────────────────────
