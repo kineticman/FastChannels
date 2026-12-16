@@ -67,14 +67,16 @@ BC_ACCOUNT = '3162030207001'
 BC_PLAYER_JS = f'https://players.brightcove.net/{BC_ACCOUNT}/2B2qWQJYYM_default/index.min.js'
 BC_PLAYBACK = f'https://edge.api.brightcove.com/playback/v1/accounts/{BC_ACCOUNT}/videos/'
 
-# source_channel_id -> network. `resource` and `title` are the page's
-# data-resourceid and data-bctitle; `network` is the guide API's id.
+# source_channel_id -> network. `resource`, `title` and `bcid` are the page's
+# data-resourceid, data-bctitle and data-bcid; `network` is the guide API's id.
+# The bcids moved to new msl5 streams on 2026-12-07 (#131): the old msl4
+# videos still answer with a 200 master whose variants all 404.
 NETWORKS = {
-    'cspan': {'name': 'C-SPAN', 'resource': 'C-SPAN', 'title': 'C-SPAN 1', 'bcid': '6306075540112',
+    'cspan': {'name': 'C-SPAN', 'resource': 'C-SPAN', 'title': 'C-SPAN 1', 'bcid': '6409391514112',
               'network': 1, 'logo': _LOGO_CSPAN},
-    'cspan2': {'name': 'C-SPAN2', 'resource': 'C-SPAN2', 'title': 'C-SPAN 2', 'bcid': '6306074571112',
+    'cspan2': {'name': 'C-SPAN2', 'resource': 'C-SPAN2', 'title': 'C-SPAN 2', 'bcid': '6409391410112',
                'network': 2, 'logo': _LOGO_CSPAN2},
-    'cspan3': {'name': 'C-SPAN3', 'resource': 'C-SPAN3', 'title': 'C-SPAN 3', 'bcid': '6306076431112',
+    'cspan3': {'name': 'C-SPAN3', 'resource': 'C-SPAN3', 'title': 'C-SPAN 3', 'bcid': '6409393679112',
                'network': 3, 'logo': _LOGO_CSPAN3},
 }
 
@@ -293,7 +295,10 @@ class CSpanTVEScraper(MvpdCooldownMixin, BaseScraper):
         authz = dict(self.cache.get('cspan_tve_authz') or {})
         entry = authz.get(cid) or {}
         try:
-            if entry.get('authz_token') and time.time() - float(entry.get('at') or 0) < _AUTHZ_TTL:
+            # The resource names the bcid, so an authz from before a bcid
+            # change is for the wrong resource.
+            if (entry.get('authz_token') and entry.get('bcid') == NETWORKS[cid]['bcid']
+                    and time.time() - float(entry.get('at') or 0) < _AUTHZ_TTL):
                 try:
                     return client.authorize_with_cached_authz(entry['authz_token'])
                 except TVENotAuthorizedError:
@@ -310,7 +315,7 @@ class CSpanTVEScraper(MvpdCooldownMixin, BaseScraper):
                     f'C-SPAN TVE: the {auth.get("mso_id")} sign-in has expired — sign in again under '
                     'Settings → TV Everywhere.') from exc
             raise
-        authz[cid] = {'authz_token': client.ctx.authz_token, 'at': time.time()}
+        authz[cid] = {'authz_token': client.ctx.authz_token, 'bcid': NETWORKS[cid]['bcid'], 'at': time.time()}
         self._update_cache('cspan_tve_authz', authz)
         return token
 
