@@ -3560,8 +3560,10 @@ def play(source_name: str, channel_id: str):
     if _channel_is_retired(channel):
         return _gone_response()
 
-    # A custom web page is recorded by Built-in Capture, like any capture channel.
-    if source_name == 'custom' and (channel.stream_type or '').lower() == 'page':
+    # A web page (custom, or a capture_page source's channel) is recorded by
+    # Built-in Capture, like any capture channel.
+    from ..capture.pageurl import is_page_channel
+    if is_page_channel(channel):
         from ..capture import is_active as _capture_active
         if not _capture_active():
             return Response('This channel is a web page, which needs Built-in Capture. '

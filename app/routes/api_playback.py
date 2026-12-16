@@ -504,7 +504,8 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
     preview_url = None
     needs_detection = False
 
-    if stream_type == 'page' and ch.source and ch.source.name == 'custom':
+    from ..capture.pageurl import is_page_channel
+    if is_page_channel(ch):
         # A web page recorded by Built-in Capture: the preview is the capture's HLS.
         preview_url = f'/play/capture/{ch.id}.m3u8'
         stream_type = 'hls'

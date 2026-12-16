@@ -165,13 +165,21 @@ def _evaluate(port: int, expression: str, timeout: float = 5):
 
 
 # Finds a visible button, link or role=button whose aria-label or text is the label
-# (case and spacing ignored), scrolls it into view and returns its centre.
+# (case and spacing ignored), scrolls it into view and returns its centre. A label
+# written "text:<words>" matches any visible element with exactly that text, for a
+# page whose start screen is a plain element that starts on any click (BackWhenTV's
+# "click or press any key to tune in"); the innermost such element is pressed.
 _FIND_LABELLED_JS = r"""
 (() => {
-  const want = %s.replace(/\s+/g, ' ').trim().toLowerCase();
+  let want = %s.replace(/\s+/g, ' ').trim().toLowerCase();
   const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
-  for (const el of document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')) {
-    if (norm(el.getAttribute('aria-label')) !== want && norm(el.innerText || el.value) !== want) continue;
+  const anyText = want.startsWith('text:');
+  if (anyText) want = want.slice(5).trim();
+  const els = anyText ? [...document.querySelectorAll('body *')].reverse()
+    : document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]');
+  for (const el of els) {
+    if (anyText ? norm(el.innerText) !== want
+        : norm(el.getAttribute('aria-label')) !== want && norm(el.innerText || el.value) !== want) continue;
     if (el.disabled) continue;
     el.scrollIntoView({block: 'center', inline: 'center'});
     const r = el.getBoundingClientRect();
