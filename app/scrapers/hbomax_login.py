@@ -89,13 +89,19 @@ def check_plan(config: dict) -> str | None:
     when the account's plan does not include the HBO channels, else None.
     Any other failure is only logged: it must not undo a good sign-in."""
     from ..tve.adobe_pass import TVENotAuthorizedError
-    from .hbomax import CHANNEL_SCHEME, HBOMaxScraper
+    from .hbomax import CHANNEL_SCHEME, HBOMaxScraper, _plan_note
 
     try:
         scraper = HBOMaxScraper(config=dict(config))
         scraper._cache = {}    # no bootstrap state cached from an earlier session
         channels = scraper._linear_channels()
-        ch = channels[0]
+        # The channel page marks what the plan leaves out; no need to try those.
+        open_channels = [c for c in channels if not c.get('locked')]
+        if not open_channels:
+            logger.warning('[hbomax] signed in, but the plan includes none of the %d HBO channels', len(channels))
+            note = _plan_note(len(channels), len(channels))
+            return 'Signed in, but ' + note[0].lower() + note[1:]
+        ch = open_channels[0]
         scraper.resolve(f'{CHANNEL_SCHEME}{ch["id"]}/{ch["edit_id"]}')
     except TVENotAuthorizedError as exc:
         logger.warning('[hbomax] signed in, but the plan check failed: %s', exc)

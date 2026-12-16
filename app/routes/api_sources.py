@@ -551,7 +551,8 @@ def get_source_config(source_id):
         extra['hbomax'] = {'signed_in': bool(jar.get('cookies')),
                            'email': saved.get('email'),
                            'signed_in_at': saved.get('cookie_jar_captured_at'),
-                           'signin_error': saved.get('signin_error')}
+                           'signin_error': saved.get('signin_error'),
+                           'plan_note': saved.get('plan_note')}
     if source.name == 'nsn':
         extra['nsn'] = _nsn_filter_info(source, saved)
     if source.name == 'mlb':
@@ -2715,7 +2716,7 @@ def clear_hbomax_auth(source_id):
     if err:
         return err
     cfg = dict(source.config or {})
-    for key in ('cookie_jar', 'cookie_jar_captured_at', 'signin_error'):
+    for key in ('cookie_jar', 'cookie_jar_captured_at', 'signin_error', 'plan_note'):
         cfg.pop(key, None)
     source.config = cfg
     db.session.commit()

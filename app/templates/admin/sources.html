@@ -5664,6 +5664,7 @@
           <span class="config-status" id="config-status-${sourceId}"></span>
         </div>
         <div style="margin-top:0.5rem" id="hbomax-status-${sourceId}">${statusLine}</div>
+        ${signedIn && info.plan_note ? `<div style="margin-top:0.35rem;color:var(--warning-soft);font-size:0.85rem">${escapeHtml(info.plan_note)}</div>` : ''}
         <div class="config-note" style="margin-top:0.4rem">Get HBO Max through a TV provider (Philo, Xfinity, etc.), mobile or internet plan?
           Create an HBO Max account first at hbomax.com (&ldquo;create an HBO Max account&rdquo; on the sign-in page), link your provider
           subscription to it, confirm it plays on the website, then enter that email and password here.</div>
