@@ -7,9 +7,8 @@
 #   2. POST https://plex.tv/api/v2/users/anonymous        → authToken (anon JWT)
 #   3. GET https://watch.plex.tv/live-tv?_rsc=<rand>      → RSC text blob
 #      contains all channel metadata + current/next EPG airings
-#   4. resolve(): POST epg.provider.plex.tv/channels/{id}/tune   (best-effort)
-#                 GET  epg.provider.plex.tv/library/parts/{id}.m3u8?X-Plex-Token=…
-#                 → follows 302 redirect to AWS MediaTailor stream URL
+#   4. resolve(): GET epg.provider.plex.tv/library/parts/{id}.m3u8?X-Plex-Token=…
+#                 → the master playlist (once a 302 to AWS MediaTailor)
 #
 # stream_url stored as: plex://{channel_id}
 # UUID identifiers generated once and persisted in source.config for consistency.
@@ -494,18 +493,15 @@ class PlexScraper(BaseScraper):
         self._client_id = self.config.get("client_id") or str(uuid4())
         self._session_id = self.config.get("session_id") or str(uuid4())
         self._psid = self.config.get("playback_session_id") or str(uuid4())
-        self._pid  = self.config.get("playback_id") or str(uuid4())
         self._auth_token: str | None = self.config.get("auth_token")
         # Playback identity (see _PLAYBACK_IDENTITY_KEY), loaded lazily.
         self._pb_client_id: str | None = None
         self._pb_token: str | None = None
-        self._tune_session = requests.Session()
 
         if not self.config.get("client_id"):
             self._update_config("client_id",            self._client_id)
             self._update_config("session_id",           self._session_id)
             self._update_config("playback_session_id",  self._psid)
-            self._update_config("playback_id",          self._pid)
 
         self.session.headers.update({
             "User-Agent":                 _UA,
@@ -522,10 +518,6 @@ class PlexScraper(BaseScraper):
             "X-Plex-Provider-Version":    "6.5.0",
             "X-Plex-Session-Id":          self._session_id,
         })
-        self._tune_session.headers.update(self.session.headers)
-        _tune_adapter = HTTPAdapter(max_retries=0)
-        self._tune_session.mount("https://", _tune_adapter)
-        self._tune_session.mount("http://", _tune_adapter)
 
         self._rsc_cache: str | None = None  # reused within a single scrape run
 
@@ -1312,24 +1304,10 @@ class PlexScraper(BaseScraper):
         if not self._ensure_playback_auth():
             raise RuntimeError("[plex] cannot resolve — playback auth failed")
 
-        # Tune wakes the channel on Plex's infrastructure, but playback does not
-        # depend on it. Keep it truly best-effort so a slow tune endpoint cannot
-        # block the manifest redirect long enough for clients to retry/fail.
-        try:
-            self._tune_session.post(
-                f"{_EPG_HOST}/channels/{channel_id}/tune",
-                headers={
-                    "Accept":                   "application/json",
-                    "Content-Type":             "application/json",
-                    "X-Plex-Playback-Id":       self._pid,
-                    "X-Plex-Client-Identifier": self._pb_client_id,
-                    "X-Plex-Token":             self._pb_token,
-                },
-                data=b"",
-                timeout=(2, 2),
-            )
-        except Exception as exc:
-            logger.debug("[plex] tune request failed (non-fatal): %s", exc)
+        # No POST /channels/<id>/tune first. It was best-effort and playback never
+        # depended on it, and each one spent a request from the playback token's
+        # rate limit (see _PLAYBACK_IDENTITY_KEY); the web client's tune is not
+        # needed for the manifest. Dropped 2026-12-16 after a playback test.
 
         # Manifest request — Plex may redirect to MediaTailor or answer itself
         r = self._playback_get(channel_id)
