@@ -838,6 +838,63 @@ def _reactivate_recovered(ch) -> None:
         logger.info('[audit] re-activated previously disabled channel: %s', ch.name)
 
 
+_VARIANT_DEAD_STATUSES = (404, 410)
+
+
+def _hls_variant_check(sess, master_text: str, master_url: str, *, retry_delay: float = 3.0):
+    """Fetch a master playlist's variants the way a player would.
+
+    Returns (dead_status, media_text): dead_status is the HTTP status when
+    every variant tried is gone (404/410), else None; media_text is a
+    variant playlist that loaded, for the DRM/VOD checks, or None.
+
+    A master can answer 200 while its renditions are gone: C-SPAN kept
+    serving the master of a retired stream with every variant 404 (#131),
+    so the channel passed the audit and failed in every player. Only a 404
+    or 410 on all variants tried, again after a short pause, counts; any
+    other answer (403 from a token a client mangles, 5xx, a timeout) leaves
+    the verdict to the master, as before.
+    """
+    variants = []
+    for line in master_text.splitlines():
+        line = line.strip()
+        if line and not line.startswith('#'):
+            url = _urljoin(master_url, line)
+            if url not in variants:
+                variants.append(url)
+    # A master listing media segments directly has nothing to drill into.
+    if not variants or variants[0].lower().split('?')[0].endswith('.ts'):
+        return None, None
+
+    def _get(url):
+        try:
+            return sess.get(url, timeout=10)
+        except Exception as exc:
+            logger.debug('[audit] variant fetch failed: %s: %s', url[:120], exc)
+            return None
+
+    rv = _get(variants[0])
+    if rv is not None and rv.status_code == 200:
+        return None, rv.text
+    if rv is None or rv.status_code not in _VARIANT_DEAD_STATUSES:
+        logger.debug('[audit] variant returned %s for %s', getattr(rv, 'status_code', 'no answer'), master_url[:120])
+        return None, None
+    # Another rendition, or the backup path, may still play.
+    for url in variants[1:3]:
+        other = _get(url)
+        if other is not None and other.status_code == 200:
+            return None, other.text
+        if other is None or other.status_code not in _VARIANT_DEAD_STATUSES:
+            return None, None
+    _time.sleep(retry_delay)
+    rv = _get(variants[0])
+    if rv is not None and rv.status_code == 200:
+        return None, rv.text
+    if rv is None or rv.status_code not in _VARIANT_DEAD_STATUSES:
+        return None, None
+    return rv.status_code, None
+
+
 def run_stream_audit(source_name: str, scope: str = 'linear'):
     """
     Stream Audit — resolves selected channels (active and previously dead/VOD) via
@@ -1451,24 +1508,20 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                                      stream_info.get('max_resolution') or '?',
                                      stream_info.get('video_codec') or '?',
                                      '4K' if stream_info.get('has_4k') else '')
-                    variant_url = None
-                    for line in manifest_text.splitlines():
-                        line = line.strip()
-                        if line and not line.startswith('#'):
-                            variant_url = _urljoin(manifest_url, line)
-                            break
-                    if variant_url and not variant_url.lower().split('?')[0].endswith('.ts'):
-                        try:
-                            rv = sess.get(variant_url, timeout=10)
-                            if rv.status_code == 200:
-                                manifest_text = rv.text
-                                logger.debug('[audit] variant fetched for %s (%d bytes)',
-                                             ch.name, len(manifest_text))
-                            else:
-                                logger.debug('[audit] variant returned %d for %s',
-                                             rv.status_code, ch.name)
-                        except Exception as ve:
-                            logger.debug('[audit] variant fetch failed for %s: %s', ch.name, ve)
+                    variant_dead, media_text = _hls_variant_check(sess, manifest_text, manifest_url)
+                    if variant_dead and not _audit_ignore_4xx:
+                        ch.is_active      = False
+                        ch.is_enabled     = False
+                        ch.disable_reason = 'Dead'
+                        dead += 1
+                        report_channels.append({'id': ch.id, 'name': ch.name, 'status': 'dead',
+                                                'reason': f'Variants HTTP {variant_dead}'})
+                        logger.info('[audit] dead stream: %s  (master 200, variants HTTP %d)',
+                                    ch.name, variant_dead)
+                        continue
+                    if media_text is not None:
+                        manifest_text = media_text
+                        logger.debug('[audit] variant fetched for %s (%d bytes)', ch.name, len(manifest_text))
 
                 if (
                     'EXT-X-PLAYLIST-TYPE:VOD' in manifest_text
@@ -1756,6 +1809,18 @@ def run_stream_audit_recheck(source_name: str, channel_ids: list):
                     recheck_results[ch.id] = {'status': 'rate-limited', 'reason': f'HTTP {r.status_code}'}
                     _rc_progress(i, total)
                     continue
+
+                # A 200 master whose variants are all gone is still dead (#131);
+                # without this a recheck would undo the full audit's verdict.
+                if '#EXT-X-STREAM-INF' in r.text and not getattr(scraper_cls, 'audit_ignore_4xx', False):
+                    variant_dead, _ = _hls_variant_check(sess, r.text, r.url)
+                    if variant_dead:
+                        ch.is_active = False
+                        ch.is_enabled = False
+                        ch.disable_reason = 'Dead'
+                        recheck_results[ch.id] = {'status': 'dead', 'reason': f'Variants HTTP {variant_dead}'}
+                        _rc_progress(i, total)
+                        continue
 
                 # Live — re-enable if it was previously flagged
                 _reactivate_recovered(ch)
