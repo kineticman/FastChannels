@@ -50,9 +50,13 @@
           <button class="btn btn-secondary" onclick="loadAdbtunerStatus()">Refresh</button>
         </div>
       </div>
-      <div class="help" id="adbtuner-summary">{{ 'Checking…' if adbtuner_url else 'Save the ADBTuner URL to see its tuners.' }}</div>
+      <div class="help" id="adbtuner-summary">
+        {%- if not adbtuner_url %}Save the ADBTuner URL to see its tuners.
+        {%- elif not adbtuner_enabled %}ADBTuner is off. Turn it on, or press Refresh, to check its tuners.
+        {%- else %}Checking…{% endif -%}
+      </div>
       <div class="help adbtuner-problem" id="adbtuner-problem" hidden></div>
-      <div class="fc-devices-grid" id="adbtuner-tuners" aria-live="polite" data-load="{{ '1' if adbtuner_url else '' }}"></div>
+      <div class="fc-devices-grid" id="adbtuner-tuners" aria-live="polite" data-load="{{ '1' if adbtuner_url and adbtuner_enabled else '' }}"></div>
     </div>
   </div>
 </div>

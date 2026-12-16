@@ -2308,6 +2308,7 @@ def bridge():
         fc_player_ah4c_url=app_settings.fc_player_bridge_ah4c_url or '',
         ah4c_capture_fallover=bool(app_settings.ah4c_capture_fallover),
         adbtuner_url=app_settings.adbtuner_url or '',
+        adbtuner_enabled=bool(app_settings.adbtuner_enabled),
         adbtuner_api_key_set=bool((app_settings.adbtuner_api_key or '').strip()),
         adbtuner_list_id=app_settings.adbtuner_list_id,
         capture_available=_capture_is_active(),

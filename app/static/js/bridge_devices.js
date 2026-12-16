@@ -348,7 +348,9 @@ document.addEventListener('click', (event) => {
 
 document.addEventListener('DOMContentLoaded', () => {
   if (document.getElementById('fc-devices-list')) loadBridgeDevices();
-  if (document.getElementById('ah4c-activity-list')) {
+  // Only while ah4c is on: switched off, its server is likely not running. Refresh still asks.
+  const ah4cList = document.getElementById('ah4c-activity-list');
+  if (ah4cList && ah4cList.dataset.load) {
     loadAh4cActivity();
     setInterval(() => {
       if (!document.hidden) loadAh4cActivity();

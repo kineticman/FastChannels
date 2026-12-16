@@ -636,7 +636,10 @@ async function saveAh4cPlayerCaptions() {
   status.className = 'save-status ok';
 }
 
-document.addEventListener('DOMContentLoaded', loadAh4cPlayerCaptions);
+document.addEventListener('DOMContentLoaded', () => {
+  const block = document.getElementById('ah4c-captions-block');
+  if (block && block.dataset.load) loadAh4cPlayerCaptions();
+});
 
 async function saveAh4cCaptureFallover() {
   const enabled = document.getElementById('ah4c-capture-fallover').checked;
