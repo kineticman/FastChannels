@@ -3901,6 +3901,40 @@ def _is_source_due(source, now, last):
     return _scrape_due_calc(source, now, last)[0]
 
 
+# Sources whose due scrape is currently held because someone is watching them
+# (hold_scrape_while_watching_minutes), with when the hold began — so the hold
+# logs once at the start and once at the end, not every 60 s sweep.
+_watch_held: dict[str, datetime] = {}
+
+
+def _hold_for_watching(source, now, last) -> bool:
+    """True when a due scheduled scrape of `source` should wait because someone
+    is watching it. Never holds past one extra interval after it fell due."""
+    minutes = getattr(registry.get(source.name), 'hold_scrape_while_watching_minutes', 0) or 0
+    if not minutes or last is None:
+        return False
+    from app.watching import is_watching
+    held_since = _watch_held.get(source.name)
+    if not is_watching(source.name):
+        if held_since:
+            logger.info('[scheduler] %s: playback stopped; running the scrape held for %.0fm',
+                        source.name, (now - held_since).total_seconds() / 60)
+            _watch_held.pop(source.name, None)
+        return False
+    interval = source.scrape_interval or 180
+    if (now - last).total_seconds() >= 2 * interval * 60:
+        held = f'held {(now - held_since).total_seconds() / 60:.0f}m, ' if held_since else ''
+        logger.info('[scheduler] %s: being watched, but its scrape is a full interval overdue (%shold limit); '
+                    'running it now', source.name, held)
+        _watch_held.pop(source.name, None)
+        return False
+    if not held_since:
+        _watch_held[source.name] = now
+        logger.info('[scheduler] %s: someone is watching; holding its scheduled scrape until %d min '
+                    'after playback stops (at most %d min)', source.name, minutes, interval)
+    return True
+
+
 def _schedule_due_scrapes():
     """Enqueue scrapes for enabled sources whose interval has elapsed."""
     now = datetime.now(timezone.utc)
@@ -3942,6 +3976,10 @@ def _schedule_due_scrapes():
             candidates = [t for t in (last_scraped, last_queued) if t is not None]
             last = max(candidates) if candidates else None
 
+            if not _is_source_due(source, now, last):
+                _watch_held.pop(source.name, None)   # scraped meanwhile (e.g. manually)
+            elif _hold_for_watching(source, now, last):
+                continue
             retry = _take_scrape_retry(r, source.name)
             if retry or _is_source_due(source, now, last):
                 try:

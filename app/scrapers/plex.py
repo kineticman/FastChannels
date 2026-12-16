@@ -481,6 +481,10 @@ class PlexScraper(BaseScraper):
     scrape_interval       = 180  # Multi-day guide horizon; 3h cadence is sufficient
     channel_refresh_hours = 0    # fetch channel list every run — cheap (one grid call + genre maps); avoids channel-list staleness between refreshes
     stream_audit_enabled  = True
+    # The guide scrape sends a few thousand /grid requests in ~30 s; hold it
+    # while someone is watching so it never competes with playback for Plex's
+    # rate limit (see _PLAYBACK_IDENTITY_KEY). plex_proxy notes the playback.
+    hold_scrape_while_watching_minutes = 10
 
     # Fully anonymous — no user credentials required
     config_schema = []

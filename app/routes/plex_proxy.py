@@ -34,7 +34,8 @@ import requests as _requests
 from flask import Blueprint, Response, abort, current_app, request
 
 from ..hls import rewrite_playlist
-from ..scrapers.plex import _UA as _PLEX_UA, token_from_url
+from ..scrapers.plex import PlexScraper, _UA as _PLEX_UA, token_from_url
+from ..watching import note_watching
 
 logger = logging.getLogger(__name__)
 plex_proxy_bp = Blueprint('plex_proxy', __name__)
@@ -195,7 +196,6 @@ def _refresh(key: str, entry: dict, status: int):
     try:
         from ..config_store import persist_source_config_updates
         from ..models import Source
-        from ..scrapers.plex import PlexScraper
         from ..models import Channel
         source = Source.query.filter_by(name='plex').first()
         if not source:
@@ -288,5 +288,7 @@ def plex_playlist(key: str):
         logger.warning('[plex-proxy] %s answered HTTP %s', urlsplit(r.url).hostname or host, r.status_code)
         abort(r.status_code if r.status_code >= 400 else 502)
 
+    # Someone is watching Plex: the scheduler holds a due Plex scrape until this lapses.
+    note_watching('plex', PlexScraper.hold_scrape_while_watching_minutes)
     return Response(_rewrite(r.text, r.url, entry.get('c')), mimetype='application/vnd.apple.mpegurl',
                     headers={'Cache-Control': 'no-cache', 'Access-Control-Allow-Origin': '*'})

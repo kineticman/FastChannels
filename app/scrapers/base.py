@@ -612,6 +612,11 @@ class BaseScraper(ABC):
     # Config keys that must be non-empty for the audit to run; a tuple entry is
     # satisfied by any one of its keys (see missing_audit_config).
     audit_requires_config: list = []
+    # Minutes a scheduled scrape waits after the last sign that someone is watching
+    # this source (app/watching.py; the source's playback path must call
+    # note_watching). 0 = never wait. Capped at one extra scrape_interval by the
+    # scheduler; a manual scrape is never held.
+    hold_scrape_while_watching_minutes: int = 0
     kodi_props: dict[str, str] = {}  # extra #KODIPROP lines emitted per-channel in M3U output
     license_url: str = None  # DRM license server URL; enables /play/<source>/license proxy endpoint
     config_required: bool = False      # True if source won't return useful channels without user configuration
