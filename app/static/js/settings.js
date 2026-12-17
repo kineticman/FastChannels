@@ -721,8 +721,15 @@ function renderAh4cTuners(tuners) {
       playerCell.textContent = '—';
     } else if (t.player_installed === true) {
       if (t.update_available) {
-        addBadge(playerCell, '⬆ ' + (t.player_version || 'Installed'), 'warn',
-          `Update available (${t.bundled_version || 'newer build'})`);
+        addBadge(playerCell, '⬆ ' + (t.player_version || 'Installed'), 'warn');
+        // The Update button lives on the device's card in Your devices, not here.
+        const note = document.createElement('div');
+        note.className = 'ah4c-tuner-note';
+        const link = document.createElement('a');
+        link.href = '#settings-section-devices';
+        link.textContent = `Update to ${t.bundled_version || 'the latest'} in Your devices`;
+        note.appendChild(link);
+        playerCell.appendChild(note);
       } else {
         addBadge(playerCell, '✓ ' + (t.player_version || 'Installed'), 'ok');
       }

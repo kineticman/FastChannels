@@ -813,12 +813,12 @@ def bridge_healthcheck():
             device_status = fc_player_bridge.device_controls_status()
             if not device_status.get('player_installed'):
                 add('warn', 'FastChannels Player version', 'FastChannels Player is not installed on this device.',
-                    'Install it from the FastChannels Player devices card above.')
+                    'Use Install player on this device in Your devices on the Bridge page.')
             elif device_status.get('update_available'):
                 add('warn', 'FastChannels Player version',
                     f"Installed {device_status.get('player_version')}, but {device_status.get('bundled_version')} "
                     'is bundled in this FastChannels image.',
-                    'Click Update on this device in the FastChannels Player devices card above.')
+                    'Use Update on this device in Your devices on the Bridge page.')
             elif device_status.get('bundled_version_code') is None:
                 add('skip', 'FastChannels Player version',
                     f"Installed {device_status.get('player_version')}. "
@@ -886,7 +886,7 @@ def bridge_healthcheck():
                     add('warn', 'ah4c player versions',
                         f'{len(outdated)}/{len(tuners)} tuner device(s) are running an outdated FastChannels Player build '
                         f"(tuner #{', #'.join(str(t['index']) for t in outdated)}).",
-                        'Reinstall FastChannels Player on those devices, or rebuild this image to bundle the latest release.')
+                        'Use Update on those devices in Your devices on the Bridge page.')
                 elif installed:
                     add('ok', 'ah4c player versions', 'All ah4c tuner devices are running the current bundled FastChannels Player build.')
 

@@ -615,6 +615,25 @@
     .bridge-nav-setup .bridge-dot, .bridge-nav-waiting .bridge-dot, .bridge-nav-paused .bridge-dot { background: var(--warning-soft); opacity: 1; }
     .bridge-nav-setup small, .bridge-nav-waiting small, .bridge-nav-paused small { color: var(--warning-soft); }
     .bridge-nav-off span { color: var(--text-muted); }
+    /* A device a method uses needs a hand: red pulsing dot on the rail, banner in the panel. */
+    .bridge-nav a.needs-attention > span::after {
+      content: ''; display: inline-block; width: 0.5rem; height: 0.5rem; margin-left: 0.45rem;
+      border-radius: 50%; background: var(--danger); vertical-align: middle;
+      animation: bridge-attn-pulse 1.6s ease-in-out infinite;
+    }
+    @keyframes bridge-attn-pulse {
+      0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 70%, transparent); }
+      50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--danger) 0%, transparent); }
+    }
+    @media (prefers-reduced-motion: reduce) { .bridge-nav a.needs-attention > span::after { animation: none; } }
+    .bridge-attention {
+      border: 1px solid var(--danger); border-radius: 8px; padding: 0.7rem 0.9rem; margin-bottom: 1rem;
+      background: color-mix(in srgb, var(--danger) 10%, transparent);
+    }
+    .bridge-attention[hidden] { display: none; }
+    .bridge-attention-title { font-weight: 600; color: var(--danger); margin-bottom: 0.3rem; }
+    .bridge-attention ul { margin: 0 0 0.6rem; padding-left: 1.1rem; }
+    .bridge-attention-actions { display: flex; align-items: center; gap: 0.9rem; flex-wrap: wrap; }
     .bridge-nav-plain { margin-top: 0.6rem; border-top: 1px solid var(--border) !important; border-radius: 0 0 8px 8px !important; }
 
     /* Panel: header with the method's switch, then its settings, then sources. */

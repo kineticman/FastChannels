@@ -165,6 +165,7 @@ function _bdRender(address) {
     <dl class="fc-device-facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
     ${message}
     <div class="fc-device-actions">${actions.join('')}</div>`;
+  _bdUpdateAttention();
 }
 
 function _bdUpdateToolbar() {
@@ -180,6 +181,101 @@ function _bdUpdateToolbar() {
       ? `This FastChannels version ships FastChannels Player ${bridgeDevicesBundled}.`
       : 'No FastChannels Player release is bundled in this build.';
   }
+}
+
+// Problems a device has that its user should act on. Unreachable only counts for a
+// device a method uses: a remembered stick that's switched off is not a problem.
+function _bdIssue(entry) {
+  const probe = entry.probe;
+  if (!probe) return null;
+  if (probe.state === 'unauthorized') return {kind: 'auth', text: 'is waiting for you to approve FastChannels on the TV'};
+  if ((probe.state === 'offline' || probe.state === 'unreachable') && entry.info.roles.length) {
+    return {kind: 'down', text: "can't be reached over adb"};
+  }
+  if (!probe.authorized) return null;
+  if (probe.player_installed === false) return {kind: 'install', text: "doesn't have FastChannels Player installed"};
+  if (probe.update_available) {
+    return {kind: 'update', text: `has FastChannels Player ${probe.player_version || '(unknown version)'}; ${probe.bundled_version || 'a newer version'} is available`};
+  }
+  return null;
+}
+
+// Method panels that use devices, by the role known_devices() gives them.
+const BD_ATTENTION_PANELS = {
+  hdmi: (role) => role === 'Single-port HDMI Capture',
+  ah4c: (role) => role.startsWith('ah4c tuner '),
+};
+
+function _bdMarkNav(panel, count) {
+  const text = `${count} device${count === 1 ? ' needs' : 's need'} attention`;
+  const link = document.querySelector(`.bridge-nav a[href="#settings-section-${panel}"]`);
+  if (link) {
+    link.classList.toggle('needs-attention', count > 0);
+    if (count) link.title = text;
+    else link.removeAttribute('title');
+  }
+  const option = document.querySelector(`#settings-section-picker option[value="settings-section-${panel}"]`);
+  if (option) {
+    if (option.dataset.base === undefined) option.dataset.base = option.textContent;
+    option.textContent = count ? `${option.dataset.base} — needs attention` : option.dataset.base;
+  }
+}
+
+function _bdRenderAttention(panel, items, matches) {
+  const box = document.getElementById(`bridge-attention-${panel}`);
+  if (!box) return;
+  box.hidden = !items.length;
+  if (!items.length) {
+    box.replaceChildren();
+    return;
+  }
+  const outdated = items.filter(([, issue]) => issue.kind === 'update' || issue.kind === 'install');
+  const busy = items.some(([entry]) => entry.busy);
+  const lines = items.map(([entry, issue]) => {
+    const role = entry.info.roles.find(matches) || '';
+    const who = role.startsWith('ah4c tuner ') ? `Tuner #${role.slice(11)} (${entry.info.host})` : entry.info.host;
+    const failed = entry.message && !entry.messageOk ? ` <span class="fc-dev-warn">${_escapeHtml(entry.message)}</span>` : '';
+    return `<li>${_escapeHtml(who)} ${_escapeHtml(issue.text)}.${failed}</li>`;
+  });
+  let label = 'Update now';
+  if (busy) label = 'Updating…';
+  else if (outdated.length > 1) label = `Update ${outdated.length} devices`;
+  box.innerHTML = `
+    <div class="bridge-attention-title">Needs attention</div>
+    <ul>${lines.join('')}</ul>
+    <div class="bridge-attention-actions">
+      ${outdated.length ? `<button class="btn btn-primary btn-sm" data-attn-update="${panel}" ${busy ? 'disabled' : ''}>${label}</button>` : ''}
+      <a href="#settings-section-devices">Open Your devices</a>
+    </div>`;
+}
+
+function _bdPanelOn(panel) {
+  const link = document.querySelector(`.bridge-nav a[href="#settings-section-${panel}"]`);
+  return !!link && !link.classList.contains('bridge-nav-off');
+}
+
+function _bdUpdateAttention() {
+  // A method that's switched off keeps its saved device, but shouldn't nag about it.
+  const onPanels = Object.entries(BD_ATTENTION_PANELS).filter(([panel]) => _bdPanelOn(panel));
+  const issues = [...bridgeDevices.values()]
+    .filter((e) => !e.info.roles.length || onPanels.some(([, matches]) => e.info.roles.some(matches)))
+    .map((e) => [e, _bdIssue(e)])
+    .filter(([, issue]) => issue);
+  for (const [panel, matches] of Object.entries(BD_ATTENTION_PANELS)) {
+    const mine = _bdPanelOn(panel) ? issues.filter(([e]) => e.info.roles.some(matches)) : [];
+    _bdRenderAttention(panel, mine, matches);
+    _bdMarkNav(panel, mine.length);
+  }
+  _bdMarkNav('devices', issues.length);
+}
+
+async function _bdUpdatePanelDevices(panel) {
+  const matches = BD_ATTENTION_PANELS[panel];
+  const targets = [...bridgeDevices.values()]
+    .filter((e) => e.info.roles.some(matches) && ['update', 'install'].includes((_bdIssue(e) || {}).kind))
+    .map((e) => e.info.address);
+  // One at a time, like Update all; a device that's playing asks before it's interrupted.
+  for (const address of targets) await _bdInstall(address);
 }
 
 async function _bdProbe(address, seq, reconnect = false) {
@@ -335,6 +431,11 @@ async function addBridgeDevice() {
 }
 
 document.addEventListener('click', (event) => {
+  const attn = event.target.closest('[data-attn-update]');
+  if (attn) {
+    _bdUpdatePanelDevices(attn.dataset.attnUpdate);
+    return;
+  }
   const btn = event.target.closest('.fc-device [data-act]');
   if (!btn) return;
   const address = btn.closest('.fc-device').dataset.address;
