@@ -54,7 +54,7 @@ from app.channel_tags import (AUTO_EVENT_REASONS, EVENT_RETIRED_REASON, EVENT_MI
 from app.event_lifecycle import hide_event, restore_event, delete_event
 from app.tve.adobe_pass import TVENotAuthorizedError, never_signed_in, resolver_for_audit, signin_needed
 from app.xml_cache import (
-    ARTIFACT_IDLE_SECONDS, ARTIFACT_PURGE_SECONDS, artifact_in_use, ensure_xml_artifact, get_artifact,
+    ARTIFACT_IDLE_SECONDS, ARTIFACT_PURGE_SECONDS, artifact_usage, ensure_xml_artifact, get_artifact,
     invalidate_xml_cache, purge_idle_artifacts, sweep_unused_artifacts, write_artifact,
     delete_xml_artifact,
 )
@@ -2316,10 +2316,14 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
             def _keep(artifacts):
                 kept = []
                 for cache_key, writer in artifacts:
-                    if cache_key in _ALWAYS_BUILT_ARTIFACTS or artifact_in_use(cache_key, now=pass_started):
+                    usage = ('active' if cache_key in _ALWAYS_BUILT_ARTIFACTS
+                             else artifact_usage(cache_key, now=pass_started))
+                    if usage == 'active':
                         kept.append((cache_key, writer))
-                    else:
+                    elif usage == 'idle':
                         idle_keys.append(cache_key)
+                    # 'unrequested' (never fetched, or purged after 30 days):
+                    # built on its first request, not tracked here.
                 return kept
             xml_artifacts = _keep(xml_artifacts)
             m3u_artifacts = _keep(m3u_artifacts)
@@ -2355,10 +2359,11 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
             break
         if missing_m3u:
             logger.warning('[artifacts] still missing M3U artifact(s) after retry: %s', missing_m3u)
+        purged = 0
         try:
             purged, purged_bytes = purge_idle_artifacts(idle_keys, now=pass_started)
             if purged:
-                logger.info('[artifacts] removed %d cache file(s) not requested in %d days, freed %.1f MB',
+                logger.info('[artifacts] removed %d output(s) not requested in %d days, freed %.1f MB',
                             purged, ARTIFACT_PURGE_SECONDS // 86400, purged_bytes / 1024 / 1024)
         except Exception:
             logger.exception('[artifacts] idle-artifact purge failed')
@@ -2373,10 +2378,11 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
         except Exception:
             logger.exception('[artifacts] unused-artifact sweep failed')
         elapsed = time.monotonic() - started_at
-        if idle_keys:
+        skipped = len(idle_keys) - purged
+        if skipped:
             logger.info('[artifacts] refreshed %d XML artifact(s) and %d M3U artifact(s); '
                         'skipped %d not requested in %d days (%.1fs)', rebuilt_xml, rebuilt_m3u,
-                        len(idle_keys), ARTIFACT_IDLE_SECONDS // 86400, elapsed)
+                        skipped, ARTIFACT_IDLE_SECONDS // 86400, elapsed)
         else:
             logger.info('[artifacts] refreshed %d XML artifact(s) and %d M3U artifact(s) (%.1fs)',
                         rebuilt_xml, rebuilt_m3u, elapsed)

@@ -11,10 +11,10 @@ _CACHE_ROOT = Path(os.environ.get('FASTCHANNELS_XML_CACHE_DIR', '/data/cache/xml
 _GLOBAL_XML_STALE = _CACHE_ROOT / '.xml-stale'
 _LOCK_STALE_SECONDS = 600
 # An artifact nobody has requested for this long is left out of the refresh
-# pass and rebuilt on its next request instead (see artifact_in_use).
+# pass and rebuilt on its next request instead (see artifact_usage).
 ARTIFACT_IDLE_SECONDS = 7 * 86400
-# ...and after this long its file is deleted too; the usage marker stays so the
-# next request still knows it's a returning output, not a new one.
+# ...and after this long it is deleted, usage marker included, so passes stop
+# tracking it until a client requests it again (built on that request).
 ARTIFACT_PURGE_SECONDS = 30 * 86400
 
 
@@ -231,8 +231,9 @@ def note_artifact_request(cache_key: str) -> bool:
     """Record that a client just requested this artifact.
 
     The `.used` marker's mtime is the last request time. Returns True when the
-    artifact had gone idle (not requested within ARTIFACT_IDLE_SECONDS), so
-    refresh passes have been skipping it and its file may be out of date.
+    artifact had gone idle (not requested within ARTIFACT_IDLE_SECONDS) or had
+    never been requested, so refresh passes have been skipping it and its file
+    may be missing or out of date.
     """
     _ensure_cache_dir()
     marker = _used_path(cache_key)
@@ -259,10 +260,10 @@ def note_artifact_request(cache_key: str) -> bool:
     try:
         age = now - marker.stat().st_mtime
     except FileNotFoundError:
-        # Never recorded: a new output or one from before usage tracking.
-        # Either way artifact_in_use treats it as live, so it's current.
+        # First request of a new output, or of one purged after
+        # ARTIFACT_PURGE_SECONDS: refresh passes haven't been building it.
         _touch(marker)
-        return False
+        return True
     except OSError:
         return False
     # DVRs poll hourly; skip the write when the marker is already this fresh.
@@ -369,30 +370,28 @@ def native_output_activity(active_slugs=None) -> dict:
     }
 
 
-def artifact_in_use(cache_key: str, *, now: float | None = None) -> bool:
-    """Whether a refresh pass should rebuild this artifact.
-
-    An artifact with no usage marker yet (new feed, newly enabled bridge, or
-    an install upgrading to usage tracking) gets one stamped now, so it is
-    built and kept current for a full idle window before it can go idle.
+def artifact_usage(cache_key: str, *, now: float | None = None) -> str:
+    """How a refresh pass should treat this artifact: 'active' (requested in
+    ARTIFACT_IDLE_SECONDS: rebuild it), 'idle' (skip it), or 'unrequested'
+    (no usage marker: a new output nobody has fetched yet, or one purged after
+    ARTIFACT_PURGE_SECONDS; it is built on its first request instead).
     """
     marker = _used_path(cache_key)
     now = time.time() if now is None else now
     try:
-        return now - marker.stat().st_mtime <= ARTIFACT_IDLE_SECONDS
+        age = now - marker.stat().st_mtime
     except FileNotFoundError:
-        _touch(marker)
-        return True
+        return 'unrequested'
     except OSError:
-        return True
+        return 'active'
+    return 'active' if age <= ARTIFACT_IDLE_SECONDS else 'idle'
 
 
 def purge_idle_artifacts(cache_keys, *, now: float | None = None) -> tuple[int, int]:
-    """Delete the files of idle artifacts not requested in ARTIFACT_PURGE_SECONDS.
-
-    The usage marker is kept, so a later request is treated as a returning
-    output (built on request) rather than a new one. Returns
-    `(files_removed, bytes_freed)`.
+    """Delete idle artifacts not requested in ARTIFACT_PURGE_SECONDS: the files
+    and the usage markers. With no marker, refresh passes leave the output out
+    (and out of their skip count) until a client requests it again, which
+    builds it on request. Returns `(outputs_removed, bytes_freed)`.
     """
     now = time.time() if now is None else now
     removed = freed = 0
@@ -409,8 +408,10 @@ def purge_idle_artifacts(cache_keys, *, now: float | None = None) -> tuple[int, 
                 path.unlink()
             except OSError:
                 continue
-            removed += 1
             freed += size
+        _requested_path(key).unlink(missing_ok=True)
+        _used_path(key).unlink(missing_ok=True)
+        removed += 1
     return removed, freed
 
 
