@@ -224,6 +224,9 @@ def sweep_unused_artifacts(live_keys: set[str], *, min_age_seconds: int = 600,
     return removed, freed
 
 
+_gracenote_fetch_logged: dict[str, float] = {}
+
+
 def note_artifact_request(cache_key: str) -> bool:
     """Record that a client just requested this artifact.
 
@@ -245,6 +248,14 @@ def note_artifact_request(cache_key: str) -> bool:
             last_request = 0
         if now - last_request > 60:
             _touch(requested)
+        # About once a day per playlist (per worker process), so the Logs page
+        # shows who still uses the separate Gracenote playlists being retired (#122).
+        if cache_key.endswith('-gracenote-m3u') and now - _gracenote_fetch_logged.get(cache_key, 0) > 86400:
+            _gracenote_fetch_logged[cache_key] = now
+            import logging
+            logging.getLogger(__name__).info(
+                '[gracenote] separate Gracenote playlist fetched: %s (being retired; '
+                'switch to one mixed playlist)', gracenote_playlist_path(cache_key) or cache_key)
     try:
         age = now - marker.stat().st_mtime
     except FileNotFoundError:
@@ -278,6 +289,61 @@ def main_gracenote_playlists_requested(within: float = ARTIFACT_IDLE_SECONDS) ->
         except OSError:
             continue
     return False
+
+
+# Gracenote-half playlist artifact: the part of its key between the master/feed
+# prefix and '-gracenote-m3u', mapped to its URL below /m3u.
+_GRACENOTE_PLAYLIST_SUFFIXES = {
+    '': '/gracenote',
+    'prismcast': '/prismcast/gracenote',
+    'fc-player': '/fc-player/gracenote',
+    'fc-player-ah4c': '/fc-player/ah4c/gracenote',
+    'fc-player-adbtuner': '/fc-player/adbtuner/gracenote',
+    'capture': '/capture/gracenote',
+    'charon': '/charon/gracenote',
+}
+
+
+def gracenote_playlist_path(cache_key: str) -> str | None:
+    """The URL path of a Gracenote-half playlist artifact, or None.
+    master-prismcast-gracenote-m3u → /m3u/prismcast/gracenote,
+    feed-sports-gracenote-m3u → /feeds/sports/m3u/gracenote."""
+    if not cache_key.endswith('-gracenote-m3u'):
+        return None
+    stem = cache_key[:-len('-gracenote-m3u')]
+    if stem == 'master' or stem.startswith('master-'):
+        part = stem[len('master-'):] if stem != 'master' else ''
+        suffix = _GRACENOTE_PLAYLIST_SUFFIXES.get(part)
+        return f'/m3u{suffix}' if suffix else None
+    if not stem.startswith('feed-'):
+        return None
+    stem = stem[len('feed-'):]
+    # A slug can hold hyphens, so try the longest variant first.
+    for part, suffix in sorted(_GRACENOTE_PLAYLIST_SUFFIXES.items(), key=lambda kv: -len(kv[0])):
+        if part and stem.endswith('-' + part):
+            return f'/feeds/{stem[:-len(part) - 1]}/m3u{suffix}'
+    return f'/feeds/{stem}/m3u/gracenote'
+
+
+def gracenote_playlist_requests(within: float = 30 * 86400) -> list[dict]:
+    """The separate Gracenote playlists a client fetched in the last `within`
+    seconds, newest first: [{'path', 'last_requested_at'}]. Only real client
+    fetches count (the .requested marker)."""
+    if not _CACHE_ROOT.is_dir():
+        return []
+    cutoff = time.time() - within
+    rows = []
+    for path in _CACHE_ROOT.glob('*-gracenote-m3u.requested'):
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if mtime < cutoff:
+            continue
+        key = path.name[:-len('.requested')]
+        rows.append({'path': gracenote_playlist_path(key) or key, 'last_requested_at': mtime})
+    rows.sort(key=lambda r: -r['last_requested_at'])
+    return rows
 
 
 def native_output_activity(active_slugs=None) -> dict:

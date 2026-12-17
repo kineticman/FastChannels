@@ -2172,7 +2172,7 @@ def _bridge_coverage(methods: list[dict]) -> dict:
 @admin_bp.route('/settings')
 def settings():
     app_settings = AppSettings.get()
-    from ..xml_cache import native_output_activity
+    from ..xml_cache import gracenote_playlist_requests, native_output_activity
     request_base_url = request.host_url.rstrip('/')
     settings_needs_config = []
     _eff_url, _url_source, _url_needs_config = public_base_url_config(app_settings)
@@ -2226,6 +2226,7 @@ def settings():
                            gracenote_auto_fill=app_settings.gracenote_auto_fill if app_settings.gracenote_auto_fill is not None else True,
                            dvr_epg_auto_refresh=app_settings.dvr_epg_auto_refresh if app_settings.dvr_epg_auto_refresh is not None else True,
                            native_output_enabled=bool(app_settings.native_output_enabled),
+                           gracenote_playlist_requests=gracenote_playlist_requests(),
                            native_output_activity=native_output_activity(
                                f.slug for f in Feed.query.filter_by(is_enabled=True).all()),
                            image_proxy_enabled=app_settings.image_proxy_enabled if app_settings.image_proxy_enabled is not None else True,

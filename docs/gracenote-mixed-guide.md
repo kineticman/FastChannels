@@ -2,17 +2,18 @@
 
 FastChannels used to give Channels DVR two playlists per feed: a standard one
 guided by FastChannels' XMLTV, and a separate Gracenote one. That pair is
-being retired. In a future version every feed will use **one mixed
-playlist**, which carries both kinds of channel in a single Channels DVR
-source.
+being retired. **FastChannels 6.6.0 removes it**: from then on every feed
+uses **one mixed playlist**, which carries both kinds of channel in a single
+Channels DVR source.
 
 Existing setups keep working, but new feeds are always mixed and a mixed feed
 can't be switched to separate playlists. If a feed still uses **Separate
 standard + Gracenote playlists**, it keeps working as before. The dashboard and that
 feed's card on the Feeds page show a notice. The dashboard also shows one if
 Channels DVR has fetched `/m3u/gracenote` or another main `/gracenote`
-playlist in the last week. Switching now means nothing breaks when the old
-option goes away.
+playlist in the last week, and **Settings → Gracenote** lists every
+`/gracenote` playlist a client fetched in the last 30 days. Switching now
+means nothing breaks when 6.6.0 removes the old option.
 
 Tracking issue: [#122](https://github.com/kineticman/FastChannels/issues/122).
 
@@ -56,7 +57,10 @@ You are **not** affected if:
    in the Channels DVR web UI under Settings. FastChannels checks the version
    when you push a mixed source and warns you if it is too old.
 2. On the FastChannels **Feeds** page, click **Switch to one mixed playlist**
-   on the feed. Channel numbers stay the same. The switch is one-way.
+   on the feed. Channel numbers stay the same. The switch is one-way, and
+   the feed's old `/gracenote` playlists stop working right away, so do
+   steps 3 and 4 straight after. The feed's card then lists the sections
+   to push again.
 3. Click **Add to Channels DVR** on that feed again. FastChannels replaces the
    feed's source with the mixed one. It then offers to remove the old
    "... Gracenote" source from Channels DVR. Say yes, or those channels will
@@ -85,15 +89,14 @@ Check any recording passes tied to specific channels after you switch.
 
 ## My Channels DVR is too old and I can't update it
 
-The separate playlists will keep working until the version that removes
-them. That version's release notes will say so in advance. If you're stuck on
+The separate playlists keep working until FastChannels 6.6.0, which removes
+them. If you're stuck on
 an older Channels DVR, please comment on
 [#122](https://github.com/kineticman/FastChannels/issues/122) so the timing
 can take it into account.
 
 ## What happens if I do nothing?
 
-In the version that removes the option, split feeds will be switched to
-mixed automatically, and the old `/gracenote` URLs will stop working.
+In FastChannels 6.6.0, split feeds will be switched to mixed automatically, and the old `/gracenote` URLs will stop working.
 Channels DVR will then show an error on the old Gracenote source, and its
 channels will drop out until you push the feed again (step 3 above).

@@ -794,7 +794,7 @@
       {% set mixed_guide = (feed.guide_mode or 'split') == 'mixed' %}
       {% if not mixed_guide %}
       <div class="ch-src-hint split-retire-notice">
-        This feed uses separate standard + Gracenote playlists, which are going away in a future version. Switch it to one mixed playlist (Channels DVR 2026.08.25 or newer), then click Add to Channels DVR again.
+        This feed uses separate standard + Gracenote playlists, which stop working in FastChannels 6.6.0. Switch it to one mixed playlist (Channels DVR 2026.08.25 or newer), then click Add to Channels DVR in each section you use.
         <a href="https://github.com/kineticman/FastChannels/blob/main/docs/gracenote-mixed-guide.md" target="_blank" rel="noopener noreferrer">Why, and how to prepare</a>
         <div>
           <button type="button" class="btn btn-sm btn-primary" onclick="switchFeedToMixed({{ feed.id }}, {{ feed.name|tojson|forceescape }}, this)">Switch to one mixed playlist</button>
@@ -2798,7 +2798,7 @@ async function offerStaleSourceRemoval(feedId, data) {
 async function switchFeedToMixed(feedId, feedName, button) {
   const status = document.getElementById(`guide-mode-status-${feedId}`);
   if (!confirm(
-    `Switch "${feedName}" to one mixed playlist?\n\nRequires Channels DVR 2026.08.25 or newer. Channel numbers stay the same. You can't switch back to separate playlists.\n\nAfterwards, click Add to Channels DVR again so the source is updated.`
+    `Switch "${feedName}" to one mixed playlist?\n\nRequires Channels DVR 2026.08.25 or newer. Channel numbers stay the same. You can't switch back to separate playlists.\n\nThe old Gracenote playlists stop working right away. Afterwards, click Add to Channels DVR in each section you use; the page lists them for you.`
   )) return;
   button.disabled    = true;
   status.textContent = 'Saving…';
@@ -2811,7 +2811,9 @@ async function switchFeedToMixed(feedId, feedName, button) {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
-    // The card's URLs and counts are rendered server-side.
+    // The card's URLs and counts are rendered server-side. After the reload,
+    // showSwitchedFeedChecklist lists the DVR pushes still to do.
+    try { sessionStorage.setItem('fcSwitchedToMixed', String(feedId)); } catch {}
     window.location.reload();
   } catch(e) {
     button.disabled    = false;
@@ -2819,6 +2821,69 @@ async function switchFeedToMixed(feedId, feedName, button) {
     status.className   = 'save-status error';
   }
 }
+
+// ── After a switch: list the Add to Channels DVR buttons still to click ─────
+// Only the pushes that had a split pair; the single-playlist and native pushes
+// never had a Gracenote half.
+const _SWITCH_PUSHES = [
+  ['pushToDvr(', 'Standard'],
+  ['pushPrismcastToDvr(', 'PrismCast'],
+  ['pushFcPlayerToDvr(', 'Android Bridge'],
+  ['pushFcPlayerAh4cToDvr(', 'Android Bridge (ah4c)'],
+  ['pushCaptureToDvr(', 'Built-in Capture'],
+  ['pushCharonToDvr(', 'Charon'],
+];
+function showSwitchedFeedChecklist() {
+  let feedId = null;
+  try {
+    feedId = sessionStorage.getItem('fcSwitchedToMixed');
+    sessionStorage.removeItem('fcSwitchedToMixed');
+  } catch {}
+  const card = feedId && document.getElementById(`card-${feedId}`);
+  if (!card) return;
+  const buttons = [];
+  for (const [call, label] of _SWITCH_PUSHES) {
+    for (const btn of card.querySelectorAll('button[onclick]')) {
+      if (btn.getAttribute('onclick').trim().startsWith(call)) buttons.push([label, btn]);
+    }
+  }
+  const notice = document.createElement('div');
+  notice.className = 'ch-src-hint split-retire-notice';
+  notice.append('This feed now uses one mixed playlist. Its old Gracenote playlists no longer work, so update Channels DVR now: ');
+  if (buttons.length) {
+    notice.append('click Add to Channels DVR in each section you added there: ');
+    buttons.forEach(([label, btn], i) => {
+      btn.classList.add('btn-primary');
+      const link = document.createElement('a');
+      link.href = '#';
+      link.textContent = label;
+      link.onclick = (e) => {
+        e.preventDefault();
+        const panel = btn.closest('.bridge-panel');
+        const lane = btn.closest('.lane-bridge');
+        if (panel && lane) _activateBridgeTab(lane, panel.dataset.bridge);
+        btn.scrollIntoView({behavior: 'smooth', block: 'center'});
+        btn.focus({preventScroll: true});
+      };
+      if (i) notice.append(i === buttons.length - 1 ? ' and ' : ', ');
+      notice.append(link);
+    });
+    notice.append('. Each push offers to remove the old Gracenote source. ');
+  } else {
+    notice.append('add this feed again from its Add to Channels DVR button. ');
+  }
+  notice.append('If you added the playlists by hand, replace them with the mixed playlist URL. ');
+  const faq = document.createElement('a');
+  faq.href = 'https://github.com/kineticman/FastChannels/blob/main/docs/gracenote-mixed-guide.md';
+  faq.target = '_blank';
+  faq.rel = 'noopener noreferrer';
+  faq.textContent = 'How to switch';
+  notice.append(faq);
+  const playlists = card.querySelector('.playlists');
+  (playlists?.parentNode || card).insertBefore(notice, playlists || null);
+  card.scrollIntoView({block: 'start'});
+}
+document.addEventListener('DOMContentLoaded', showSwitchedFeedChecklist);
 
 // ── Save feed channel number start (inline on card) ──────────────────────
 async function saveFeedChnum(feedId) {
