@@ -841,7 +841,8 @@ def _reactivate_recovered(ch) -> None:
 _VARIANT_DEAD_STATUSES = (404, 410)
 
 
-def _hls_variant_check(sess, master_text: str, master_url: str, *, retry_delay: float = 3.0):
+def _hls_variant_check(sess, master_text: str, master_url: str, *, retry_delay: float = 3.0,
+                       budget: float = 20.0):
     """Fetch a master playlist's variants the way a player would.
 
     Returns (dead_status, media_text): dead_status is the HTTP status when
@@ -853,8 +854,10 @@ def _hls_variant_check(sess, master_text: str, master_url: str, *, retry_delay: 
     so the channel passed the audit and failed in every player. Only a 404
     or 410 on all variants tried, again after a short pause, counts; any
     other answer (403 from a token a client mangles, 5xx, a timeout) leaves
-    the verdict to the master, as before.
+    the verdict to the master, as before. The whole check stays within
+    `budget` seconds; running out of time leaves the verdict to the master too.
     """
+    deadline = _time.monotonic() + budget
     variants = []
     for line in master_text.splitlines():
         line = line.strip()
@@ -867,8 +870,12 @@ def _hls_variant_check(sess, master_text: str, master_url: str, *, retry_delay: 
         return None, None
 
     def _get(url):
+        remaining = deadline - _time.monotonic()
+        if remaining < 1:
+            logger.debug('[audit] variant check out of time for %s', master_url[:120])
+            return None
         try:
-            return sess.get(url, timeout=10)
+            return sess.get(url, timeout=min(10.0, remaining))
         except Exception as exc:
             logger.debug('[audit] variant fetch failed: %s: %s', url[:120], exc)
             return None
@@ -886,6 +893,8 @@ def _hls_variant_check(sess, master_text: str, master_url: str, *, retry_delay: 
             return None, other.text
         if other is None or other.status_code not in _VARIANT_DEAD_STATUSES:
             return None, None
+    if deadline - _time.monotonic() < retry_delay + 1:
+        return None, None
     _time.sleep(retry_delay)
     rv = _get(variants[0])
     if rv is not None and rv.status_code == 200:
@@ -1287,7 +1296,9 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                     # swallow any failure so it never affects the liveness verdict.
                     if ch.stream_info is None and (ch.stream_type or 'hls').lower() == 'hls':
                         try:
-                            play_url = scraper.resolve(ch.stream_url)
+                            # badge_resolve, where a scraper has one, keeps this off
+                            # the identity live playback uses (Plex's per-token 429).
+                            play_url = (getattr(scraper, 'badge_resolve', None) or scraper.resolve)(ch.stream_url)
                             if play_url and play_url.startswith('http'):
                                 # Some opaque-URL scrapers (e.g. Stirr's weathernationtv
                                 # CDN) front legacy-cipher hosts that reject the audit
@@ -2737,6 +2748,11 @@ def run_bulk_channel_review(filters: dict):
         if ids:
             updated = Channel.query.filter(Channel.id.in_(ids)).update(
                 {'review_state': 'approved'}, synchronize_session=False
+            )
+            # Reviewed and left off is the user's choice: automatic recovery
+            # (auto_enable) must not turn these back on later.
+            Channel.query.filter(Channel.id.in_(ids), Channel.is_enabled.is_(False)).update(
+                {'user_disabled': True}, synchronize_session=False
             )
             db.session.commit()
             # No XML refresh: these channels stay is_enabled=False, so M3U/EPG

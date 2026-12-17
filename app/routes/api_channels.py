@@ -295,6 +295,8 @@ def update_channel(channel_id):
                 ch.disable_reason = None
         if data.get('review_action') == 'keep_disabled':
             ch.review_state = 'approved'
+            if not ch.is_enabled:
+                ch.user_disabled = True   # reviewed and kept off: no automatic re-enable
         if data.get('is_enabled') is True and 'is_active' not in data:
             was_drm_disabled = (ch.disable_reason or '').startswith('DRM')
             if was_drm_disabled:

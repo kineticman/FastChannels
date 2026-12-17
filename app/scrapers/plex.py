@@ -259,6 +259,10 @@ def _rand_rsc() -> str:
 # persistence).
 _PLAYBACK_IDENTITY_KEY = "plex:playback-identity"
 _PLAYBACK_ROTATE_LOCK = "plex:playback-identity:lock"
+# Longer than the slowest mint (~45 s), so the lock never lapses mid-mint and the
+# requests waiting on it see the result.
+_PLAYBACK_ROTATE_LOCK_TTL = 60
+_PLAYBACK_ROTATE_WAIT = 50
 # A refused identity is replaced at most once per this many seconds. If the new
 # one is refused as well, Plex is limiting more than one token (the IP, say),
 # and minting an anonymous user on every playlist reload would only add load.
@@ -666,22 +670,36 @@ class PlexScraper(BaseScraper):
                 return True
         r = _redis()
         have_lock = True
+        lock_owner = str(uuid4())
         if r is not None:
             try:
-                have_lock = bool(r.set(_PLAYBACK_ROTATE_LOCK, "1", nx=True, ex=20))
+                have_lock = bool(r.set(_PLAYBACK_ROTATE_LOCK, lock_owner, nx=True,
+                                       ex=_PLAYBACK_ROTATE_LOCK_TTL))
             except Exception:
                 have_lock = True
         if not have_lock:
-            # Someone else is minting; wait briefly for their result.
-            deadline = time.monotonic() + 5
+            # Someone else is minting; wait for their result. A mint can take
+            # up to ~45 s (cookie seed plus two POSTs at 15 s each).
+            deadline = time.monotonic() + _PLAYBACK_ROTATE_WAIT
             while time.monotonic() < deadline:
                 time.sleep(0.25)
                 shared = _shared_playback_identity()
                 if shared and shared["token"] != rejected:
                     self._adopt_playback_identity(shared)
                     return True
+                try:
+                    if not r.exists(_PLAYBACK_ROTATE_LOCK):
+                        break   # the minter gave up without a new identity
+                except Exception:
+                    pass
             return False
         try:
+            # Another request may have replaced the refused token while this
+            # one waited for the lock; use its identity rather than mint again.
+            shared = _shared_playback_identity()
+            if shared and shared["token"] != rejected:
+                self._adopt_playback_identity(shared)
+                return True
             if rejected is not None and r is not None:
                 try:
                     recent = not r.set(_PLAYBACK_MINTED_KEY, "1", nx=True, ex=_PLAYBACK_MINT_COOLDOWN)
@@ -704,13 +722,22 @@ class PlexScraper(BaseScraper):
         finally:
             if r is not None:
                 try:
-                    r.delete(_PLAYBACK_ROTATE_LOCK)
+                    # Only our own lock: if it expired, another request may hold it now.
+                    if r.get(_PLAYBACK_ROTATE_LOCK) == lock_owner:
+                        r.delete(_PLAYBACK_ROTATE_LOCK)
                 except Exception:
                     pass
 
     def rotate_playback_identity(self, rejected: str | None, reason: str) -> bool:
         """Public hook for the playlist proxy: replace a refused playback token."""
-        return self._ensure_playback_auth(rejected=rejected or self._pb_token or "", reason=reason)
+        rejected = rejected or self._pb_token
+        if not rejected:
+            # The refused URL carried no token (MediaTailor, relative variant)
+            # and this scraper hasn't loaded one: the refused one is whatever
+            # is current.
+            shared = _shared_playback_identity()
+            rejected = (shared or {}).get("token") or self.config.get("playback_auth_token") or ""
+        return self._ensure_playback_auth(rejected=rejected, reason=reason)
 
     @property
     def playback_identity_label(self) -> str:
@@ -1344,6 +1371,26 @@ class PlexScraper(BaseScraper):
         if r.status_code in (400, 410, 422, 504):
             raise StreamDeadError(format_http_reason("[plex] channel not playable", r.status_code, channel_id))
         raise RuntimeError(f"[plex] manifest HTTP {r.status_code} for {channel_id}")
+
+    def badge_resolve(self, raw_url: str) -> str:
+        """resolve() for the stream audit's resolution-badge backfill. Uses the
+        scrape identity, never the playback one: an audit over hundreds of
+        channels would rate-limit (429) the token live streams are reloading on."""
+        if not raw_url.startswith("plex://"):
+            return raw_url
+        if not self._ensure_auth():
+            raise RuntimeError("[plex] cannot resolve for badge — auth failed")
+        channel_id = raw_url[len("plex://"):]
+        r = self.session.get(
+            f"{_EPG_HOST}/library/parts/{channel_id}.m3u8"
+            f"?includeAllStreams=1"
+            f"&X-Plex-Product={quote_plus(_PRODUCT)}"
+            f"&X-Plex-Token={quote_plus(self._auth_token)}",
+            timeout=15, allow_redirects=True,
+        )
+        if r.status_code != 200:
+            raise RuntimeError(f"[plex] badge manifest HTTP {r.status_code} for {channel_id}")
+        return r.url
 
     def _request_rescrape(self) -> None:
         """Have the play route queue a scrape, at most once an hour."""

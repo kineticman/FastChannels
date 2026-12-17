@@ -143,6 +143,13 @@ def channel_for_keyed_id(channel_id: int) -> Channel:
     if (channel is not None and channel.source_channel_id == scid
             and channel.source and channel.source.name == src):
         return channel
+    # A matching birth is the same row, whatever its key is now. Check it before
+    # the key: a row re-keyed in place may see its old scid taken by a newer row.
+    if channel is not None and birth and row_birth(channel) == birth:
+        logger.info('[play] channel id %s was re-keyed in place (%s:%s -> %s:%s); using it',
+                    channel_id, src, scid[:60],
+                    channel.source.name if channel.source else '-', (channel.source_channel_id or '')[:60])
+        return channel
     keyed = (Channel.query.join(Source)
              .filter(Source.name == src, Channel.source_channel_id == scid)
              .first())
@@ -150,11 +157,6 @@ def channel_for_keyed_id(channel_id: int) -> Channel:
         logger.warning('[play] channel id %s no longer matches its playlist key %s:%s; using channel id %s',
                        channel_id, src, scid[:60], keyed.id)
         return keyed
-    if channel is not None and birth and row_birth(channel) == birth:
-        logger.info('[play] channel id %s was re-keyed in place (%s:%s -> %s:%s); using it',
-                    channel_id, src, scid[:60],
-                    channel.source.name if channel.source else '-', (channel.source_channel_id or '')[:60])
-        return channel
     logger.warning('[play] channel id %s no longer matches its playlist key %s:%s, and that channel is gone',
                    channel_id, src, scid[:60])
     abort(_gone_response())

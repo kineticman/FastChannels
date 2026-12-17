@@ -123,12 +123,13 @@ def unwrap_plex_segment(url: str) -> str:
 def _rewrite(text: str, base_url: str, channel: str | None = None) -> str:
     # In a master only the video/audio playlists come through us; subtitle
     # playlists stay direct (their segments are not MPEG-TS).
-    proxied: dict[str, int | None] = {}
+    proxied: dict[str, int] = {}
     lines = [line.strip() for line in text.splitlines()]
     for previous, line in zip(lines, lines[1:]):
         if previous.startswith('#EXT-X-STREAM-INF') and line and not line.startswith('#'):
             m = _BANDWIDTH_RE.search(previous)
-            proxied[urljoin(base_url, line)] = int(m.group(1)) if m else None
+            # 0, not None, without a BANDWIDTH: None marks the master in _refresh.
+            proxied[urljoin(base_url, line)] = int(m.group(1)) if m else 0
 
     def mapper(url: str, kind: str) -> str:
         if kind == 'segment':
