@@ -628,7 +628,7 @@ def _humanize_until(dt, now):
 
 
 def _source_status_line(s, *, cfg_status, epg, cfm, retired, mix, now, tz_name, bridge_ready=True, fill=None,
-                        signed_in=None):
+                        signed_in=None, capture_refused=False):
     """The one line under a source: the most important thing about it right
     now, worst first, and a hover title with the detail. state is the dot's
     colour: ok | warn | error | setup | pending | info."""
@@ -654,6 +654,12 @@ def _source_status_line(s, *, cfg_status, epg, cfm, retired, mix, now, tz_name, 
                     'link': ('/admin/settings#settings-section-tve', 'Sign in →')}
         return {'state': 'warn', 'text': 'Not included in your TV plan — no channel here can play',
                 'title': 'Every channel answered "not authorized" for the signed-in account.'}
+    if mix['kind'] == 'drm' and not bridge_ready and capture_refused:
+        return {'state': 'warn',
+                'text': f"Can't play yet: {s.ui_name} refuses Built-in Capture, and no other DRM bridge is set up",
+                'title': f"{s.ui_name}'s license server refuses Linux Chrome, which Built-in Capture runs. "
+                         'Its channels play through FastChannels Player, PrismCast or Charon.',
+                'link': ('/admin/bridge', 'Set up the Bridge →')}
     if mix['kind'] == 'drm' and not bridge_ready:
         return {'state': 'warn', 'text': 'Can\'t play yet: every channel here is DRM and no DRM bridge is set up',
                 'title': 'DRM channels play only through a DRM bridge (FastChannels Player or PrismCast).',
@@ -985,9 +991,12 @@ def sources():
 
     source_mix = _source_channel_mix(sources_list, all_scrapers)
     # Whether a DRM channel on each DRM-carrying source can play right now.
-    from ..drm_bridge import drm_bridge_mode_for
+    from ..drm_bridge import capture_refused_only, drm_bridge_mode_for
     bridge_ready = {s.id: drm_bridge_mode_for(s.name) for s in sources_list
                     if source_mix[s.id]['kind'] != 'clear'}
+    # DRM sources with no bridge only because Built-in Capture is refused (Peacock).
+    capture_refused = {s.id for s in sources_list
+                       if bridge_ready.get(s.id) is False and capture_refused_only(s.name)}
     _tz_name = AppSettings.get().effective_timezone_name()
     _epg_meta = _epg_freshness_meta(sources_list, _now)
     _epg_fill = dict(
@@ -1012,7 +1021,8 @@ def sources():
             s, cfg_status=source_config_status.get(s.id), epg=_epg_meta.get(s.id),
             cfm=channel_fetch_meta.get(s.id), retired=source_retired.get(s.id),
             mix=source_mix[s.id], now=_now, tz_name=_tz_name, bridge_ready=bridge_ready.get(s.id, True),
-            fill=_epg_fill.get(s.id), signed_in=_tve_signed_in.get(s.name))
+            fill=_epg_fill.get(s.id), signed_in=_tve_signed_in.get(s.name),
+            capture_refused=s.id in capture_refused)
         for s in sources_list if s.is_enabled and s.name != 'custom'
     }
 
@@ -1032,6 +1042,7 @@ def sources():
                            source_categories=source_categories,
                            source_mix=source_mix,
                            bridge_ready=bridge_ready,
+                           capture_refused=capture_refused,
                            source_status=source_status,
                            issue_count=sum(1 for st in source_status.values() if st['state'] in ('error', 'warn', 'setup')),
                            source_category_labels=_SOURCE_CATEGORY_LABELS,

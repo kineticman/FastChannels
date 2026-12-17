@@ -1247,6 +1247,7 @@
               data-fc-player="{{ 'true' if mix.get('fc_player') else 'false' }}"
               data-advanced="{{ 'true' if advanced_sources.get(source.name) else 'false' }}"
               {% if mix.get('kind') in ('drm', 'some') and not bridge_ready.get(source.id) %}data-bridge-missing="true"{% endif %}
+              {% if source.id in capture_refused %}data-capture-refused="true"{% endif %}
               {% if status and status.state in ('error', 'warn', 'setup') %}data-issue="true"{% endif %}
               {% if is_custom %}data-custom="true"{% endif %}
               {% if is_custom or is_playlist %}data-keeps-channels="true"{% endif %}>
@@ -1258,7 +1259,9 @@
                   {% if ui.show_drm and mix.get('kind') in ('drm', 'some') %}
                     {% set _via = 'Built-in Capture' if mix.capture_only else 'FastChannels Player' if mix.fc_player else 'PrismCast (not yet tested with FastChannels Player)' %}
                     {% set _only = ' · Built-in Capture only' if mix.capture_only else '' if mix.fc_player else ' · PrismCast only' %}
-                    {% set _ready = ' A DRM bridge is set up.' if bridge_ready.get(source.id) else ' No DRM bridge is set up yet.' %}
+                    {% set _ready = ' A DRM bridge is set up.' if bridge_ready.get(source.id)
+                                    else ' ' ~ source.ui_name ~ ' refuses Built-in Capture (Linux Chrome), and no other DRM bridge is set up.' if source.id in capture_refused
+                                    else ' No DRM bridge is set up yet.' %}
                     {% if mix.kind == 'drm' %}
                     <span class="config-badge drm" title="DRM: these channels play only through {{ _via }}.{{ _ready }}">DRM{{ _only }}</span>
                     {% else %}
@@ -8167,8 +8170,11 @@
       if (!enabled || row.dataset.bridgeMissing !== 'true') { box.hidden = true; return; }
       const all = row.dataset.playback === 'drm';
       const via = row.dataset.fcPlayer === 'true' ? 'FastChannels Player (or PrismCast)' : 'PrismCast';
+      const name = row.querySelector('.source-name')?.textContent || 'This service';
       box.innerHTML = `<span class="drm-heads-up-icon" aria-hidden="true">!</span>
-        <span>${all
+        <span>${row.dataset.captureRefused === 'true'
+          ? `${name} refuses Built-in Capture (its license server won't accept Linux Chrome), so its DRM channels won't play until another DRM bridge is set up. They play through ${via} or Charon.`
+          : all
           ? `Every channel here is DRM, so none will play until a DRM bridge is set up. They play through ${via}.`
           : `Some channels here are DRM and won't play until a DRM bridge is set up; the rest work now. DRM ones play through ${via}.`}
           <a href="/admin/bridge">Set up the Bridge →</a></span>
