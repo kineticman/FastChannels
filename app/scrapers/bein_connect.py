@@ -154,15 +154,8 @@ def parse_events(page: str, now: datetime) -> list[dict]:
             'audio': audio,
             'sport': sport,
             'art': html.unescape(art.group(1)) if art else None,
-            # Signed in, the site locks only the events this account can't watch.
-            'locked': 'freemium-lock' in card,
         })
     return events
-
-
-def page_signed_in(page: str) -> bool:
-    body = re.search(r'<body\b[^>]*\bclass="([^"]*)"', page)
-    return bool(body) and 'logged-out' not in body.group(1).split()
 
 
 def _event_name(event: dict) -> str:
@@ -363,20 +356,10 @@ class BeinConnectScraper(BaseScraper):
         return out
 
     def _listing(self, now: datetime) -> list[dict]:
-        """Every listed event. Read signed in when possible, so the events this
-        account can't watch are dropped; signed out every event is locked, so
-        then all are kept."""
-        try:
-            cookie = self._session_cookie()
-        except Exception as exc:  # noqa: BLE001
-            logger.info('[bein_connect] reading the event list signed out: %s', exc)
-            cookie = None
         events: dict[str, dict] = {}
-        locked = signed_out = 0
         for page in range(1, _MAX_EVENT_PAGES + 1):
             try:
                 r = requests.get(f'{SITE}/upcoming-events', params={'page': page}, timeout=30,
-                                 cookies={'_session': cookie} if cookie else None,
                                  headers={'User-Agent': UA, 'Accept': _HTML_ACCEPT})
                 r.raise_for_status()
             except requests.RequestException as exc:
@@ -385,20 +368,10 @@ class BeinConnectScraper(BaseScraper):
             # No cards and no card container is not an empty schedule.
             if page == 1 and not found and 'js-load-more-items-container' not in r.text:
                 raise ScrapeRetrySoonError('beIN event list was not recognised.')
-            if page_signed_in(r.text):
-                locked += sum(e['locked'] for e in found)
-                found = [e for e in found if not e['locked']]
-            else:
-                signed_out += 1
             events.update((e['slug'], e) for e in found)
             # Its "Show More" link; asking past the last page is an HTTP 400.
             if f'page={page + 1}"' not in r.text:
                 break
-        if locked:
-            logger.info('[bein_connect] skipped %d listed events this account cannot watch', locked)
-        if cookie and signed_out:
-            logger.warning('[bein_connect] %d event list pages came back signed out; '
-                           'their events are kept, watchable or not', signed_out)
         return list(events.values())
 
     def _live_events(self) -> list[tuple[dict, datetime, datetime]]:
