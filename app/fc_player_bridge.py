@@ -2035,10 +2035,10 @@ def check_audio_diagnostics() -> None:
     AC3 passthrough vs decoded PCM — underruns, decoder/output errors) into
     FastChannels' log, so an audio complaint on a bridged channel can be matched to
     what the player did without pulling logcat off the device by hand. Only runs with
-    debug logging on (Settings → Advanced, FC_DEBUG, or FC_PLAYER_AUDIO_DEBUG); same
+    debug logging on (Settings → System, or FC_DEBUG), logged at DEBUG; same
     configured-device scope and Redis last-seen bookkeeping as the error watchdog."""
     from .debug_flag import debug_logging_enabled
-    if not is_configured() or not debug_logging_enabled('FC_PLAYER_AUDIO_DEBUG'):
+    if not is_configured() or not debug_logging_enabled():
         return
     try:
         address = _adb_address()
@@ -2063,7 +2063,7 @@ def check_audio_diagnostics() -> None:
         # First run or the buffer rolled over: the last tune's worth, not a backlog.
         new_entries = entries[-8:]
     for entry in new_entries:
-        logger.info('[fc-player][audio] %s', _entry_summary(entry))
+        logger.debug('[fc-player][audio] %s', _entry_summary(entry))
     try:
         r.set(_LAST_AUDIO_LOGCAT_LINE_KEY, entries[-1])
     except Exception as e:
