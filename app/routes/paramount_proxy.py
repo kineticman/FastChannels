@@ -19,14 +19,14 @@ from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import redis as _redis
 import requests as _requests
-from flask import Blueprint, Response, abort, current_app, request
+from flask import Blueprint, Response, abort, current_app, redirect, request
 
 from app.config_store import persist_source_config_updates
 from ..models import Channel, Source
 from ..scrapers import registry
 from ..scrapers.base import StreamDeadError
 from ..scrapers.paramount import (KEY_HOST, LOCAL_HOSTS, LOCAL_PREFIX, PLAYLIST_HOSTS,
-                                  check_local_window)
+                                  channel_is_drm_event, check_local_window)
 
 logger = logging.getLogger(__name__)
 paramount_proxy_bp = Blueprint('paramount_proxy', __name__)
@@ -182,6 +182,9 @@ def paramount_proxy(channel_id: str):
     channel = _channel(channel_id)
     if _channel_is_retired(channel):
         return _gone_response()
+    if channel_is_drm_event(channel):
+        # Nothing to rewrite in a DASH match; the play route knows where it goes.
+        return redirect(f'{request.host_url.rstrip("/")}/play/paramount/{quote(channel.source_channel_id, safe="")}.m3u8', 302)
     scraper = _scraper(channel)
     if not scraper:
         return _unavailable_response()

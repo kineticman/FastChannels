@@ -355,6 +355,10 @@
     // Capture add-on: no ABR. Its 30 fps rungs captured at 60 judder, and a
     // localhost link never needs to step down. See pinBestVariant() below.
     const pinBest = Boolean(opts.pinBestVariant);
+    // Capture add-on with closed captions: keep fetching the caption track while it
+    // is hidden, so the capture can read its cues (app/capture/captions.py). Shaka
+    // otherwise downloads text only while captions are shown.
+    const streamText = Boolean(opts.streamText);
     const onStatus = opts.onStatus || function () {};
     const onError = opts.onError || function (info) { onStatus(info.message); };
     const onDrmEvent = opts.onDrmEvent || function () {};
@@ -452,6 +456,10 @@
             },
           };
         }
+      }
+      if (streamText) {
+        shakaConfig.streaming = Object.assign({}, shakaConfig.streaming, { alwaysStreamText: true });
+        shakaConfig.preferredTextLanguage = 'en';
       }
       if (maxHeight > 0 && (license || pinBest)) {
         shakaConfig.restrictions = { maxHeight };

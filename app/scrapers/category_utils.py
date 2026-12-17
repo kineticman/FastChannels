@@ -415,6 +415,8 @@ _NAME_CATEGORY_RULES: list[tuple[set[str], str]] = [
         # channel's own EPG (100% MLB programming) since the raw genre field
         # is empty for most of these slots.
         'ind game',
+        # One-off event livestreams (Sotal apps) arrive with no genre.
+        'cup final',
     }, 'Sports'),
     # Music
     ({
@@ -638,6 +640,11 @@ _NAME_CATEGORY_RULES: list[tuple[set[str], str]] = [
         'qvc', 'hsn', 'jewelry television', 'deal zone', 'shopping',
         'amazon live',
     }, 'Shopping'),
+    # Award shows and galas, e.g. a one-off Sotal "... Awards Gala Red Carpet"
+    # livestream that arrives with no genre.
+    ({
+        'red carpet', 'awards gala', 'awards show',
+    }, 'Entertainment'),
 ]
 
 

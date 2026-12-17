@@ -61,10 +61,32 @@ _STEALTH_SCRIPT = """
 })();
 """
 
-_UA = (
+_UA_TEMPLATE = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+    "(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
 )
+_UA = _UA_TEMPLATE.format(major=146)
+
+
+def _ua_for(browser) -> str:
+    """UA string whose Chrome major matches the bundled browser.
+
+    The Sec-CH-UA client hints always carry the real version, so a hardcoded
+    UA drifts out of step with them every time Playwright is upgraded.
+    """
+    try:
+        major = int(str(browser.version).split('.')[0])
+        return _UA_TEMPLATE.format(major=major)
+    except Exception:
+        return _UA
+
+
+# Amazon's "rx" bot challenge: the sign-in page's script sets an ``rxc``
+# cookie a few seconds after load.  A form POST sent before it exists is
+# 307-redirected to /nojavascript, and since a 307 keeps the method the
+# browser ends on ``POST /nojavascript`` → 405 with a blank 39-byte page.
+_RX_COOKIE = 'rxc'
+_RX_CHALLENGE_PATH = '/nojavascript'
 
 _SIGN_IN_URL = (
     "https://www.amazon.com/ap/signin"
@@ -188,6 +210,164 @@ def _wait_for_otp(r, source_id: int) -> str | None:
             return val.decode() if isinstance(val, bytes) else str(val)
         time.sleep(2)
     return None
+
+
+# ── Amazon rx challenge ────────────────────────────────────────────────────────
+
+_RX_FAILED_MSG = ("Amazon's browser check rejected the sign-in. "
+                  'Try again in a few minutes.')
+
+# Set on the document a form is submitted from; a new document lacks it.
+_MARK_JS = '() => { window.__fcSubmitPending = true; }'
+_MARKED_JS = '() => window.__fcSubmitPending === true'
+
+
+def _rx_cookie(context) -> tuple | None:
+    """The current ``rxc`` cookie as (value, expires), or None."""
+    try:
+        for c in context.cookies('https://www.amazon.com'):
+            if c.get('name') == _RX_COOKIE:
+                return (c.get('value'), c.get('expires'))
+    except Exception:
+        pass
+    return None
+
+
+def _wait_for_rx_cookie(context, previous: tuple | None = None, timeout: float = 10.0) -> bool:
+    """Wait for this page's challenge script to set a fresh ``rxc`` cookie.
+
+    ``previous`` is the cookie as it was before the page loaded.  A cookie
+    still equal to it was set by an earlier page (a saved session, or the
+    previous sign-in step), so it does not show that this page's script ran.
+    Returns False on timeout; the caller submits anyway and relies on
+    ``_submit_step`` to recover if the POST is bounced.
+    """
+    deadline = time.time() + timeout
+    while True:
+        current = _rx_cookie(context)
+        if current is not None and current != previous:
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.5)
+
+
+def _rx_dead_end_url(page) -> str | None:
+    """The /nojavascript URL when a POST was bounced there and left a blank page.
+
+    Reads ``location.href`` from the document: after the 405, Playwright's
+    ``page.url`` can still report the page the form was posted from.
+    """
+    try:
+        href = page.evaluate('location.href')
+        if _RX_CHALLENGE_PATH not in (href or ''):
+            return None
+        return None if page.query_selector('input, form, script') else href
+    except Exception:
+        return None
+
+
+def _is_rx_challenge_dead_end(page) -> bool:
+    return _rx_dead_end_url(page) is not None
+
+
+def _page_path(page) -> str:
+    """Where the page is, without the query string, for failure messages."""
+    try:
+        href = page.evaluate('location.href') or page.url
+    except Exception:
+        href = page.url
+    path = (href or '').split('?')[0]
+    return path.replace('https://www.amazon.com', '') or path
+
+
+def _await_submit(page, next_selector: str | None, timeout: float) -> str:
+    """Wait for a submit from a marked document to land.
+
+    Returns 'bounced' (the /nojavascript dead end), 'moved' (a new document,
+    or ``next_selector`` showing on this one) or 'timeout'.  Polls instead of
+    waiting on a load state: the submitted document has already loaded, so
+    a load-state wait returns before the POST's navigation even starts.
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if _is_rx_challenge_dead_end(page):
+            return 'bounced'
+        try:
+            if not page.evaluate(_MARKED_JS):
+                return 'moved'
+            if next_selector and page.query_selector(next_selector):
+                return 'moved'
+        except Exception:
+            pass  # mid-navigation: the submitted document is gone
+        time.sleep(0.5)
+    return 'bounced' if _is_rx_challenge_dead_end(page) else 'timeout'
+
+
+def _submit_step(page, context, submit, form_selector: str,
+                 next_selector: str | None, timeout: float = 15.0) -> tuple[bool, tuple | None]:
+    """Run one sign-in submit and get it past Amazon's browser check.
+
+    ``submit`` fills and submits the form and returns False if there was
+    nothing to submit.  When the POST is bounced to /nojavascript, the
+    challenge is re-run as a GET: it passes and forwards to the page the
+    POST was aimed at, with the form empty.  Once ``form_selector`` is back,
+    ``submit`` runs a second time.
+
+    Returns (passed, rxc cookie at the last submit).  ``passed`` is False
+    only when the step is still stuck on the challenge's dead end.
+    """
+    rx_sent = _rx_cookie(context)
+    try:
+        page.evaluate(_MARK_JS)
+    except Exception:
+        pass
+    if not submit():
+        return True, rx_sent
+    if _landed(page, next_selector, timeout):
+        return True, rx_sent
+
+    href = _rx_dead_end_url(page)
+    logger.info('[amazon-auth] form POST bounced by Amazon browser check, retrying as GET')
+    try:
+        page.goto(href, wait_until='domcontentloaded', timeout=20000)
+        page.wait_for_selector(form_selector, timeout=20000)
+    except Exception as exc:
+        logger.info('[amazon-auth] browser-check recovery failed: %s', exc)
+        return not _is_rx_challenge_dead_end(page), rx_sent
+    _wait_for_rx_cookie(context, previous=rx_sent)
+
+    rx_sent = _rx_cookie(context)
+    try:
+        page.evaluate(_MARK_JS)
+    except Exception:
+        pass
+    if not submit():
+        return True, rx_sent
+    if not _landed(page, next_selector, timeout):
+        logger.info('[amazon-auth] re-submitted form was bounced again')
+        return False, rx_sent
+    return True, rx_sent
+
+
+def _landed(page, next_selector: str | None, timeout: float) -> bool:
+    """True once a submit has landed anywhere but the /nojavascript dead end.
+
+    Checks again after the load settles: a new document is seen as soon as
+    it commits, before the blank 405 page could be told apart from a real one.
+    """
+    if _await_submit(page, next_selector, timeout) == 'bounced':
+        return False
+    _settle_after_submit(page)
+    return not _is_rx_challenge_dead_end(page)
+
+
+def _settle_after_submit(page, timeout: float = 8.0) -> None:
+    """Let the new document finish loading after a submit has landed."""
+    try:
+        page.wait_for_load_state('domcontentloaded', timeout=timeout * 1000)
+    except Exception:
+        pass
 
 
 # ── Page detection helpers ─────────────────────────────────────────────────────
@@ -411,7 +591,7 @@ def run_amazon_auth(
             try:
                 ctx_kwargs: dict[str, Any] = {
                     'viewport': {'width': 1920, 'height': 1080},
-                    'user_agent': _UA,
+                    'user_agent': _ua_for(browser),
                     'locale': 'en-US',
                     'timezone_id': 'America/New_York',
                 }
@@ -442,6 +622,12 @@ def run_amazon_auth(
 
                 # ── Navigate to sign-in ────────────────────────────────────
                 _write_status(r, source_id, 'running', 'Loading sign-in page…')
+                # A saved session or the home page may already hold an rxc
+                # cookie; drop it so the wait below sees this page's own.
+                try:
+                    context.clear_cookies(name=_RX_COOKIE)
+                except Exception:
+                    pass
                 try:
                     page.goto(_SIGN_IN_URL, wait_until='domcontentloaded', timeout=20000)
                 except _PWTimeout:
@@ -476,18 +662,23 @@ def run_amazon_auth(
                 # We use JS clicks to bypass Playwright's actionability checks, which
                 # can hang when running inside a gevent-monkey-patched thread.
                 _write_status(r, source_id, 'running', 'Entering email address…')
+                email_buttons = 'input#continue, input[type="submit"], button[type="submit"]'
+                password_visible = 'input[name="password"]:visible, input[type="password"]:visible'
+
+                def submit_email() -> bool:
+                    page.evaluate(_FILL_JS, [_EMAIL_SELECTOR, email])
+                    page.evaluate(_SUBMIT_JS, [_EMAIL_SELECTOR, email_buttons])
+                    return True
+
                 try:
                     page.wait_for_selector(_EMAIL_SELECTOR, timeout=15000)
-                    page.evaluate(_FILL_JS, [_EMAIL_SELECTOR, email])
-                    page.evaluate(_SUBMIT_JS, [
-                        _EMAIL_SELECTOR,
-                        'input#continue, input[type="submit"], button[type="submit"]',
-                    ])
-                    # Wait for password field to appear (SPA reveal or page nav)
-                    try:
-                        page.wait_for_load_state('domcontentloaded', timeout=8000)
-                    except _PWTimeout:
-                        pass
+                    if not _wait_for_rx_cookie(context):
+                        logger.info('[amazon-auth] browser-check cookie not set yet, submitting anyway')
+                    # /ax/claim can reveal the password field without a navigation.
+                    passed, rx_sent = _submit_step(
+                        page, context, submit_email, _EMAIL_SELECTOR,
+                        password_visible + ', form#signin-with-otp-form',
+                    )
                 except _PWTimeout:
                     _dump_page_debug(page, debug, 'email_timeout')
                     _write_status(r, source_id, 'failed',
@@ -498,39 +689,60 @@ def run_amazon_auth(
                     _write_status(r, source_id, 'captcha',
                                   'Amazon served a CAPTCHA after email entry.')
                     return
+                if not passed:
+                    _dump_page_debug(page, debug, 'email_rx_challenge')
+                    _write_status(r, source_id, 'failed', _RX_FAILED_MSG)
+                    return
 
                 # ── Password, or a texted code when no password is saved ───
                 if password:
                     _write_status(r, source_id, 'running', 'Entering password…')
-                    try:
-                        page.wait_for_selector(
-                            'input[name="password"]:visible, input[type="password"]:visible',
-                            timeout=15000,
-                        )
+                    password_buttons = (
+                        'input#signInSubmit, input[type="submit"], button[type="submit"]'
+                    )
+
+                    def submit_password() -> bool:
                         page.evaluate(_FILL_JS, [_PASSWORD_SELECTOR, password])
-                        how = page.evaluate(_SUBMIT_JS, [
-                            _PASSWORD_SELECTOR,
-                            'input#signInSubmit, input[type="submit"], button[type="submit"]',
-                        ])
+                        how = page.evaluate(_SUBMIT_JS, [_PASSWORD_SELECTOR, password_buttons])
                         logger.info('[amazon-auth] password submitted via %s', how)
-                        try:
-                            page.wait_for_load_state('domcontentloaded', timeout=10000)
-                        except _PWTimeout:
-                            pass
+                        return True
+
+                    try:
+                        page.wait_for_selector(password_visible, timeout=15000)
+                        if not _wait_for_rx_cookie(context, previous=rx_sent, timeout=5.0):
+                            logger.info('[amazon-auth] no fresh browser-check cookie on the '
+                                        'password page, submitting anyway')
+                        passed, rx_sent = _submit_step(
+                            page, context, submit_password, password_visible,
+                            _OTP_INPUT_SELECTOR + ', form#auth-mfa-form, '
+                            '#auth-error-message-box:visible, .a-alert-error:visible',
+                            timeout=10.0,
+                        )
                     except _PWTimeout:
                         _dump_page_debug(page, debug, 'password_timeout')
-                        if page.query_selector('form#signin-with-otp-form'):
+                        try:
+                            otp_only = bool(page.query_selector('form#signin-with-otp-form'))
+                        except Exception:
+                            otp_only = False
+                        if _is_rx_challenge_dead_end(page):
+                            _write_status(r, source_id, 'failed', _RX_FAILED_MSG)
+                        elif otp_only:
                             _write_status(r, source_id, 'failed',
                                           'This Amazon account signs in without a password. '
                                           'Clear the saved password to sign in with a texted code.')
                         else:
                             _write_status(r, source_id, 'failed',
-                                          'Password field not found.')
+                                          f'Password field not found (Amazon showed {_page_path(page)}). '
+                                          'Check the email address saved for this source.')
                         return
 
                     if _is_captcha_page(page):
                         _write_status(r, source_id, 'captcha',
                                       'Amazon served a CAPTCHA after password entry.')
+                        return
+                    if not passed:
+                        _dump_page_debug(page, debug, 'password_rx_challenge')
+                        _write_status(r, source_id, 'failed', _RX_FAILED_MSG)
                         return
                 else:
                     _write_status(r, source_id, 'running', 'Asking Amazon to text a sign-in code…')
@@ -544,7 +756,24 @@ def run_amazon_auth(
                         pass
                     # Amazon sometimes texts the code as soon as the email is
                     # entered and goes straight to the code page.
-                    how = 'already sent' if _is_otp_page(page) else page.evaluate(_CODE_SIGNIN_JS)
+                    requested = {'how': 'already sent'}
+                    if not _is_otp_page(page):
+                        def request_code() -> bool:
+                            requested['how'] = page.evaluate(_CODE_SIGNIN_JS)
+                            return requested['how'] != 'none'
+
+                        _wait_for_rx_cookie(context, previous=rx_sent, timeout=5.0)
+                        passed, rx_sent = _submit_step(
+                            page, context, request_code,
+                            'form#signin-with-otp-form, input[type="password"]:visible',
+                            _OTP_INPUT_SELECTOR + ', form#auth-mfa-form',
+                            timeout=10.0,
+                        )
+                        if not passed or _is_rx_challenge_dead_end(page):
+                            _dump_page_debug(page, debug, 'code_rx_challenge')
+                            _write_status(r, source_id, 'failed', _RX_FAILED_MSG)
+                            return
+                    how = requested['how']
                     if how == 'none':
                         _dump_page_debug(page, debug, 'no_code_signin')
                         _write_status(r, source_id, 'failed',
@@ -553,10 +782,6 @@ def run_amazon_auth(
                                       'in your Amazon account.')
                         return
                     logger.info('[amazon-auth] requested a sign-in code via %s', how)
-                    try:
-                        page.wait_for_load_state('domcontentloaded', timeout=10000)
-                    except _PWTimeout:
-                        pass
 
                     if _is_captcha_page(page):
                         _write_status(r, source_id, 'captcha',
@@ -622,7 +847,9 @@ def run_amazon_auth(
                     final_url = page.url
                     _dump_page_debug(page, debug, 'verify_failed')
                     auth_error = _auth_error_text(page)
-                    if _is_captcha_page(page):
+                    if _is_rx_challenge_dead_end(page):
+                        _write_status(r, source_id, 'failed', _RX_FAILED_MSG)
+                    elif _is_captcha_page(page):
                         _write_status(r, source_id, 'captcha',
                                       'Amazon served a CAPTCHA during login. Please paste cookies manually.')
                     elif auth_error:

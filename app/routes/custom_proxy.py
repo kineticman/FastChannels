@@ -7,7 +7,7 @@ from urllib.parse import parse_qs as _parse_qs, urljoin, urlsplit
 import requests as _requests
 from flask import Blueprint, Response, abort, request
 
-from ..hls import inspect_hls_drm, parse_stream_info
+from ..hls import inspect_hls_drm, parse_stream_info, with_segment_extension
 from ..models import Channel, Source
 from ..scrapers.cspan import pick_best_variant as _pick_best_hls_variant
 
@@ -688,7 +688,8 @@ def custom_manifest_proxy(channel_id: str):
 
     def _seg_url(abs_url: str) -> str:
         if proxy_segments:
-            return f'{base_url}/play/custom/segment?url={_quote(abs_url, safe="")}&src={encoded_id}'
+            return with_segment_extension(
+                f'{base_url}/play/custom/segment?url={_quote(abs_url, safe="")}&src={encoded_id}', abs_url)
         return abs_url
 
     lines = []

@@ -185,8 +185,8 @@ def transfer_channel(old: Channel, new: Channel) -> dict:
         new.language_override = new.language = old.language_override
         carried.append(f'language "{old.language_override}"')
 
-    old.is_enabled = False
-    new.is_enabled = True
+    old.set_user_enabled(False)
+    new.set_user_enabled(True)
     new.review_state = 'approved'
     if (new.disable_reason or '').startswith('DRM'):
         new.disable_reason = None

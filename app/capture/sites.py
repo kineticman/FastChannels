@@ -120,7 +120,7 @@ READY_JS = {'youtubetv': """
 """}
 
 # {stations: [{id, name, logo, airings: [{start, end, title, description, image,
-# watch}]}]} from the guide API, following its continuation pages (later pages
+# info, watch}]}]} from the guide API, following its continuation pages (later pages
 # carry rows by station id only, with more of the schedule).
 GUIDE_JS = {'youtubetv': r"""
 (async () => {
@@ -147,6 +147,11 @@ GUIDE_JS = {'youtubetv': r"""
     const url = t[t.length - 1].url;
     return url.startsWith('//') ? 'https:' + url : url;
   };
+  // The line under an airing's title: "TV-G • S7 E109 • Dan Souza".
+  const subline = (a) => (a.tertiaryContainer || []).flatMap((c) =>
+    (c.unpluggedBadgedTextRenderer && c.unpluggedBadgedTextRenderer.items) || [])
+    .map((i) => text(i.unpluggedTextRenderer && i.unpluggedTextRenderer.text))
+    .filter(Boolean).join(' • ') || null;
   const stations = new Map();
   const station = (id) => {
     if (!stations.has(id)) stations.set(id, {id, name: '', logo: null, airings: new Map()});
@@ -174,6 +179,7 @@ GUIDE_JS = {'youtubetv': r"""
         const old = s.airings.get(key);
         s.airings.set(key, {start: Number(a.beginTimeMs), end: Number(a.endTimeMs), title: text(a.title),
           description: text(a.quaternaryText) || null, image: image(a.thumbnail),
+          info: subline(a) || (old && old.info) || null,
           watch: (watch && watch.videoId) || (old && old.watch) || null});
       }
       return;

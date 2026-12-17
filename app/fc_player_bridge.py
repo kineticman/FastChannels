@@ -553,6 +553,7 @@ def ah4c_activity() -> dict:
             'channel': str(entry.get('Name') or entry.get('Channel') or '')[:120],
             'elapsed': max(0, int(entry.get('Elapsed') or 0)),
         })
+    power = _ah4c_powercycle_configured(base)
     tuners = []
     for index, entry in enumerate(data['Tuners']):
         if not isinstance(entry, dict):
@@ -562,8 +563,115 @@ def ah4c_activity() -> dict:
             'address': str(entry.get('Tunerip') or '')[:120],
             'active': entry.get('Active') is True,
             'readers': readers.get(index, []),
+            'powercycle': index < len(power) and power[index] is True,
         })
     return {'tuners': tuners, 'status_url': f'{base}/status'}
+
+
+def _ah4c_powercycle_configured(base: str) -> list:
+    """ah4c's GET /api/tuners/powercycle: which tuners have a POWERCYCLEn command.
+    Older ah4c has no such route; any failure means no Power cycle buttons, never a
+    broken activity card."""
+    try:
+        resp = requests.get(f'{base}/api/tuners/powercycle', timeout=_AH4C_STATUS_TIMEOUT)
+        if resp.status_code != 200:
+            return []
+        configured = resp.json().get('configured')
+        return configured if isinstance(configured, list) else []
+    except (requests.RequestException, ValueError, AttributeError):
+        return []
+
+
+# ah4c's POST /api/tuner/<n>/release answers: what each status means to the user.
+_AH4C_RELEASE_MESSAGES = {
+    'stopped': 'Stopped the tune. The tuner is free.',
+    'unstuck': 'The tuner was marked busy with nothing streaming. Ran the stop script and freed it.',
+    'idle': 'The tuner was already free.',
+    'stopping': 'Stopped the stream; the stop script is still running. Refresh in a moment.',
+    'busy': 'A tune is starting on this tuner right now. Left it alone.',
+}
+
+# ah4c lets a POWERCYCLEn command run for up to 60 s.
+_AH4C_POWERCYCLE_TIMEOUT = 75
+
+
+def _ah4c_tuner_post(path: str, timeout: float) -> tuple[int, dict]:
+    base = _ah4c_base_url()
+    resp = requests.post(f'{base}{path}', timeout=timeout)
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {}
+    return resp.status_code, body if isinstance(body, dict) else {}
+
+
+def release_ah4c_tuner(index: int) -> tuple[bool, str]:
+    """Stop whatever ah4c tuner <index> is streaming and free it (ah4c runs the
+    channel's stop script). Returns (ok, message)."""
+    code, body = _ah4c_tuner_post(f'/api/tuner/{int(index)}/release', 30)
+    if code == 404:
+        return False, 'This ah4c cannot release tuners. Update ah4c to a newer version.'
+    if code != 200:
+        return False, str(body.get('error') or f'ah4c answered {code}.')
+    status = str(body.get('status') or '')
+    return status in ('stopped', 'unstuck', 'idle'), _AH4C_RELEASE_MESSAGES.get(status, f'ah4c answered: {status or "nothing"}')
+
+
+def powercycle_ah4c_tuner(index: int) -> tuple[bool, str]:
+    """Run ah4c's POWERCYCLEn command for tuner <index> (a smart plug or PoE port,
+    for a stick adb can't reach). Returns (ok, message)."""
+    code, body = _ah4c_tuner_post(f'/api/tuner/{int(index)}/powercycle', _AH4C_POWERCYCLE_TIMEOUT)
+    if code == 200:
+        return True, 'Power cycled. The device takes a minute or so to start up again.'
+    if code == 404:
+        return False, 'This ah4c cannot power cycle tuners. Update ah4c to a newer version.'
+    if body.get('unconfigured'):
+        return False, 'No power cycle command is set for this tuner in ah4c.'
+    return False, str(body.get('error') or f'ah4c answered {code}.')[:500]
+
+
+def _ah4c_player_captions_state(data) -> dict:
+    """The part of ah4c's GET/POST /api/captions answer the Bridge card shows.
+
+    "player" is ah4c's "Use FastChannels Player captions" switch: ah4c reads the
+    text FastChannels Player shows and writes it as a CC track. It is separate from
+    "enabled", ah4c's own speech-to-text captions, which this never reads or sends.
+    ah4c before 2026.12.14 has no "player" field, so it reports supported=False."""
+    config = data.get('config') if isinstance(data, dict) else None
+    if not isinstance(config, dict):
+        raise ValueError('ah4c returned an invalid captions payload')
+    supported = isinstance(config.get('player'), bool)
+    warnings = data.get('playerWarnings') if supported else None
+    return {
+        'supported': supported,
+        'enabled': supported and config['player'],
+        'warnings': [str(w)[:300] for w in warnings if w][:16] if isinstance(warnings, list) else [],
+        'captions_url': f'{_ah4c_base_url()}/captions',
+    }
+
+
+def ah4c_player_captions() -> dict:
+    """Read ah4c's FastChannels Player captions switch."""
+    base = _ah4c_base_url()
+    resp = requests.get(f'{base}/api/captions', timeout=_AH4C_STATUS_TIMEOUT)
+    if resp.status_code == 404:
+        return {'supported': False, 'enabled': False, 'warnings': [], 'captions_url': f'{base}/captions'}
+    resp.raise_for_status()
+    return _ah4c_player_captions_state(resp.json())
+
+
+def set_ah4c_player_captions(enabled: bool) -> dict:
+    """Turn ah4c's FastChannels Player captions on or off. ah4c's POST /api/captions
+    starts from its saved settings and changes only the fields sent, so speech
+    captions, model and tuner selection are left as they are. Takes effect from the
+    next tune, with no ah4c restart."""
+    base = _ah4c_base_url()
+    current = ah4c_player_captions()
+    if not current['supported']:
+        raise ValueError('This ah4c has no FastChannels Player captions setting. Update ah4c to 2026.12.14 or newer.')
+    resp = requests.post(f'{base}/api/captions', json={'player': bool(enabled)}, timeout=_AH4C_STATUS_TIMEOUT)
+    resp.raise_for_status()
+    return _ah4c_player_captions_state(resp.json())
 
 
 def ah4c_tuner_ips() -> list[tuple[int, str]]:
@@ -1927,10 +2035,10 @@ def check_audio_diagnostics() -> None:
     AC3 passthrough vs decoded PCM — underruns, decoder/output errors) into
     FastChannels' log, so an audio complaint on a bridged channel can be matched to
     what the player did without pulling logcat off the device by hand. Only runs with
-    debug logging on (Settings → Advanced, FC_DEBUG, or FC_PLAYER_AUDIO_DEBUG); same
+    debug logging on (Settings → System, or FC_DEBUG), logged at DEBUG; same
     configured-device scope and Redis last-seen bookkeeping as the error watchdog."""
     from .debug_flag import debug_logging_enabled
-    if not is_configured() or not debug_logging_enabled('FC_PLAYER_AUDIO_DEBUG'):
+    if not is_configured() or not debug_logging_enabled():
         return
     try:
         address = _adb_address()
@@ -1955,7 +2063,7 @@ def check_audio_diagnostics() -> None:
         # First run or the buffer rolled over: the last tune's worth, not a backlog.
         new_entries = entries[-8:]
     for entry in new_entries:
-        logger.info('[fc-player][audio] %s', _entry_summary(entry))
+        logger.debug('[fc-player][audio] %s', _entry_summary(entry))
     try:
         r.set(_LAST_AUDIO_LOGCAT_LINE_KEY, entries[-1])
     except Exception as e:

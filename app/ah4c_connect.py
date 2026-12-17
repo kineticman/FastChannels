@@ -83,6 +83,10 @@ def lan_reachable(address: str) -> bool:
 def _request(method: str, base: str, path: str, **kwargs) -> requests.Response:
     try:
         return requests.request(method, f'{base}{path}', timeout=_TIMEOUT, **kwargs)
+    except (requests.ConnectionError, requests.Timeout) as e:
+        # Refused or silent: ah4c isn't running there. Leave out urllib3's retry text.
+        raise Ah4cConnectError(f"ah4c isn't answering at {base}. "
+                               'Check that it is running and that the URL is right.') from e
     except requests.RequestException as e:
         raise Ah4cConnectError(f"Couldn't reach ah4c at {base}: {e}") from e
 

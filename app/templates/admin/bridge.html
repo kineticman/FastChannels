@@ -243,7 +243,7 @@
               {% for row in rows %}
               {% set cell = row.cells[key] %}
               {% if cell == 'na' %}
-              <li class="bridge-chip is-na" title="Not available with {{ panel[key].title }}">{{ row.display_name }}</li>
+              <li class="bridge-chip is-na" title="{% if key == 'capture' %}Its license server refuses Linux Chrome, so Built-in Capture skips it. Use FastChannels Player for it.{% else %}Not available with {{ panel[key].title }}{% endif %}">{{ row.display_name }}</li>
               {% elif row.candidate_count %}
               <li class="bridge-chip is-ready" title="{{ row.candidate_count }} DRM channel{{ '' if row.candidate_count == 1 else 's' }} ready">{{ row.display_name }} <b>{{ '{:,}'.format(row.candidate_count) }}</b></li>
               {% elif row.channel_count %}

@@ -1395,7 +1395,7 @@
           <select id="source-filter" name="source">
             <option value="">All Sources</option>
             {% for s in sources %}
-            <option value="{{ s.name }}" {% if source_filter == s.name %}selected{% endif %}>{{ s.display_name }}</option>
+            <option value="{{ s.name }}" {% if source_filter == s.name %}selected{% endif %}>{{ s.ui_name or s.display_name }}</option>
             {% endfor %}
           </select>
         </div>
@@ -1737,7 +1737,7 @@
               <select class="col-filter-select{% if source_filter %} col-filter-active{% endif %}" onchange="filterBy('source', this.value)" title="Filter by source">
                 <option value="">Source</option>
                 {% for s in sources %}
-                <option value="{{ s.name }}" {% if source_filter == s.name %}selected{% endif %}>{{ s.display_name }}</option>
+                <option value="{{ s.name }}" {% if source_filter == s.name %}selected{% endif %}>{{ s.ui_name or s.display_name }}</option>
                 {% endfor %}
               </select>
             </th>

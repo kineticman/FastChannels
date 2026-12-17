@@ -107,6 +107,9 @@ _NFL_TITLE_RE = re.compile(r'^(NFL Football|Super Bowl [LXVI]+)$')
 _LOCAL_EARLY_SECONDS = 5 * 60
 LICENSE_URL = 'https://cbsi.live.ott.irdeto.com/widevine/getlicense'
 _SESSION_TOKEN_PATH = 'v3.1/androidtv/irdeto-control/session-token.json'
+# A match is AES-128 HLS or Widevine DASH, decided per match. The channel
+# listings don't say; this record does, once the match is close to opening.
+_VIDEO_RECORD_PATH = 'v2.0/androidtv/video/cid'
 # Listings run ~16 days; all of them are read so filler airings can borrow
 # episode metadata by TMS id, but only _EPG_HOURS of guide is emitted.
 _LISTING_ROWS = 1000
@@ -164,6 +167,8 @@ _KEY_TOKENS: dict[str, tuple[str, float]] = {}
 # contentId → {'manifest', 'license_url', 'auth', 'exp'} from session-token.json
 # for the DRM channels. Per process; the license proxy refetches on a miss.
 _DRM_SESSIONS: dict[str, dict] = {}
+# contentId → True (Widevine) / False (AES). A match doesn't change format.
+_EVENT_DRM: dict[str, bool] = {}
 
 
 _LISTING_DAY_TZ = ZoneInfo('America/Los_Angeles')
@@ -445,6 +450,53 @@ def drm_session(cookies: dict, content_id: str, force: bool = False) -> dict:
                'exp': _jwt_exp(auth) or time.time() + 3600}
     _DRM_SESSIONS[content_id] = session
     return session
+
+
+def event_is_drm(cookies: dict, content_id: str) -> bool:
+    """Whether a match is Widevine DASH. The video record names the format;
+    without one, the session-token manifest's extension does. Unknown (not open
+    yet, or the lookups failed) answers False and isn't remembered, so the
+    AES path reports why it can't play."""
+    known = _EVENT_DRM.get(content_id)
+    if known is not None:
+        return known
+    if not cookies.get('CBS_COM'):
+        return False
+    try:
+        r = requests.get(f'{_APPS_API}/{_VIDEO_RECORD_PATH}/{content_id}.json', params=_app_params(),
+                         cookies=cookies, headers={'User-Agent': _TV_UA}, timeout=10)
+        r.raise_for_status()
+        items = (r.json() or {}).get('itemList') or [{}]
+        asset_type = str(items[0].get('assetType') or '').lower()
+        if 'dash' in asset_type:
+            drm = True
+        elif 'aes' in asset_type:
+            drm = False
+        else:
+            r = requests.get(f'{_APPS_API}/{_SESSION_TOKEN_PATH}', params=_app_params(contentId=content_id),
+                             cookies=cookies, headers={'User-Agent': _TV_UA}, timeout=10)
+            r.raise_for_status()
+            path = str((r.json() or {}).get('streamingUrl') or '').split('?')[0]
+            if not path.endswith(('.mpd', '.m3u8')):
+                return False
+            drm = path.endswith('.mpd')
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning('[paramount] format check for %s failed: %s', content_id, type(exc).__name__)
+        return False
+    logger.info('[paramount] match %s is %s', content_id, 'Widevine DASH' if drm else 'AES-128 HLS')
+    _EVENT_DRM[content_id] = drm
+    return drm
+
+
+def channel_is_drm_event(channel) -> bool:
+    """event_is_drm() for a Channel row; False for anything but a match."""
+    if not (channel.source_channel_id or '').startswith(EVENT_CHANNEL_PREFIX):
+        return False
+    try:
+        content_id, _, _ = parse_event_url(channel.stream_url)
+    except ValueError:
+        return False
+    return event_is_drm((channel.source.config or {}).get('cookies') or {}, content_id)
 
 
 def parse_local_url(raw_url: str) -> tuple[int, int] | None:
@@ -1023,9 +1075,14 @@ class ParamountScraper(BaseScraper):
     def _playback(self, content_id: str, slug: str) -> tuple[str, str | None]:
         """(Authorization header for the key server, DAI asset key) for a match.
         Callers must have passed _require_signed_in."""
-        data = self._metadata(content_id, slug)
-        aes = (((data.get('CONTENT') or {}).get('drm') or {}).get('aes') or {})
-        auth = ((aes.get('header') or {}).get('Authorization') or '').strip()
+        # Some answers for a playable match come back without the AES block
+        # (about 1 in 7 on 2026-12-10), so ask again before giving up.
+        for _ in range(3):
+            data = self._metadata(content_id, slug)
+            aes = (((data.get('CONTENT') or {}).get('drm') or {}).get('aes') or {})
+            auth = ((aes.get('header') or {}).get('Authorization') or '').strip()
+            if auth:
+                break
         if not auth:
             raise RuntimeError('Paramount+: this match isn\'t streaming yet or isn\'t available to this account')
         _KEY_TOKENS[content_id] = (auth, _jwt_exp(auth) or time.time() + 3600)
@@ -1098,22 +1155,29 @@ class ParamountScraper(BaseScraper):
     # ── DRM license proxy wiring ──
 
     @staticmethod
-    def _channel_content_id(channel_id: str | None) -> str | None:
-        if not channel_id or not channel_id.startswith(CHANNEL_PREFIX):
+    def _license_content_id(config: dict, channel_id: str | None) -> str | None:
+        """The content id behind a Widevine channel: a Paramount+ Channel, or a
+        match that turns out to be Widevine."""
+        if not channel_id or not channel_id.startswith((CHANNEL_PREFIX, EVENT_CHANNEL_PREFIX)):
             return None
         from ..models import Channel, Source
         row = (Channel.query.join(Source).with_entities(Channel.stream_url)
                .filter(Source.name == 'paramount', Channel.source_channel_id == channel_id).first())
         try:
-            return parse_channel_url(row[0])[0] if row else None
+            if not row:
+                return None
+            if channel_id.startswith(CHANNEL_PREFIX):
+                return parse_channel_url(row[0])[0]
+            content_id = parse_event_url(row[0])[0]
+            return content_id if event_is_drm(config.get('cookies') or {}, content_id) else None
         except ValueError:
             return None
 
     @classmethod
     def get_license_url(cls, config: dict, channel_id: str | None = None) -> str | None:
-        content_id = cls._channel_content_id(channel_id)
+        content_id = cls._license_content_id(config, channel_id)
         if not content_id:
-            # Matches aren't DRM; the base URL only marks the source DRM-capable.
+            # AES matches have no license; the base URL only marks the source DRM-capable.
             return cls.license_url if not channel_id else None
         cached = _DRM_SESSIONS.get(content_id)
         return (cached or {}).get('license_url') or (
@@ -1122,7 +1186,7 @@ class ParamountScraper(BaseScraper):
     @classmethod
     def prepare_license_request(cls, challenge: bytes, config: dict, channel_id: str | None = None, **kwargs):
         headers = {'Content-Type': 'application/octet-stream', 'Origin': _PPLUS, 'Referer': _PPLUS + '/'}
-        content_id = cls._channel_content_id(channel_id)
+        content_id = cls._license_content_id(config, channel_id)
         cookies = config.get('cookies') or {}
         if content_id and cookies.get('CBS_COM'):
             try:
@@ -1141,9 +1205,10 @@ class ParamountScraper(BaseScraper):
                     f'{base_url}/play/paramount/license?channel_id={quote(source_channel_id, safe="")}||R{{SSM}}|')}
 
     def resolve(self, raw_url: str) -> str:
-        """The match's DAI master playlist. Its key lines need the proxy
-        (app/routes/paramount_proxy.py), so play() never redirects here directly. A Paramount+ Channels URL
-        resolves to its Widevine DASH manifest instead."""
+        """An AES match's DAI master playlist. Its key lines need the proxy
+        (app/routes/paramount_proxy.py), so play() never redirects here directly.
+        A Widevine match, like a Paramount+ Channels URL, resolves to its DASH
+        manifest instead."""
         if (raw_url or '').startswith(CHANNEL_SCHEME):
             return self._resolve_channel(raw_url)
         if (raw_url or '').startswith(LOCAL_SCHEME):
@@ -1152,6 +1217,8 @@ class ParamountScraper(BaseScraper):
         if end is not None and time.time() >= end + EVENT_END_GRACE_SECONDS:
             raise StreamDeadError('Paramount+ match has ended')
         self._require_signed_in()
+        if event_is_drm(self._cookies(), content_id):
+            return self._drm_session(content_id)['manifest']
         _, asset_key = self._playback(content_id, slug)
         if not asset_key:
             raise RuntimeError('Paramount+: no stream for this match')

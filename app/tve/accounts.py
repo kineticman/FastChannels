@@ -254,10 +254,11 @@ def reenable_not_authorized_channels(network_key: str | None) -> int:
         query = query.filter(Channel.source_channel_id.like(pattern))
     revived = query.all()
     for ch in revived:
-        # The same fields a manual re-enable sets (app/routes/api_channels.py).
+        # As a manual re-enable (app/routes/api_channels.py), except that a
+        # channel the user turned off stays off.
         ch.disable_reason = None
         ch.is_active = True
-        ch.is_enabled = True
+        ch.auto_enable()
         ch.last_seen_at = datetime.now(timezone.utc)
         ch.missed_scrapes = 0
     if revived:

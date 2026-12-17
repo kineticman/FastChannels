@@ -518,10 +518,11 @@ def run_scraper(source_name: str, force_full: bool = False):
                 _upsert_started = datetime.now(timezone.utc)
                 _first_scrape = db.session.query(Channel.id).filter(
                     Channel.source_id == source.id).first() is None
+                collapse_note = None
                 for _attempt in range(3):
                     try:
                         if source.scrape_interval != 0:
-                            _upsert_channels(
+                            collapse_note = _upsert_channels(
                                 source, channels, _gracenote_auto_fill,
                                 active_geos=_active_geos,
                                 miss_threshold=getattr(scraper, 'channel_miss_threshold', _CHANNEL_MISS_THRESHOLD),
@@ -559,7 +560,9 @@ def run_scraper(source_name: str, force_full: bool = False):
                             # Set only here, on a successful full fetch; EPG-only
                             # runs and failed fetches leave it untouched so the next
                             # scrape retries the full fetch.
-                            source.last_channel_fetch_at = source.last_scraped_at
+                            # A collapsed lineup is a failed fetch.
+                            if not collapse_note:
+                                source.last_channel_fetch_at = source.last_scraped_at
                         db.session.commit()
                         # Clear so the EPG commit's _apply_scraper_config_updates
                         # only persists updates added during the EPG phase, not a
@@ -636,7 +639,7 @@ def run_scraper(source_name: str, force_full: bool = False):
                         _now = datetime.now(timezone.utc)
                         source.last_scraped_at     = _now
                         source.last_epg_success_at = _now
-                        source.last_error          = None
+                        source.last_error          = collapse_note
                         db.session.commit()
                         break
                     except _SAOperationalError as _dbe:
@@ -828,11 +831,77 @@ _AUTO_RECOVERABLE_REASONS = ('Dead', 'NotAuthorized')
 def _reactivate_recovered(ch) -> None:
     """Undo an automatic disable once the audit sees the stream work again."""
     if ch.disable_reason in _AUTO_RECOVERABLE_REASONS:
-        ch.is_enabled = True
+        ch.auto_enable()
     if not ch.is_active:
         ch.is_active = True
         ch.disable_reason = None
         logger.info('[audit] re-activated previously disabled channel: %s', ch.name)
+
+
+_VARIANT_DEAD_STATUSES = (404, 410)
+
+
+def _hls_variant_check(sess, master_text: str, master_url: str, *, retry_delay: float = 3.0,
+                       budget: float = 20.0):
+    """Fetch a master playlist's variants the way a player would.
+
+    Returns (dead_status, media_text): dead_status is the HTTP status when
+    every variant tried is gone (404/410), else None; media_text is a
+    variant playlist that loaded, for the DRM/VOD checks, or None.
+
+    A master can answer 200 while its renditions are gone: C-SPAN kept
+    serving the master of a retired stream with every variant 404 (#131),
+    so the channel passed the audit and failed in every player. Only a 404
+    or 410 on all variants tried, again after a short pause, counts; any
+    other answer (403 from a token a client mangles, 5xx, a timeout) leaves
+    the verdict to the master, as before. The whole check stays within
+    `budget` seconds; running out of time leaves the verdict to the master too.
+    """
+    deadline = _time.monotonic() + budget
+    variants = []
+    for line in master_text.splitlines():
+        line = line.strip()
+        if line and not line.startswith('#'):
+            url = _urljoin(master_url, line)
+            if url not in variants:
+                variants.append(url)
+    # A master listing media segments directly has nothing to drill into.
+    if not variants or variants[0].lower().split('?')[0].endswith('.ts'):
+        return None, None
+
+    def _get(url):
+        remaining = deadline - _time.monotonic()
+        if remaining < 1:
+            logger.debug('[audit] variant check out of time for %s', master_url[:120])
+            return None
+        try:
+            return sess.get(url, timeout=min(10.0, remaining))
+        except Exception as exc:
+            logger.debug('[audit] variant fetch failed: %s: %s', url[:120], exc)
+            return None
+
+    rv = _get(variants[0])
+    if rv is not None and rv.status_code == 200:
+        return None, rv.text
+    if rv is None or rv.status_code not in _VARIANT_DEAD_STATUSES:
+        logger.debug('[audit] variant returned %s for %s', getattr(rv, 'status_code', 'no answer'), master_url[:120])
+        return None, None
+    # Another rendition, or the backup path, may still play.
+    for url in variants[1:3]:
+        other = _get(url)
+        if other is not None and other.status_code == 200:
+            return None, other.text
+        if other is None or other.status_code not in _VARIANT_DEAD_STATUSES:
+            return None, None
+    if deadline - _time.monotonic() < retry_delay + 1:
+        return None, None
+    _time.sleep(retry_delay)
+    rv = _get(variants[0])
+    if rv is not None and rv.status_code == 200:
+        return None, rv.text
+    if rv is None or rv.status_code not in _VARIANT_DEAD_STATUSES:
+        return None, None
+    return rv.status_code, None
 
 
 def run_stream_audit(source_name: str, scope: str = 'linear'):
@@ -1227,7 +1296,9 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                     # swallow any failure so it never affects the liveness verdict.
                     if ch.stream_info is None and (ch.stream_type or 'hls').lower() == 'hls':
                         try:
-                            play_url = scraper.resolve(ch.stream_url)
+                            # badge_resolve, where a scraper has one, keeps this off
+                            # the identity live playback uses (Plex's per-token 429).
+                            play_url = (getattr(scraper, 'badge_resolve', None) or scraper.resolve)(ch.stream_url)
                             if play_url and play_url.startswith('http'):
                                 # Some opaque-URL scrapers (e.g. Stirr's weathernationtv
                                 # CDN) front legacy-cipher hosts that reject the audit
@@ -1408,13 +1479,13 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                             if not ch.is_active:
                                 ch.is_active = True
                             if ch.disable_reason == 'NotAuthorized':
-                                ch.is_enabled = True
+                                ch.auto_enable()
                             # Re-enable a channel a prior (pre-bridge-eligible) pass legacy-
                             # disabled for this same DRM reason — e.g. Roku channels disabled
                             # before 'roku' joined DRM_BRIDGE_TRUSTED_SOURCES. Never touches
                             # a channel the user disabled for an unrelated reason.
                             if not ch.is_enabled and (ch.disable_reason or '').startswith('DRM'):
-                                ch.is_enabled = True
+                                ch.auto_enable()
                             ch.disable_reason = None
                             bridged += 1
                             report_channels.append({'id': ch.id, 'name': ch.name, 'status': 'drm_bridge', 'reason': _dash_drm_type})
@@ -1448,24 +1519,20 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                                      stream_info.get('max_resolution') or '?',
                                      stream_info.get('video_codec') or '?',
                                      '4K' if stream_info.get('has_4k') else '')
-                    variant_url = None
-                    for line in manifest_text.splitlines():
-                        line = line.strip()
-                        if line and not line.startswith('#'):
-                            variant_url = _urljoin(manifest_url, line)
-                            break
-                    if variant_url and not variant_url.lower().split('?')[0].endswith('.ts'):
-                        try:
-                            rv = sess.get(variant_url, timeout=10)
-                            if rv.status_code == 200:
-                                manifest_text = rv.text
-                                logger.debug('[audit] variant fetched for %s (%d bytes)',
-                                             ch.name, len(manifest_text))
-                            else:
-                                logger.debug('[audit] variant returned %d for %s',
-                                             rv.status_code, ch.name)
-                        except Exception as ve:
-                            logger.debug('[audit] variant fetch failed for %s: %s', ch.name, ve)
+                    variant_dead, media_text = _hls_variant_check(sess, manifest_text, manifest_url)
+                    if variant_dead and not _audit_ignore_4xx:
+                        ch.is_active      = False
+                        ch.is_enabled     = False
+                        ch.disable_reason = 'Dead'
+                        dead += 1
+                        report_channels.append({'id': ch.id, 'name': ch.name, 'status': 'dead',
+                                                'reason': f'Variants HTTP {variant_dead}'})
+                        logger.info('[audit] dead stream: %s  (master 200, variants HTTP %d)',
+                                    ch.name, variant_dead)
+                        continue
+                    if media_text is not None:
+                        manifest_text = media_text
+                        logger.debug('[audit] variant fetched for %s (%d bytes)', ch.name, len(manifest_text))
 
                 if (
                     'EXT-X-PLAYLIST-TYPE:VOD' in manifest_text
@@ -1500,9 +1567,9 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                         if not ch.is_active:
                             ch.is_active = True
                         if ch.disable_reason == 'NotAuthorized':
-                            ch.is_enabled = True
+                            ch.auto_enable()
                         if not ch.is_enabled and (ch.disable_reason or '').startswith('DRM'):
-                            ch.is_enabled = True
+                            ch.auto_enable()
                         ch.disable_reason = None
                         bridged += 1
                         report_channels.append({'id': ch.id, 'name': ch.name, 'status': 'drm_bridge', 'reason': _drm_type})
@@ -1754,6 +1821,18 @@ def run_stream_audit_recheck(source_name: str, channel_ids: list):
                     _rc_progress(i, total)
                     continue
 
+                # A 200 master whose variants are all gone is still dead (#131);
+                # without this a recheck would undo the full audit's verdict.
+                if '#EXT-X-STREAM-INF' in r.text and not getattr(scraper_cls, 'audit_ignore_4xx', False):
+                    variant_dead, _ = _hls_variant_check(sess, r.text, r.url)
+                    if variant_dead:
+                        ch.is_active = False
+                        ch.is_enabled = False
+                        ch.disable_reason = 'Dead'
+                        recheck_results[ch.id] = {'status': 'dead', 'reason': f'Variants HTTP {variant_dead}'}
+                        _rc_progress(i, total)
+                        continue
+
                 # Live — re-enable if it was previously flagged
                 _reactivate_recovered(ch)
                 recheck_results[ch.id] = None  # ok
@@ -1956,7 +2035,8 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
         if adbtuner_source_ready:
             m3u_artifacts.append((
                 'master-fc-player-adbtuner-source-m3u',
-                lambda fp: fp.write(generate_fc_player_m3u({}, base_url=base_url, gracenote=None)),
+                lambda fp: fp.write(generate_fc_player_m3u({}, base_url=base_url, gracenote=None,
+                                                       with_drm_matches=True)),
             ))
         if ah4c_url:
             m3u_artifacts.append((
@@ -2642,7 +2722,8 @@ def run_bulk_channel_update(filters: dict, enable: bool):
                 ).update({'disable_reason': None}, synchronize_session=False)
             # Any explicit bulk enable/disable counts as reviewing the channel, so
             # clear the 'pending' marker — it leaves the "Needs review" filter.
-            values = {'is_enabled': enable, 'review_state': 'approved'}
+            values = {'is_enabled': enable, 'user_disabled': not enable,
+                      'review_state': 'approved'}
             if enable:
                 values['is_active'] = True
                 values['disable_reason'] = None
@@ -2667,6 +2748,11 @@ def run_bulk_channel_review(filters: dict):
         if ids:
             updated = Channel.query.filter(Channel.id.in_(ids)).update(
                 {'review_state': 'approved'}, synchronize_session=False
+            )
+            # Reviewed and left off is the user's choice: automatic recovery
+            # (auto_enable) must not turn these back on later.
+            Channel.query.filter(Channel.id.in_(ids), Channel.is_enabled.is_(False)).update(
+                {'user_disabled': True}, synchronize_session=False
             )
             db.session.commit()
             # No XML refresh: these channels stay is_enabled=False, so M3U/EPG
@@ -2710,7 +2796,7 @@ def run_channel_auto_disable(channel_id: int, reason: str):
                 ch.requires_drm_bridge = True
                 ch.is_active = True
                 if not ch.is_enabled and (ch.disable_reason or '').startswith('DRM'):
-                    ch.is_enabled = True
+                    ch.auto_enable()
                 ch.disable_reason = None
                 _commit_with_retry()
                 _invalidate_and_refresh_xml()
@@ -3037,7 +3123,9 @@ def _upsert_channels(source, channel_data_list, gracenote_auto_fill: bool = True
                      allow_suspicious_collapse: bool = False, pinned_channel_ids: frozenset = frozenset(),
                      excluded_channel_ids: frozenset = frozenset(),
                      hide_missing_event_channels: bool = False,
-                     kept_channel_ids: frozenset = frozenset()):
+                     kept_channel_ids: frozenset = frozenset()) -> str | None:
+    """Returns a note for Source.last_error when the fetched lineup was too
+    small to trust and the previous one was kept, else None."""
     existing = {ch.source_channel_id: ch for ch in source.channels.all()}
     # Build a guide_key → channel index so we can re-use an existing DB row
     # when a scraper assigns a new uuid to the same content (e.g. Vidaa rotating
@@ -3419,6 +3507,11 @@ def _upsert_channels(source, channel_data_list, gracenote_auto_fill: bool = True
     _sync_intrinsic_drm_bridge(source)
     db.session.flush()
     _refresh_auto_channel_numbers()
+
+    if suspicious_collapse and not allow_suspicious_collapse:
+        return (f'Channel refresh returned {len(seen)} channels where {organic_existing} were expected. '
+                'Keeping the previous lineup.')
+    return None
 
 
 def _prune_old_programs(batch_size: int = 1000):
@@ -3890,6 +3983,40 @@ def _is_source_due(source, now, last):
     return _scrape_due_calc(source, now, last)[0]
 
 
+# Sources whose due scrape is currently held because someone is watching them
+# (hold_scrape_while_watching_minutes), with when the hold began — so the hold
+# logs once at the start and once at the end, not every 60 s sweep.
+_watch_held: dict[str, datetime] = {}
+
+
+def _hold_for_watching(source, now, last) -> bool:
+    """True when a due scheduled scrape of `source` should wait because someone
+    is watching it. Never holds past one extra interval after it fell due."""
+    minutes = getattr(registry.get(source.name), 'hold_scrape_while_watching_minutes', 0) or 0
+    if not minutes or last is None:
+        return False
+    from app.watching import is_watching
+    held_since = _watch_held.get(source.name)
+    if not is_watching(source.name):
+        if held_since:
+            logger.info('[scheduler] %s: playback stopped; running the scrape held for %.0fm',
+                        source.name, (now - held_since).total_seconds() / 60)
+            _watch_held.pop(source.name, None)
+        return False
+    interval = source.scrape_interval or 180
+    if (now - last).total_seconds() >= 2 * interval * 60:
+        held = f'held {(now - held_since).total_seconds() / 60:.0f}m, ' if held_since else ''
+        logger.info('[scheduler] %s: being watched, but its scrape is a full interval overdue (%shold limit); '
+                    'running it now', source.name, held)
+        _watch_held.pop(source.name, None)
+        return False
+    if not held_since:
+        _watch_held[source.name] = now
+        logger.info('[scheduler] %s: someone is watching; holding its scheduled scrape until %d min '
+                    'after playback stops (at most %d min)', source.name, minutes, interval)
+    return True
+
+
 def _schedule_due_scrapes():
     """Enqueue scrapes for enabled sources whose interval has elapsed."""
     now = datetime.now(timezone.utc)
@@ -3931,6 +4058,10 @@ def _schedule_due_scrapes():
             candidates = [t for t in (last_scraped, last_queued) if t is not None]
             last = max(candidates) if candidates else None
 
+            if not _is_source_due(source, now, last):
+                _watch_held.pop(source.name, None)   # scraped meanwhile (e.g. manually)
+            elif _hold_for_watching(source, now, last):
+                continue
             retry = _take_scrape_retry(r, source.name)
             if retry or _is_source_due(source, now, last):
                 try:
@@ -4857,6 +4988,11 @@ if __name__ == '__main__':
             # "... PrismCast" DRM-bridge sources) are still covered, and lineups
             # with no DVR source aren't blindly PUT (the DVR 200s unknown IDs,
             # so those phantom pushes never surface as errors).
+            def _log_unreachable():
+                logger.warning('[dvr-epg] could not connect to Channels DVR at %s; guide reload '
+                               'skipped, will retry in an hour. Check that Channels DVR is running.',
+                               dvr_url)
+
             lineup_ids = None
             try:
                 r = _requests.get(f'{dvr_url}/dvr/lineups', timeout=15, verify=False)
@@ -4865,6 +5001,10 @@ if __name__ == '__main__':
                     lid for lid in r.json().values()
                     if isinstance(lid, str) and lid.startswith('XMLTV-FastChannels')
                 })
+            except _requests.exceptions.ConnectionError as exc:
+                _log_unreachable()
+                logger.debug('[dvr-epg] connection error: %s', exc)
+                return
             except Exception as exc:
                 logger.warning('[dvr-epg] lineup discovery failed (%s); '
                                'falling back to feed-name construction', exc)
@@ -4881,6 +5021,11 @@ if __name__ == '__main__':
                         refreshed.append(lineup_id)
                     else:
                         errors.append(f'{lineup_id}={r.status_code}')
+                except _requests.exceptions.ConnectionError as exc:
+                    # The DVR went away mid-run; the other lineups would fail the same way.
+                    _log_unreachable()
+                    logger.debug('[dvr-epg] connection error: %s', exc)
+                    break
                 except Exception as exc:
                     errors.append(f'{lineup_id}={exc}')
                 _time.sleep(2)

@@ -54,6 +54,14 @@ class Source(db.Model):
     channels = db.relationship('Channel', backref='source', lazy='dynamic',
                                 cascade='all, delete-orphan')
 
+    @property
+    def ui_name(self):
+        """Label for admin pages only. Playlists, the guide and Channels DVR source
+        names keep display_name, so a rebrand here never changes a user's feeds."""
+        if self.name == 'localnow':
+            return 'BuzzFeed TV (Local Now)'
+        return self.display_name
+
     def next_scrape_at(self):
         """Return the datetime when this source is next due to be scraped, or None if never scraped."""
         if self.scrape_cron:
@@ -262,7 +270,8 @@ class Channel(db.Model):
     guide_block_minutes = db.Column(db.Integer, nullable=True)               # EPG placeholder block size for custom channels (None = 60)
     is_duplicate      = db.Column(db.Boolean, default=False, nullable=False, server_default=db.text('0'))  # set by user — manual duplicate label (does not disable)
     is_active         = db.Column(db.Boolean, default=True, nullable=False, server_default=db.text('1'))   # set by scraper — channel exists upstream
-    is_enabled        = db.Column(db.Boolean, default=True, nullable=False, server_default=db.text('1'))   # set by user — include in M3U/EPG
+    is_enabled        = db.Column(db.Boolean, default=True, nullable=False, server_default=db.text('1'))   # set by user or auto-disable — include in M3U/EPG
+    user_disabled     = db.Column(db.Boolean, default=False, nullable=False, server_default=db.text('0'))  # user turned it off; automatic recovery must not turn it back on
     requires_drm_bridge = db.Column(db.Boolean, default=False, nullable=False, server_default=db.text('0'))  # set by audit — DRM channel served only via the PrismCast bridge (excluded from standard feed, kept is_active)
     review_state      = db.Column(db.String(16), default='approved', nullable=False, server_default='approved')  # approved | pending — pending channels are held out of all feeds until reviewed
     scrape_pinned     = db.Column(db.Boolean, default=False, nullable=False, server_default=db.text('0'))  # user override: stay active even if missed by scraper
@@ -293,6 +302,17 @@ class Channel(db.Model):
         db.Index('idx_channels_source_id', 'source_id'),
         db.Index('idx_channels_active', 'is_active', 'is_enabled'),
     )
+
+    def auto_enable(self):
+        """Turn the channel back on after an automatic disable, unless the user
+        turned it off. Every automatic re-enable goes through here."""
+        if not self.user_disabled:
+            self.is_enabled = True
+
+    def set_user_enabled(self, enabled):
+        """An explicit enable/disable by the user."""
+        self.is_enabled = bool(enabled)
+        self.user_disabled = not enabled
 
     def __repr__(self):
         return f'<Channel {self.name}>'

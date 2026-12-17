@@ -24,7 +24,7 @@ from werkzeug.exceptions import HTTPException
 
 from flask import Blueprint, redirect, abort, request, Response, render_template, g, stream_with_context, current_app, jsonify
 from app.config_store import persist_source_config_updates, persist_source_cache_updates, load_source_cache
-from ..hls import inspect_hls_drm, parse_stream_info, rewrite_playlist
+from ..hls import inspect_hls_drm, parse_stream_info, rewrite_playlist, with_segment_extension
 from ..log_numbers import log_numbers
 from ..models import Channel, Source
 from ..url import public_base_url
@@ -119,6 +119,47 @@ def _gone_response() -> Response:
         mimetype='text/plain',
         headers={'Cache-Control': 'no-store'},
     )
+
+
+def channel_for_keyed_id(channel_id: int) -> Channel:
+    """The channel a bridge playlist URL (/play/capture|charon|prismcast/<id>,
+    /watch/<id>) means. Row ids are reused, since the channels table has no
+    AUTOINCREMENT, so playlists also carry ?src=<source>&scid=<source_channel_id>
+    &r=<row birth> (m3u._channel_key_query). When the id's row is now another
+    channel, the key finds the right one. When the key finds nothing but the id's
+    row has the same birth, it's the same row with its source_channel_id (or source
+    name) changed in place, e.g. rehome_by_guide_key, so that row is used. Otherwise
+    410. URLs without the key (older playlists, internal redirects, channels with
+    no source_channel_id) go by id as before."""
+    from ..generators.m3u import row_birth
+    src = (request.args.get('src') or '').strip()
+    scid = request.args.get('scid') or ''
+    birth = (request.args.get('r') or '').strip()
+    channel = Channel.query.get(channel_id)
+    if not src or not scid:
+        if channel is None:
+            abort(404)
+        return channel
+    if (channel is not None and channel.source_channel_id == scid
+            and channel.source and channel.source.name == src):
+        return channel
+    # A matching birth is the same row, whatever its key is now. Check it before
+    # the key: a row re-keyed in place may see its old scid taken by a newer row.
+    if channel is not None and birth and row_birth(channel) == birth:
+        logger.info('[play] channel id %s was re-keyed in place (%s:%s -> %s:%s); using it',
+                    channel_id, src, scid[:60],
+                    channel.source.name if channel.source else '-', (channel.source_channel_id or '')[:60])
+        return channel
+    keyed = (Channel.query.join(Source)
+             .filter(Source.name == src, Channel.source_channel_id == scid)
+             .first())
+    if keyed is not None:
+        logger.warning('[play] channel id %s no longer matches its playlist key %s:%s; using channel id %s',
+                       channel_id, src, scid[:60], keyed.id)
+        return keyed
+    logger.warning('[play] channel id %s no longer matches its playlist key %s:%s, and that channel is gone',
+                   channel_id, src, scid[:60])
+    abort(_gone_response())
 
 
 def _channel_is_retired(channel: Channel) -> bool:
@@ -625,8 +666,12 @@ def _bein_playlist(channel_id: str, variant: str | None):
         logger.warning('[bein-proxy] playlist fetch failed for %s: %s', channel.source_channel_id, type(e).__name__)
         return _unavailable_response()
 
+    # The admin player (?browser=1) can't load from the CDN itself; DVR clients do.
+    browser = request.args.get('browser') == '1'
+    relay = (_browser_relay_mapper('bein_connect', _url_quote(channel.source_channel_id, safe=''), scraper_cls)
+             if browser else None)
     if variant:
-        return _browser_playlist_response(rewrite_playlist(_trim_media_playlist(r.text), r.url))
+        return _browser_playlist_response(rewrite_playlist(_trim_media_playlist(r.text), r.url, relay))
     # Master: send each variant back here, named relative to the master so the
     # name stays valid when the address (and the token in its path) changes.
     base = f'/play/bein_connect/{_url_quote(channel.source_channel_id, safe="")}/variant.m3u8?v='
@@ -637,7 +682,7 @@ def _bein_playlist(channel_id: str, variant: str | None):
         if not absolute.startswith(root):
             return absolute
         rel = posixpath.relpath(urlsplit(absolute).path, master_dir)
-        return request.host_url.rstrip('/') + base + _url_quote(rel, safe='')
+        return request.host_url.rstrip('/') + base + _url_quote(rel, safe='') + ('&browser=1' if browser else '')
 
     return _browser_playlist_response(rewrite_playlist(r.text, master_url, to_variant))
 
@@ -820,7 +865,8 @@ def cspan_manifest_proxy(channel_id: str):
         # Route C-SPAN-hosted segments through the Referer-adding proxy; leave
         # anything else (should not occur) direct.
         if _host_in_cdn_suffix(seg_host, _CSPAN_CDN_HOST_SUFFIX):
-            return f'{base_url}/play/cspan/segment?url={_quote(abs_url, safe="")}'
+            return with_segment_extension(
+                f'{base_url}/play/cspan/segment?url={_quote(abs_url, safe="")}', abs_url)
         return abs_url
 
     if '#EXT-X-ENDLIST' in variant_r.text:
@@ -1767,7 +1813,7 @@ def stirr_variant_proxy():
     effective_url = r.url
 
     def _seg_proxy(abs_url: str) -> str:
-        return f'{base_url}/play/stirr/segment?url={_quote(abs_url, safe="")}'
+        return with_segment_extension(f'{base_url}/play/stirr/segment?url={_quote(abs_url, safe="")}', abs_url)
 
     def _rewrite_tag_uri(m):
         ref = m.group(1)
@@ -3001,7 +3047,7 @@ def pbs_dash_proxy(channel_id: str):
         return _unavailable_response()
     scraper = scraper_cls(config=channel.source.config or {})
     try:
-        dash_url = scraper.resolve(channel.stream_url)
+        dash_url = scraper.resolve_dash(channel.stream_url)
     except Exception as e:
         logger.warning('[pbs-dash] resolve failed for %s: %s', raw_id[:40], e)
         return _unavailable_response()
@@ -3516,8 +3562,10 @@ def play(source_name: str, channel_id: str):
     if _channel_is_retired(channel):
         return _gone_response()
 
-    # A custom web page is recorded by Built-in Capture, like any capture channel.
-    if source_name == 'custom' and (channel.stream_type or '').lower() == 'page':
+    # A web page (custom, or a capture_page source's channel) is recorded by
+    # Built-in Capture, like any capture channel.
+    from ..capture.pageurl import is_page_channel
+    if is_page_channel(channel):
         from ..capture import is_active as _capture_active
         if not _capture_active():
             return Response('This channel is a web page, which needs Built-in Capture. '
@@ -3571,13 +3619,19 @@ def play(source_name: str, channel_id: str):
     # Local CBS (local:*) needs it to hold the stream's session cookie.
     # Paramount+ Channels (channel:<slug>) are Widevine DASH and take the
     # normal resolve + 302 path below.
+    # A match can instead be Widevine DASH: the bridges load it from dash.mpd
+    # (the normal resolve below), and anyone else is handed to a bridge.
     if source_name == 'paramount' and channel.source_channel_id.startswith(('event:', 'local:')):
-        from urllib.parse import quote as _quote
-        encoded_id = _quote(channel.source_channel_id, safe='')
-        return redirect(
-            f"{request.host_url.rstrip('/')}/play/paramount/{encoded_id}/proxy.m3u8",
-            302,
-        )
+        from ..scrapers.paramount import channel_is_drm_event
+        if not channel_is_drm_event(channel):
+            from urllib.parse import quote as _quote
+            encoded_id = _quote(channel.source_channel_id, safe='')
+            return redirect(
+                f"{request.host_url.rstrip('/')}/play/paramount/{encoded_id}/proxy.m3u8",
+                302,
+            )
+        if not request.path.endswith('/dash.mpd'):
+            return _drm_event_handoff(channel)
 
     # Free Networks whose playlists need rewriting (Network.proxied, e.g.
     # TrillerTV's CloudFront signature) go through the Free Networks proxy.
@@ -3888,8 +3942,10 @@ def play(source_name: str, channel_id: str):
     # auto-disable.
     _is_playlist = is_playlist_source(source_name)
     _manifest_check = getattr(scraper_cls, 'play_manifest_check', True) if scraper_cls else True
+    # A Widevine match is DRM on purpose; the check would disable it.
+    _drm_match = source_name == 'paramount' and channel.source_channel_id.startswith('event:')
     if (channel.is_active and resolved_url and resolved_url.startswith('http')
-            and not _is_muxed and not _is_playlist and _manifest_check):
+            and not _is_muxed and not _is_playlist and not _drm_match and _manifest_check):
         from flask import current_app
         _app = current_app._get_current_object()
         _channel_id = channel.id
@@ -3979,7 +4035,7 @@ def play(source_name: str, channel_id: str):
     # Plex ad-break segment URLs have no extension, which ends the stream in
     # strict FFmpeg players; the proxy playlists add one (see plex_proxy).
     if source_name == 'plex':
-        return redirect(_plex_playlist_url(resolved_url) or resolved_url, 302)
+        return redirect(_plex_playlist_url(resolved_url, channel=channel.stream_url) or resolved_url, 302)
     return redirect(resolved_url, 302)
 
 
@@ -4023,7 +4079,9 @@ def play_fc_player_bridge(source_name: str, channel_id: str):
     if _channel_is_retired(channel):
         return _gone_response()
 
-    needs_bridge = bool(channel.requires_drm_bridge) and source_name in _DRM_BRIDGE_TRUSTED_SOURCES
+    from ..scrapers.paramount import channel_is_drm_event
+    needs_bridge = source_name in _DRM_BRIDGE_TRUSTED_SOURCES and bool(
+        channel.requires_drm_bridge or (source_name == 'paramount' and channel_is_drm_event(channel)))
     if not needs_bridge:
         return play(source_name, channel_id)
 
@@ -4089,6 +4147,51 @@ def play_fc_player_bridge(source_name: str, channel_id: str):
     # confirms playback itself with `adb shell dumpsys media_session`. There's no
     # encoder URL to redirect to, so just acknowledge the trigger.
     return Response('', status=204)
+
+
+def _drm_event_handoff(channel):
+    """Send a tune of a Widevine match, listed with the normal channels, to
+    whichever bridge is set up. Decided now because the format isn't known when
+    the playlist is built."""
+    from .. import capture, fc_player_bridge
+    from ..generators.m3u import _ah4c_play_url
+    from ..models import AppSettings
+
+    settings = AppSettings.get()
+    source_name = channel.source.name
+    capturable = (settings.bridge_enabled and capture.is_active()
+                  and source_name not in capture.INCOMPATIBLE_SOURCES
+                  and channel.id not in capture.restricted_channel_ids())
+    capture_url = f'/play/capture/{channel.id}.m3u8'
+    target = None
+    if fc_player_bridge.ah4c_bridge_active(settings):
+        ah4c_url = (settings.effective_fc_player_bridge_ah4c_url() or '').strip().rstrip('/')
+        target = _ah4c_play_url(channel, ah4c_url)
+        if settings.ah4c_capture_fallover and capturable:
+            from ..ah4c_routing import claim_tuner
+            if not claim_tuner(ah4c_url, f'{source_name}:{channel.source_channel_id}'):
+                target = capture_url
+    elif fc_player_bridge.adbtuner_bridge_active(settings):
+        # ADBTuner's source list carries every match (with_drm_matches), and it
+        # re-reads that list when asked for a key it doesn't know yet.
+        from ..adbtuner import stream_url as _adbtuner_stream_url
+        from ..generators.m3u import _tvg_id
+        target = _adbtuner_stream_url(settings.effective_adbtuner_url(), settings.adbtuner_list_id,
+                                      _tvg_id(channel))
+    elif fc_player_bridge.hdmi_bridge_active(settings):
+        target = f'/play/fc-player/{source_name}/{_url_quote(channel.source_channel_id, safe="")}.m3u8'
+    elif capturable:
+        target = capture_url
+    elif settings.bridge_enabled and settings.prismcast_capture_configured():
+        target = f'/play/prismcast/{channel.id}.ts'
+    if not target:
+        logger.warning('[play] %s/%s is Widevine and no bridge is set up',
+                       source_name, channel.source_channel_id)
+        message = 'This match is Widevine-protected and needs a DRM bridge (Settings > Bridge).'
+        return Response(message + '\n', status=503, mimetype='text/plain',
+                        headers={'X-FastChannels-Error': message})
+    logger.info('[play] %s/%s is Widevine -> %s', source_name, channel.source_channel_id, target.split('?')[0])
+    return redirect(target, 302)
 
 
 def _capture_can_take(channel, source_name: str) -> bool:
@@ -4249,7 +4352,7 @@ def prismcast_bridge_ts(channel_id):
     """
     from ..models import AppSettings
     from ..generators.m3u import _prismcast_bridge_url
-    channel = Channel.query.get_or_404(channel_id)
+    channel = channel_for_keyed_id(channel_id)
     settings = AppSettings.get()
     prismcast_url = (settings.effective_prismcast_url() or '').strip().rstrip('/')
     if not settings.prismcast_capture_configured():
@@ -4281,7 +4384,7 @@ def watch(channel_id):
         qs['_v'] = '3'
         from urllib.parse import urlencode as _urlencode
         return redirect(f'{request.path}?{_urlencode(qs)}', 302)
-    channel = Channel.query.get_or_404(channel_id)
+    channel = channel_for_keyed_id(channel_id)
     info = _get_playback_info(channel, fast_mode=False, browser=True)
     settings = AppSettings.get()
     max_height = int(settings.prismcast_max_height or 0)

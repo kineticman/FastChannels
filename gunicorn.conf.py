@@ -113,6 +113,8 @@ _SUCCESS_SUPPRESS_PATTERNS = (
 # variant and a segment every few seconds per viewer; the tune still logs.
 # Plex's playlist proxy (the ad-break segment fix) refreshes a variant every
 # ~2-3s per viewer; the tune still shows as the app's [play] request line.
+# beIN's playlists all come through the proxy: a video and an audio variant every
+# ~2s per viewer; the tune still shows as the app's [play] request line.
 _SUCCESS_SUPPRESS_RE = re.compile(
     r'(?:GET|HEAD) /play/directv/browser-asset\?url=|(?:GET|HEAD) /play/dazn_tve/[^/]+/seg/'
     r'|(?:GET|HEAD) /play/vix/[^/]+/(?:seg\?|browser\.mpd\?s=)'
@@ -121,6 +123,7 @@ _SUCCESS_SUPPRESS_RE = re.compile(
     r'|(?:GET|HEAD) /play/free_networks/[^/]+/(?:variant\.m3u8|browser\.(?:m3u8|ts))\?url='
     r'|(?:GET|HEAD) /play/pluto/variant\?'
     r'|(?:GET|HEAD) /play/plex/playlist/[0-9a-f]+\.m3u8'
+    r'|(?:GET|HEAD) /play/bein_connect/[^/ ]+/variant\.m3u8\?'
     r'|(?:GET|HEAD) /play/[^/ ]+/[^/ ]+/relay\?')
 _DASH_RE = re.compile(r'(?:GET|HEAD) /play/(amazon_prime_free|amazon_sports|cox|philo|sling|pbs|vidaa|fubo|dazn_tve|cnn_tve|hulu_live)/[^/]+/dash\.mpd')
 # DirecTV/cox use path-form license URLs (/license/<id>), while vidaa/fubo/sling use

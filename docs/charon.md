@@ -49,7 +49,7 @@ Charon sends MPEG-TS, so its Channels DVR sources are **MPEG-TS** sources. The
 
 - **Charon** tab: the feed's DRM channels only. Add it *as well as* the
   standard playlist.
-- **Add whole feed as one source** (feeds in mixed guide mode): standard and
+- **Add whole feed as one source** (feeds with one mixed playlist): standard and
   DRM channels in one source. Standard channels play straight from their
   streams; DRM channels go through Charon when tuned.
 

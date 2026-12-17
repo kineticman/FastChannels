@@ -504,7 +504,8 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
     preview_url = None
     needs_detection = False
 
-    if stream_type == 'page' and ch.source and ch.source.name == 'custom':
+    from ..capture.pageurl import is_page_channel
+    if is_page_channel(ch):
         # A web page recorded by Built-in Capture: the preview is the capture's HLS.
         preview_url = f'/play/capture/{ch.id}.m3u8'
         stream_type = 'hls'
@@ -675,6 +676,9 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
         from urllib.parse import quote as _quote
         _enc = _quote(ch.source_channel_id, safe='')
         preview_url = f'/play/{ch.source.name}/{_enc}/proxy.m3u8'
+        # beIN's proxy serves M3U clients too; ask it to relay segments as well.
+        if ch.source.name == 'bein_connect':
+            preview_url += '?browser=1'
 
     # Free Networks channels on CDNs whose CORS admits only their own site
     # (Network.browser_relay_hosts): relay the preview's playlists and segments.
@@ -742,10 +746,13 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
             and (ch.stream_type or '').lower() == 'dash'):
         from urllib.parse import quote as _quote
         preview_url = f'/play/sportsnet_pittsburgh_tve/{_quote(ch.source_channel_id, safe="")}/dash.mpd'
-    if (ch.source and ch.source.name == 'paramount' and ch.source_channel_id
-            and (ch.stream_type or '').lower() == 'dash'):
-        from urllib.parse import quote as _quote
-        preview_url = f'/play/paramount/{_quote(ch.source_channel_id, safe="")}/dash.mpd'
+    if ch.source and ch.source.name == 'paramount' and ch.source_channel_id:
+        from ..scrapers.paramount import channel_is_drm_event
+        # A match is stored as HLS and can turn out to be Widevine DASH.
+        if (ch.stream_type or '').lower() == 'dash' or channel_is_drm_event(ch):
+            from urllib.parse import quote as _quote
+            preview_url = f'/play/paramount/{_quote(ch.source_channel_id, safe="")}/dash.mpd'
+            playback_mode = stream_type = 'dash'
     if ch.source and ch.source.name == 'vix' and ch.source_channel_id:
         from urllib.parse import quote as _quote
         # A browser can't fetch ViX's segments (CORS is vix.com-only), so the

@@ -1,9 +1,10 @@
 """SQL predicates for exact tags stored as comma-separated channel text."""
 
-from sqlalchemy import func, literal, or_
+from sqlalchemy import and_, func, literal, or_
 
 from .models import Channel
 from .scrapers.base import EVENT_CHANNEL_TAG
+from .sports import UNKNOWN_SPORT
 
 EVENT_RETIRED_REASON = 'Event ended'
 EVENT_MISSING_REASON = 'Event missing from playlist'
@@ -30,10 +31,22 @@ def event_filter_clause(value):
     return None
 
 
+def sport_filter_clause(sport):
+    """The Channels page's Sport filter: one sport, or UNKNOWN_SPORT for the
+    events that have none (non-event channels never have a sport)."""
+    if sport == UNKNOWN_SPORT:
+        return and_(event_channel_clause(), func.coalesce(Channel.sport, '') == '')
+    return Channel.sport == sport
+
+
 def event_sport_clause(sports):
     """A feed's sports narrow its events only: an event matches when its sport
-    is one of these, and a channel that isn't an event is left to the other
-    filters. None when no sport is chosen."""
+    is one of these, or it has none and UNKNOWN_SPORT is among them. A channel
+    that isn't an event is left to the other filters. None when no sport is
+    chosen."""
     if not sports:
         return None
-    return or_(~event_channel_clause(), Channel.sport.in_(sports))
+    clauses = [~event_channel_clause(), Channel.sport.in_([s for s in sports if s != UNKNOWN_SPORT])]
+    if UNKNOWN_SPORT in sports:
+        clauses.append(func.coalesce(Channel.sport, '') == '')
+    return or_(*clauses)

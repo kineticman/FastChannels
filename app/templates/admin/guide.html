@@ -536,7 +536,7 @@
         <select name="source_id" onchange="this.form.submit()" aria-label="Source">
           <option value="">All Sources</option>
           {% for src in sources %}
-          <option value="{{ src.id }}"{% if source_id == src.id %} selected{% endif %}>{{ src.display_name }}</option>
+          <option value="{{ src.id }}"{% if source_id == src.id %} selected{% endif %}>{{ src.ui_name or src.display_name }}</option>
           {% endfor %}
         </select>
         {% if networks %}

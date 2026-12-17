@@ -483,6 +483,10 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
                 conn.execute(text(
                     "ALTER TABLE app_settings ADD COLUMN migration_025_done BOOLEAN NOT NULL DEFAULT 0"
                 ))
+            if "user_disabled_repair_done" not in cols:
+                conn.execute(text(
+                    "ALTER TABLE app_settings ADD COLUMN user_disabled_repair_done BOOLEAN NOT NULL DEFAULT 0"
+                ))
             if "gracenote_contribution_url" not in cols:
                 conn.execute(text(
                     "ALTER TABLE app_settings ADD COLUMN gracenote_contribution_url TEXT"
@@ -855,6 +859,33 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
                 conn.execute(text(
                     "ALTER TABLE channels ADD COLUMN review_state VARCHAR(16) NOT NULL DEFAULT 'approved'"
                 ))
+            if "user_disabled" not in ch_cols:
+                conn.execute(text(
+                    "ALTER TABLE channels ADD COLUMN user_disabled BOOLEAN NOT NULL DEFAULT 0"
+                ))
+                # Off, still live upstream, reviewed and with no reason: only the
+                # user leaves a channel like that.
+                conn.execute(text(
+                    "UPDATE channels SET user_disabled = 1 WHERE is_enabled = 0 "
+                    "AND is_active = 1 AND disable_reason IS NULL AND review_state = 'approved'"
+                ))
+            # One-time repair for installs that already had user_disabled: until
+            # 7ca28dbb, "keep disabled" at review left a channel off without the
+            # mark, so automatic recovery could turn it on later. Every automatic
+            # disable records a reason and review holds are 'pending', so off with
+            # no reason is still only the user's doing. Inactive rows count too: a
+            # channel the user turned off keeps that choice when it comes back.
+            _udr = conn.execute(text(
+                "SELECT user_disabled_repair_done FROM app_settings WHERE id = 1"
+            )).fetchone() if "app_settings" in tables else None
+            if _udr is not None and not _udr[0]:
+                _udr_marked = conn.execute(text(
+                    "UPDATE channels SET user_disabled = 1 WHERE user_disabled = 0 AND is_enabled = 0 "
+                    "AND disable_reason IS NULL AND review_state = 'approved'"
+                )).rowcount
+                _mark_migration_done(conn, "user_disabled_repair_done")
+                if _udr_marked:
+                    logger.info("Marked %d channel(s) turned off by the user as user-disabled", _udr_marked)
             if "first_seen_at" not in ch_cols:
                 conn.execute(text(
                     "ALTER TABLE channels ADD COLUMN first_seen_at DATETIME"

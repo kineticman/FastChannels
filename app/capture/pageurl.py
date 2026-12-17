@@ -1,4 +1,5 @@
-"""Which web pages a "page" capture session may load (custom channel type 'page').
+"""Which web pages a "page" capture session may load (custom channel type 'page', or
+a channel of a source whose scraper sets capture_page).
 
 The capture browser runs inside the FastChannels container: it reaches FastChannels
 itself on loopback, and whatever it shows ends up in a stream. So only http(s) pages,
@@ -112,12 +113,28 @@ def check_page_url(url: str) -> str | None:
 
 
 def is_page_channel(channel) -> bool:
-    """A custom channel that is a web page recorded by Built-in Capture."""
-    return bool(channel.source and channel.source.name == 'custom'
-                and (channel.stream_type or '').lower() == 'page')
+    """A web page recorded by Built-in Capture: a custom channel of type 'page', or a
+    channel of a source whose scraper sets capture_page (its stream_url is the page)."""
+    if (channel.stream_type or '').lower() != 'page' or not channel.source:
+        return False
+    return channel.source.name == 'custom' or _page_scraper(channel) is not None
+
+
+def _page_scraper(channel):
+    """The scraper class of a capture_page source, or None (custom channels included:
+    they keep their page settings in custom_headers). Imported here, not at the top:
+    the daemon imports this module and has no scrapers."""
+    if not channel.source or channel.source.name == 'custom':
+        return None
+    from ..scrapers import registry
+    cls = registry.get(channel.source.name)
+    return cls if cls is not None and getattr(cls, 'capture_page', False) else None
 
 
 def page_wait(channel) -> int:
+    cls = _page_scraper(channel)
+    if cls is not None:
+        return clean_wait(getattr(cls, 'capture_page_wait', DEFAULT_WAIT_SECONDS))
     return clean_wait((channel.custom_headers or {}).get('_page_wait'))
 
 
@@ -131,10 +148,16 @@ def clean_wait(value) -> int:
 
 def page_webgl(channel) -> bool:
     """Run on a Chrome with WebGL turned on (see daemon.WEBGL_CHROME_FLAGS)."""
+    cls = _page_scraper(channel)
+    if cls is not None:
+        return bool(getattr(cls, 'capture_page_webgl', False))
     return bool((channel.custom_headers or {}).get('_page_webgl'))
 
 
 def page_clicks(channel) -> list[str]:
+    cls = _page_scraper(channel)
+    if cls is not None:
+        return clean_clicks(list(getattr(cls, 'capture_page_clicks', ())))
     return clean_clicks((channel.custom_headers or {}).get('_page_clicks'))
 
 

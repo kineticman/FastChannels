@@ -272,7 +272,9 @@ def inactive_channel_count_global():
     by_source = defaultdict(list)
     for ch, source_name in rows:
         by_source[source_name].append({
+            'id': ch.id,
             'name': ch.name,
+            'is_enabled': bool(ch.is_enabled),
             'last_seen_at': ch.last_seen_at.isoformat() if ch.last_seen_at else None,
         })
     breakdown = [
@@ -285,13 +287,19 @@ def inactive_channel_count_global():
 @sources_bp.route('/channels/delete-inactive', methods=['POST'])
 def delete_inactive_channels_global():
     from datetime import timedelta
-    days = int((request.get_json() or {}).get('days', 14))
+    body = request.get_json() or {}
+    days = int(body.get('days', 14))
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     ids = [row[0] for row in Channel.query.filter(
         Channel.is_active == False,
         Channel.scrape_pinned == False,
         db.or_(Channel.last_seen_at == None, Channel.last_seen_at < cutoff),
     ).with_entities(Channel.id).all()]
+    if 'ids' in body:
+        # The modal's selection. It can only narrow what is eligible, and an
+        # empty selection deletes nothing.
+        selected = set(body['ids'] or [])
+        ids = [i for i in ids if i in selected]
     _delete_channels_in_batches(ids)
     return jsonify({'deleted': len(ids), 'days': days})
 
@@ -527,6 +535,10 @@ def get_source_config(source_id):
                          **_espn_tve_info(saved)}
     if source.name == 'amazon_sports':
         extra['amazon_sports'] = _amazon_sports_info(saved)
+    if source.name == 'amazon_prime_free':
+        signed_in = bool((saved.get('cookie_header') or '').strip())
+        extra['amazon'] = {'signed_in': signed_in,
+                           'signed_in_at': saved.get('signed_in_at') if signed_in else None}
     if source.name == 'nfl':
         extra['nfl'] = _nfl_signin_info(saved)
     if source.name == 'cbs_sports':
@@ -543,7 +555,16 @@ def get_source_config(source_id):
         extra['hbomax'] = {'signed_in': bool(jar.get('cookies')),
                            'email': saved.get('email'),
                            'signed_in_at': saved.get('cookie_jar_captured_at'),
-                           'signin_error': saved.get('signin_error')}
+                           'signin_error': saved.get('signin_error'),
+                           'plan_note': saved.get('plan_note')}
+    if source.name == 'reelz_tve':
+        extra['reelz_tve'] = {
+            'linked':         bool(saved.get('linked_at')),
+            'linked_at':      saved.get('linked_at'),
+            'has_link_token': bool(saved.get('session_link')),
+            'has_subscriber': bool(saved.get('email')),
+            'signin_error':   saved.get('signin_error'),
+        }
     if source.name == 'nsn':
         extra['nsn'] = _nsn_filter_info(source, saved)
     if source.name == 'mlb':
@@ -1737,6 +1758,97 @@ def clear_fox_one_direct_auth(source_id, kind):
     return jsonify({'status': 'cleared'})
 
 
+# ── REELZ TV-provider link (mint without the captcha) ───────────────────────────
+# Mints the hidden REELZ+ LINK account through Katapy's app API — no reCAPTCHA,
+# no copy-paste of a token URL — then shows the user the activate page/code and
+# waits for them to finish their own TV-provider sign-in there. Entitlement is
+# judged by the live page (ReelzTVEScraper.has_live_access), never the app API.
+
+# Give the poll job a little over its own wait window before RQ reaps it.
+_LINK_POLL_JOB_TIMEOUT = 15 * 60 + 120
+
+
+def _reelz_source_or_400(source_id):
+    source = Source.query.get_or_404(source_id)
+    if source.name != 'reelz_tve':
+        return None, (jsonify({'error': 'not a REELZ source'}), 400)
+    return source, None
+
+
+@sources_bp.route('/sources/<int:source_id>/reelz-link/start', methods=['POST'])
+def reelz_link_start(source_id):
+    import uuid
+    import redis as _redis
+    from ..scrapers._reelz_katapy import KatapyError
+    from ..scrapers.reelz_tve import (ACTIVATE_PAGE, LINK_STATUS_KEY, ReelzTVEScraper,
+                                      link_status, run_link)
+    from .tasks import get_signin_queue
+
+    source, err = _reelz_source_or_400(source_id)
+    if err:
+        return err
+
+    scraper = ReelzTVEScraper(config=dict(source.config or {}))
+    try:
+        out = scraper.mint_link_account()
+    except KatapyError as exc:
+        return jsonify({'error': str(exc)}), 502
+
+    # mint_link_account mutates the scraper's config in memory; persist those
+    # keys to the source (this runs outside the scrape worker that would flush).
+    cfg = dict(source.config or {})
+    cfg.update(out['config'])
+    for key in ('signin_error', 'signin_error_at'):
+        cfg.pop(key, None)
+    source.config = cfg
+    db.session.commit()
+
+    # The provider link is bound to the device (katapy_device), so a re-setup on
+    # an already-linked device is live at once — report success instead of a code
+    # the user can't use. check_access may adopt a rotated token; persist it.
+    if scraper.check_access():
+        cfg = dict(source.config or {})
+        cfg.update(scraper._pending_config_updates)
+        cfg['linked_at'] = int(_time.time())
+        source.config = cfg
+        db.session.commit()
+        return jsonify({'state': 'success', 'message': 'Already linked — REELZ is ready.'})
+
+    ctx = {'run_id': uuid.uuid4().hex, 'token': out['config']['session_link'],
+           'activate_url': out['activate_url'], 'activation_code': out['activation_code']}
+    status = link_status(ctx, 'waiting',
+                         'Open the link and sign in with your TV provider to finish.')
+    _redis.from_url(current_app.config['REDIS_URL']).setex(LINK_STATUS_KEY, 720, json.dumps(status))
+    get_signin_queue().enqueue(run_link, ctx, job_timeout=_LINK_POLL_JOB_TIMEOUT)
+    # The shared code-link widget shows `url` + `code`: point it at the plain
+    # activate page, which takes the typed code (so the QR/phone path works).
+    return jsonify({**status, 'url': ACTIVATE_PAGE, 'code': out['activation_code']})
+
+
+@sources_bp.route('/sources/<int:source_id>/reelz-link/state')
+def reelz_link_state(source_id):
+    import redis as _redis
+    from ..scrapers.reelz_tve import LINK_STATUS_KEY
+
+    _, err = _reelz_source_or_400(source_id)
+    if err:
+        return err
+    raw = _redis.from_url(current_app.config['REDIS_URL']).get(LINK_STATUS_KEY)
+    return jsonify(json.loads(raw) if raw else {'state': 'idle'})
+
+
+@sources_bp.route('/sources/<int:source_id>/reelz-link/stop', methods=['POST'])
+def reelz_link_stop(source_id):
+    import redis as _redis
+    from ..scrapers.reelz_tve import LINK_STATUS_KEY
+
+    _, err = _reelz_source_or_400(source_id)
+    if err:
+        return err
+    _redis.from_url(current_app.config['REDIS_URL']).delete(LINK_STATUS_KEY)
+    return jsonify({'status': 'stopped'})
+
+
 # ── Amazon auto-login ──────────────────────────────────────────────────────────
 
 @sources_bp.route('/sources/<int:source_id>/amazon-auto-login', methods=['POST'])
@@ -1787,6 +1899,7 @@ def clear_amazon_auth(source_id):
     cfg = dict(source.config or {})
     cfg.pop('cookie_header', None)
     cfg.pop('browser_storage_state', None)
+    cfg.pop('signed_in_at', None)
     source.config = cfg
     SourceCache.query.filter(
         SourceCache.source_id == source.id,
@@ -2666,7 +2779,7 @@ def hbomax_login_start(source_id):
     cfg = source.config or {}
     if not (cfg.get('email') or '').strip() or not cfg.get('password'):
         return jsonify({'error': 'Add your HBO Max email and password first.'}), 400
-    status = _login_status('signing-in', 'Starting the HBO Max sign-in…')
+    status = _login_status('signing-in', 'Starting the HBO Max sign-in…', 'browser')
     _redis.from_url(current_app.config['REDIS_URL']).setex(
         HBOMAX_LOGIN_STATUS_KEY, 420, json.dumps(status))
     get_signin_queue().enqueue('app.scrapers.hbomax_login.run_hbomax_login', source.id, job_timeout=300)
@@ -2707,7 +2820,7 @@ def clear_hbomax_auth(source_id):
     if err:
         return err
     cfg = dict(source.config or {})
-    for key in ('cookie_jar', 'cookie_jar_captured_at', 'signin_error'):
+    for key in ('cookie_jar', 'cookie_jar_captured_at', 'signin_error', 'plan_note'):
         cfg.pop(key, None)
     source.config = cfg
     db.session.commit()
@@ -2971,6 +3084,7 @@ def amazon_auth_status(source_id):
                     cfg = dict(source.config or {})
                     cfg['cookie_header'] = result['cookie_header']
                     cfg['browser_storage_state'] = result['storage_state']
+                    cfg['signed_in_at'] = datetime.now(timezone.utc).isoformat()
                     source.config = cfg
                     db.session.commit()
                     logger.info('[amazon-auth] persisted cookies to source config source_id=%s', source_id)

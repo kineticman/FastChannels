@@ -11,7 +11,7 @@ Sources are grouped the same way as on the **Sources** page. A handful of free s
 | Group | Sources |
 |-------|---------|
 | **Free** | The Roku Channel, Samsung TV Plus, Plex, Xumo Play, LG Channels, Vizio WatchFree+, TCL TV+, Whale TV+, STIRR, FreeLiveSports, Pluto TV, Sling Freestream, Local Now, Vidaa Free TV, ViX, Zeam |
-| **Direct from Networks** (free) | **Free Networks** (over 60 networks that stream on their own sites: DW, NHK, Al Jazeera, Bloomberg, CBS News, NewsNation, CGTN, Yahoo, The CW's FAST lineup, OG Network, Cineverse, Heartland+, Shout! TV, Red Bull TV, sports.tv, the Olympic Channel, TrillerTV, TNA, HSN, QVC, Adult Swim, Bally Sports Live, Hallmark and more), Gray Local News, NCAA, Northeast Sports Network, PBS, C-SPAN |
+| **Direct from Networks** (free) | **Free Networks** (over 60 networks that stream on their own sites: DW, NHK, Al Jazeera, Bloomberg, CBS News, NewsNation, WGN+, KTLA+, PIX11+, CGTN, Yahoo, The CW's FAST lineup, OG Network, Cineverse, Heartland+, Shout! TV, Red Bull TV, sports.tv, the Olympic Channel, TrillerTV, TNA, HSN, QVC, Adult Swim, Bally Sports Live, Hallmark and more), Gray Local News, NCAA, Northeast Sports Network, PBS, C-SPAN |
 | **Free with an account** | Tubi, Amazon Prime Free Channels, FreeCast |
 | **Subscription** | DirecTV Stream, Spectrum, Hulu + Live TV, YouTube TV, Peacock, Fubo, Philo, Frndly TV, ESPN, NFL, CBS, MLB, FOX One, Paramount+, HBO Max, Amazon Sports, B1G+ |
 | **TV provider** (TV Everywhere) | Sign in with your cable or streaming provider: A+E Networks, AMC Networks, SundanceTV, CNN, C-SPAN, DAZN (YES, MSG), Discovery, Disney (ABC, FX, Nat Geo, Disney Channel), FOX, NBCUniversal, Versant (USA, E!, Syfy, CNBC, MS NOW, Golf), Warner Bros. Discovery (TBS, TNT, truTV, TCM), Univision, Tennis Channel, Newsmax, NESN, SportsNet Pittsburgh, Monumental Sports, Altitude, MyOutdoorTV, REELZ, beIN SPORTS (NESN, SportsNet Pittsburgh, Monumental, Altitude and beIN SPORTS also take a direct subscription instead of a provider) |
@@ -57,6 +57,11 @@ services:
     volumes:
       - db_data:/data
       - adb_keys:/root/.android
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
 
 volumes:
@@ -74,6 +79,7 @@ volumes:
 - If you want a specific published version, replace `:latest` with a version tag from the [Releases page](https://github.com/kineticman/FastChannels/releases).
 - Keep the `/data` volume mount so the SQLite database survives container recreation.
 - Keep the `/root/.android` volume mount too: it holds the ADB key the FastChannels Player bridge pairs with your Fire TV / Android TV device. Without it, every container recreate forces you to re-approve the authorization prompt on the TV. Harmless to leave in place even if you never use the bridge.
+- The `logging:` lines cap Docker's log for this container at about 30 MB. Without them Docker keeps every log line until the container is recreated. If you set FastChannels up before this was added, add the lines to your compose file or stack and recreate the container (`docker compose up -d`, or **Update the stack** in Portainer). With `docker run`, add `--log-opt max-size=10m --log-opt max-file=3`.
 
 ## Deploy with Docker
 
@@ -95,6 +101,7 @@ docker run -d \
   -p 5523:5523 \
   -v fastchannels_data:/data \
   -v fastchannels_adb:/root/.android \
+  --log-opt max-size=10m --log-opt max-file=3 \
   --restart unless-stopped \
   ghcr.io/kineticman/fastchannels:latest
 ```
@@ -120,6 +127,11 @@ volumes.
        volumes:
          - fastchannels_data:/data
          - fastchannels_adb:/root/.android
+       logging:
+         driver: json-file
+         options:
+           max-size: "10m"
+           max-file: "3"
        restart: unless-stopped
 
    volumes:
@@ -227,8 +239,8 @@ A built-in **Default** feed is created automatically and includes all enabled ch
 /feeds/default/epg.xml
 /feeds/sports/m3u
 /feeds/sports/epg.xml
-/feeds/sports/m3u/gracenote    # Channels DVR Gracenote variant
-/feeds/sports/m3u/mixed        # both in one playlist (Guide Mode: mixed)
+/feeds/sports/m3u/gracenote    # Gracenote half of an older split feed (being retired)
+/feeds/sports/m3u/mixed        # Channels DVR: Gracenote and XMLTV channels in one playlist
 /feeds/sports/native/m3u       # every channel on the scraped guide, no Gracenote
 /feeds/sports/native/epg.xml
 ```
@@ -260,7 +272,7 @@ As you set filters, the feed modal shows a live count of matching channels.
 - **Starting number** — where this feed's channel numbers start. Each feed numbers its channels on its own, and a channel keeps its number in that feed. The built-in Default feed and the main `/m3u` playlists share one set of numbers (the ones on the Channels page), starting at 5000 on fresh installs. A locked number (🔒, set on the Channels page) sets the main numbers only: the Default feed and the `/m3u` playlists. Other feeds number that channel like any other. To set a channel's number in one feed, click its number in the feed's channel order and type one (e.g. ESPN 420 in a Sports feed): it's a **feed lock**, kept in that feed through renumbering, reordering, a new starting number and a provider number, and held for the channel while it's out of the feed, until you unlock it (✕). A feed can also list sources to number first (**Source order**): those sources get its lowest numbers, then the rest by source name, channels alphabetical within each. **Sort by category** numbers channels by category instead (A–Z, uncategorized last), then by name. Numbers stay put, so a new order applies to every channel when you renumber the feed.
 - **Program posters** — the guide includes a poster for each program. If your player downloads and stores every one (Jellyfin can), turn off **Include program posters in the guide** under Settings → Feeds & Guide.
 - **Add to Channels DVR** — registers the feed as a custom M3U source in Channels DVR with one click. Configure the DVR server URL in **Settings** first. Re-adding keeps settings you made in the DVR, such as a stream limit.
-- **Guide Mode** (Beta) — *Separate* (the default) gives a standard playlist and a Gracenote playlist, added to Channels DVR as two sources. *Mixed* puts both in one playlist, so the feed is one source. Mixed needs Channels DVR 2026.08.25 or newer; switching doesn't change channel numbers. *Separate* is being retired in favour of *Mixed*; see [docs/gracenote-mixed-guide.md](docs/gracenote-mixed-guide.md).
+- **One mixed playlist**: each feed is a single playlist, added to Channels DVR as one source (needs Channels DVR 2026.08.25 or newer). Feeds still on separate standard and Gracenote playlists keep working and can be switched on the Feeds page; separate playlists are being retired, see [docs/gracenote-mixed-guide.md](docs/gracenote-mixed-guide.md).
 - **Add Native to Channels DVR** — adds the feed's native output as its own source: every channel in the feed, all using FastChannels' scraped guide instead of Gracenote.
 - **Add whole feed as one source** (Beta, mixed feeds with [ah4c](#fastchannels-player) or [Built-in Capture](#built-in-capture-beta)) — one Channels DVR source carrying the feed's regular channels and its bridged DRM channels. Each channel is routed when it's tuned, so it keeps its URL if it starts or stops needing the bridge.
 - **Max Channels** — Channels DVR works best with 750 or fewer channels per source. The feed modal warns you if you're over.
@@ -424,7 +436,7 @@ Gracenote station IDs link channels to Channels DVR's guide database for rich EP
 - **Manual** — you set the ID yourself; a scrape never overwrites it
 - **Off** — the channel is excluded from Gracenote routing entirely
 
-Feeds expose a `/m3u/gracenote` variant that emits Gracenote IDs for Channels DVR. A curated community CSV fills in IDs for sources that don't expose native ones; configure or browse it from **Settings**.
+A feed's `/m3u/mixed` playlist carries these Gracenote IDs to Channels DVR (2026.08.25 or newer); the separate `/m3u/gracenote` playlists are [being retired](docs/gracenote-mixed-guide.md). A curated community CSV fills in IDs for sources that don't expose native ones; configure or browse it from **Settings**.
 
 ### Channel flags
 
@@ -459,7 +471,7 @@ Disabling a source deletes all its channels from the DB. Re-enabling and running
 | C-SPAN | None | **Default off.** Free congressional/public-affairs event streams (floor sessions, hearings, Washington Journal). The 24/7 C-SPAN 1/2/3 networks are a separate [TV provider](#tv-provider-tv-everywhere) source |
 | ViX | None | **Default off.** About 80 free Spanish-language channels (N+ Univision news, telenovelas, movies, comedy, sports). Nearly all are Widevine DRM, so they play through the DRM bridge |
 | Zeam | None | **Default off.** Syncbak's free local-news and FAST service (formerly VUit): about 400 channels across every market. Clear HLS |
-| Free Networks | None | **Default off.** Over 60 networks that stream free on their own websites: news (DW, Al Jazeera, TRT, NHK, Arirang, Bloomberg, CBS News, CGTN in six languages, Yahoo Finance, Scripps, Newsmax, NewsNation, Sky News, KSL and more), faith (EWTN, TBN, CBN, 3ABN), shopping (HSN, QVC), Sinclair's diginets, The CW's FAST lineup, A+E's FAST channels, OG Network (and its partner apps TrueTVplus and Flou TV), Cineverse (with RetroCrush and JoySauce), BeOND TV, Mansa TV, FreeTV (12 Spanish channels), i24NEWS, NWSL+ 24/7, Tastemade, Outside TV, Heartland+ (about 40 channels, including Stingray's), Shout! TV (MST3K, Johnny Carson, Carol Burnett and more), TrillerTV, Bowling TV, Watch AEW, sports.tv (33 sports channels and 32 local news stations), Red Bull TV's nine channels, the Olympic Channel, TNA Wrestling 24/7 and TNA en Español, Cowboy+ Sports, Yahoo Sports, VSiN, SHIFT TV and BEATMAG, JTV, CBS's free Judge Judy, Hot Bench and Car Chase channels, Adult Swim's 24/7 marathon streams, Bally Sports Live and Hallmark's Non-Stop channels. Adult Swim, Bally Sports Live and Hallmark used to be separate sources; upgrading moves their channels into Free Networks with the same channel ids, numbers, settings, play URLs and feed selections. Channels already carried by another network are mostly skipped (BeOND lists all of its own), and each network can be switched off on the source card. Each network is fetched separately, so one outage doesn't affect the others |
+| Free Networks | None | **Default off.** Over 60 networks that stream free on their own websites: news (DW, Al Jazeera, TRT, NHK, Arirang, Bloomberg, CBS News, CGTN in six languages, Yahoo Finance, Scripps, Newsmax, NewsNation, WGN+, KTLA+, PIX11+, Sky News, KSL and more), faith (EWTN, TBN, CBN, 3ABN), shopping (HSN, QVC), Sinclair's diginets, The CW's FAST lineup, A+E's FAST channels, OG Network (and its partner apps TrueTVplus and Flou TV), Cineverse (with RetroCrush and JoySauce), BeOND TV, Mansa TV, FreeTV (12 Spanish channels), i24NEWS, NWSL+ 24/7, Tastemade, Outside TV, Heartland+ (about 40 channels, including Stingray's), Shout! TV (MST3K, Johnny Carson, Carol Burnett and more), TrillerTV, Bowling TV, Watch AEW, sports.tv (33 sports channels and 32 local news stations), Red Bull TV's nine channels, the Olympic Channel, TNA Wrestling 24/7 and TNA en Español, Cowboy+ Sports, Yahoo Sports, VSiN, SHIFT TV and BEATMAG, JTV, CBS's free Judge Judy, Hot Bench and Car Chase channels, Adult Swim's 24/7 marathon streams, Bally Sports Live and Hallmark's Non-Stop channels. Adult Swim, Bally Sports Live and Hallmark used to be separate sources; upgrading moves their channels into Free Networks with the same channel ids, numbers, settings, play URLs and feed selections. Channels already carried by another network are mostly skipped (BeOND lists all of its own), and each network can be switched off on the source card. Each network is fetched separately, so one outage doesn't affect the others |
 | Gray Local News | None | **Default off.** Gray Media's local TV station streams: pick stations from 112 markets on the source card, and each adds its newscast, 24/7 weather and breaking-news channels. InvestigateTV and Local News Live are always included. Clear HLS |
 | NCAA | None | **Default off.** NCAA.com's 16 always-on 24/7 sport channels, plus championship games as [event channels](#event-channels), filtered by sport and division. Clear HLS |
 | Northeast Sports Network | None | **Default off.** Free live New England college and high-school games from nsnsports.net as [event channels](#event-channels), filtered by sport and school. Pay-per-view games are left out. Clear HLS |
@@ -514,7 +526,7 @@ If one source should sign in with a different TV provider than the rest, choose 
 | A+E Networks TVE | A&E, Lifetime, History, FYI and sister networks | **Default off.** No DRM bridge needed |
 | AMC Networks TVE | AMC, BBC America, IFC, WE tv | **Default off.** No DRM bridge needed |
 | SundanceTV | SundanceTV (24/7) | **Default off.** Needs a Sundance account as well as your provider. Clear HLS, no DRM bridge |
-| beIN SPORTS CONNECT | beIN SPORTS and beIN SPORTS XTRA, each in English and Spanish | **Default off.** Signed in with a phone link, or a direct beIN SPORTS CONNECT subscription instead of a provider. Clear HLS, no DRM bridge |
+| beIN SPORTS CONNECT | beIN SPORTS and beIN SPORTS XTRA, each in English and Spanish, plus live match events (next 48 hours) | **Default off.** Signed in with a phone link, or a direct beIN SPORTS CONNECT subscription instead of a provider. Clear HLS, no DRM bridge |
 | CNN TVE | CNN, CNN International, HLN | **Default off.** One sign-in covers all three. DRM bridge |
 | C-SPAN TVE | C-SPAN, C-SPAN2, C-SPAN3 (24/7) | **Default off.** Clear HLS, no DRM bridge |
 | DAZN | DAZN 1, Rally TV, Red Bull TV, Unbeaten, Fubo Sports; YES and MSG | **Default off.** The free channels need a free DAZN account (signed in with a phone link); YES and MSG need a provider that carries them. DRM bridge |
@@ -522,7 +534,7 @@ If one source should sign in with a different TV provider than the rest, choose 
 | Disney TVE | Your local ABC station, Freeform, FX, FXX, FXM, Nat Geo, Nat Geo Wild, Disney Channel, Disney Junior, Disney XD; free ABC News Live | **Default off.** Two provider sign-ins (ABC/FX/Nat Geo and the Disney channels). DRM bridge |
 | FOX TVE | FOX broadcast plus FS1/FS2 | **Default off.** No DRM bridge needed |
 | NBCUniversal TVE | Local NBC/Telemundo affiliate (auto-detected by IP, overridable), Bravo, NBC News NOW, NBC Sports Now, Telemundo and Universo channels; NBC Sports Bay Area, Boston, California and Philadelphia in their markets | **Default off.** DRM bridge |
-| Versant TVE | USA, E!, Syfy, Oxygen (East and West), CNBC, MS NOW, Golf Channel | **Default off.** One sign-in covers all 11. MS NOW can instead use an MS NOW Membership (email and password on the source card). DRM bridge |
+| Versant TVE | USA, E!, Syfy, Oxygen (East and West), CNBC, MS NOW, Golf Channel | **Default off.** One sign-in covers all 11. MS NOW can also use an MS NOW Membership (email and password on the source card) while the other channels keep the TV provider. DRM bridge |
 | Warner Bros. Discovery TVE | TBS, TNT, truTV, TCM East/West | **Default off.** Clear HLS, no DRM bridge |
 | Univision TVE | Univision, UniMás, Galavisión (East and West), TUDN; free N+ Univision 24/7, Zona TUDN, Canal ViX | **Default off.** Clear HLS, no DRM bridge |
 | Tennis Channel TVE | Tennis Channel; free Tennis Channel 2 and Pickleball TV | **Default off.** Tennis Channel plays through the DRM bridge; the free channels are clear |

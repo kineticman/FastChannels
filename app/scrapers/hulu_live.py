@@ -257,7 +257,6 @@ class HuluLiveScraper(BaseScraper):
     display_name = 'Hulu + Live TV'
     source_category = 'premium'
     is_premium = True
-    is_beta = True
     scrape_interval = 360
     epg_quality = 'full'
     license_url = LICENSE_BASE

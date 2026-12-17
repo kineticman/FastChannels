@@ -187,8 +187,18 @@ class HBOMaxScraper(BaseScraper):
                 logger.warning('[hbomax] channel page failed (%s); keeping %d stored channel(s)', e, len(kept))
         events = self._live_events() if self._flag('include_events') else []
         self._events_cache = events
+        # Channels the plan does not include leave the output as filtered (not
+        # as missing upstream), and come back on their own once the plan has them.
+        locked_linear = [ch for ch in linear if ch.get('locked')]
+        linear = [ch for ch in linear if not ch.get('locked')]
+        if locked_linear:
+            logger.info('[hbomax] left out %d HBO channel(s) your plan does not include: %s',
+                        len(locked_linear), ', '.join(ch['name'] for ch in locked_linear))
+        if self._flag('include_channels') and (linear or locked_linear):
+            self._update_config('plan_note', _plan_note(len(locked_linear), len(locked_linear) + len(linear)))
         self.excluded_channel_ids = self._switched_off_ids() | {
-            f'{_EVENT_PREFIX}{edit_id}' for edit_id in self._locked_edit_ids}
+            f'{_EVENT_PREFIX}{edit_id}' for edit_id in self._locked_edit_ids} | {
+            f'{_CHANNEL_PREFIX}{ch["id"]}' for ch in locked_linear}
         out = list(kept)
         for ch in linear:
             out.append(ChannelData(
@@ -441,8 +451,15 @@ class HBOMaxScraper(BaseScraper):
             headers=self._headers({'Content-Type': 'application/json',
                                    **({'x-wbd-session-state': state} if state else {})}),
             json=self._playback_body(edit_id), timeout=25)
+        if not r.ok:
+            # Keep the raw refusal in the log: provider-billed (Philo etc.) plans
+            # may return codes we don't classify yet.
+            logger.warning('[hbomax] playbackInfo refused for %s: HTTP %s code=%r body=%.300s',
+                           edit_id, r.status_code, _err(r), (r.text or '').replace('\n', ' '))
         if r.status_code in (401, 403):
-            # cookie session rejected → drop it so the next sign-in refreshes
+            # Cookie session rejected: flag sign-in needed. The stored jar is
+            # kept (a passing 401 must not sign the user out); signing in again
+            # replaces it.
             if 'anonymous' in _err(r) or r.status_code == 401:
                 logger.warning('[hbomax] session rejected (HTTP %s); re-auth needed', r.status_code)
                 raise self._sign_in_needed()
@@ -515,6 +532,16 @@ def _parse_stream_url(raw_url: str) -> tuple[str, str]:
     return key, edit_id
 
 
+def _plan_note(locked: int, total: int) -> str | None:
+    """The source card's note when the plan leaves out HBO channels."""
+    if not locked:
+        return None
+    which = 'any of the HBO channels' if locked == total else f'{locked} of the {total} HBO channels'
+    return (f"Your HBO Max plan doesn't include {which}. If you get HBO Max through a provider "
+            "(Philo, a TV, mobile or internet plan), check that it's linked to this account at "
+            "hbomax.com. They come back on their own once your plan includes them.")
+
+
 def _locked(edit: dict) -> bool:
     """Whether the schedule marks this edit as outside the account's plan (the
     web site's lock icon)."""
@@ -570,6 +597,8 @@ def _parse_channels(data: dict) -> list[dict]:
             'poster_url': image(x, 'default', 'cover-artwork-horizontal', 'cover-artwork'),
         }
 
+    edits = {x['id']: (x.get('attributes') or {}) for x in inc if x.get('type') == 'edit'}
+
     out = []
     for x in inc:
         if x.get('type') != 'distributionChannel' or not ref(x, 'edit'):
@@ -579,6 +608,8 @@ def _parse_channels(data: dict) -> list[dict]:
             continue
         out.append({
             'id': x['id'], 'name': name, 'edit_id': ref(x, 'edit'),
+            # The site's lock: the account's plan does not include this channel.
+            'locked': _locked(edits.get(ref(x, 'edit')) or {}),
             'logo': image(x, 'cover-artwork-square', 'cover-artwork', 'default'),
             'airings': [v for _, v in sorted(airings.get(x['id'], {}).items())],
         })

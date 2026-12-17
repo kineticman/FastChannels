@@ -107,11 +107,9 @@ def _mixed_guide_unsupported(dvr_url: str):
     push but ignores the Gracenote IDs, leaving those channels with no guide
     and no error anywhere.
 
-    Two cases, both read from /status:
-      * version older than _MIXED_GUIDE_MIN_DVR_VERSION — the feature isn't there;
-      * a new enough version on the stable track — the feature shipped in
-        pre-releases and we can't tell from here whether stable has it yet.
-    The request can carry confirm_mixed=true to push anyway. If /status can't
+    Read from /status: a version older than _MIXED_GUIDE_MIN_DVR_VERSION
+    doesn't have the feature. (Stable builds have carried it since the fall,
+    so the release track no longer matters.) The request can carry confirm_mixed=true to push anyway. If /status can't
     be fetched or has an unfamiliar version string, carry on and let the push
     itself report any connection problem.
     """
@@ -132,10 +130,6 @@ def _mixed_guide_unsupported(dvr_url: str):
                  '2026.08.25 or newer. Gracenote channels in this feed would show no guide. '
                  'Update Channels DVR, or switch this feed back to separate standard + '
                  'Gracenote playlists.')
-    elif status.get('prerelease') is False:
-        error = (f'Channels DVR {version} is on the stable track. Mixed guide sources '
-                 'arrived in the pre-release track and may not be in stable yet; if they '
-                 "aren't, Gracenote channels in this feed will show no guide.")
     else:
         return None
     return jsonify({
@@ -923,7 +917,7 @@ def push_feed_combined_ah4c_to_dvr(feed_id):
         return jsonify({'error': 'ah4c Capture is disabled or not configured. Enable it in Bridge settings.'}), 400
     if (feed.guide_mode or 'split') != 'mixed':
         return jsonify({'error': 'The single playlist needs this feed in mixed guide mode. '
-                                 'Switch Guide Mode to "One mixed playlist" first.'}), 409
+                                 'Switch the feed to one mixed playlist first.'}), 409
     if (blocked := _mixed_guide_unsupported(dvr_url)):
         return blocked
 
@@ -1087,7 +1081,7 @@ def push_feed_combined_capture_to_dvr(feed_id):
         return blocked
     if (feed.guide_mode or 'split') != 'mixed':
         return jsonify({'error': 'The single playlist needs this feed in mixed guide mode. '
-                                 'Switch Guide Mode to "One mixed playlist" first.'}), 409
+                                 'Switch the feed to one mixed playlist first.'}), 409
     if (blocked := _mixed_guide_unsupported(dvr_url)):
         return blocked
 
@@ -2241,6 +2235,7 @@ def _reconcile_drm_bridge_mode() -> None:
     recovered = 0
     intrinsic_flagged = 0
     disabled = 0
+    per_source: dict[str, list[str]] = {}
     for source_name in capable:
         if drm_bridge_mode_for(source_name):
             rows = (Channel.query.join(Source)
@@ -2251,9 +2246,11 @@ def _reconcile_drm_bridge_mode() -> None:
             for ch in rows:
                 ch.requires_drm_bridge = True
                 ch.is_active = True
-                ch.is_enabled = True
+                ch.auto_enable()
                 ch.disable_reason = None
             recovered += len(rows)
+            if rows:
+                per_source.setdefault(source_name, []).append(f'recovered {len(rows)}')
 
             # Also flag intrinsically bridge-only rows without waiting for audit.
             # Most DRM-capable sources only need DASH rows; all-DRM HLS sources such
@@ -2270,6 +2267,8 @@ def _reconcile_drm_bridge_mode() -> None:
                 for ch in intrinsic:
                     ch.requires_drm_bridge = True
                 intrinsic_flagged += len(intrinsic)
+                if intrinsic:
+                    per_source.setdefault(source_name, []).append(f'flagged {len(intrinsic)}')
         else:
             rows = (Channel.query.join(Source)
                     .filter(Source.name == source_name,
@@ -2281,6 +2280,10 @@ def _reconcile_drm_bridge_mode() -> None:
                 ch.is_enabled = False
                 ch.disable_reason = ch.disable_reason or 'DRM'
             disabled += len(rows)
+            if rows:
+                per_source.setdefault(source_name, []).append(f'disabled {len(rows)}')
+    breakdown = '; '.join(f'{name}: {", ".join(parts)}' for name, parts in sorted(per_source.items()))
     logger.info('[drm-bridge] mode reconciled — recovered %d disabled-DRM + flagged %d intrinsic, '
-                'disabled %d no-longer-bridged channel(s)', recovered, intrinsic_flagged, disabled)
+                'disabled %d no-longer-bridged channel(s)%s', recovered, intrinsic_flagged, disabled,
+                f' ({breakdown})' if breakdown else '')
     db.session.flush()

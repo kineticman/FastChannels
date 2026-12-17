@@ -456,6 +456,7 @@ async function saveFcPlayerAh4cSettings() {
   const url = document.getElementById('fc-player-ah4c-url').value.trim();
   if (await saveSettings({fc_player_ah4c_url: url || null}, 'fc-player-ah4c-status')) {
     loadAh4cActivity();
+    loadAh4cPlayerCaptions();
   }
 }
 
@@ -506,7 +507,10 @@ async function loadAdbtunerStatus() {
   const grid = document.getElementById('adbtuner-tuners');
   if (!grid) return;
   const summary = document.getElementById('adbtuner-summary');
+  const problem = document.getElementById('adbtuner-problem');
   summary.textContent = 'Checking…';
+  problem.hidden = true;
+  const warn = (text) => { problem.textContent = text; problem.hidden = false; };
   let data;
   try {
     data = await (await fetch('/api/settings/adbtuner/status')).json();
@@ -515,16 +519,17 @@ async function loadAdbtunerStatus() {
   }
   grid.replaceChildren();
   if (!data.ok) {
-    summary.textContent = data.message || 'Unavailable';
+    summary.textContent = '';
+    warn(data.message || 'Unavailable');
     return;
   }
   const tuners = data.tuners || [];
   const list = data.list;
   let text = `${tuners.length} tuner${tuners.length === 1 ? '' : 's'}`;
-  if (list) text += ` · list ${list.id}: ${list.channel_count} channel${list.channel_count === 1 ? '' : 's'}`;
-  if (list && list.last_fetch_error) text += ` · last fetch failed: ${list.last_fetch_error}`;
-  if (data.list_missing) text += ' · the FastChannels list is gone from ADBTuner: run setup again';
+  if (list) text += ` · ${list.channel_count} channel${list.channel_count === 1 ? '' : 's'} in its FastChannels list`;
   summary.textContent = text;
+  if (data.list_missing) warn('The FastChannels list is gone from ADBTuner: run setup again.');
+  else if (list && list.last_fetch_error) warn(`ADBTuner's last update of the list failed: ${list.last_fetch_error}`);
   if (!tuners.length) {
     const empty = document.createElement('div');
     empty.className = 'fc-devices-empty';
@@ -554,6 +559,86 @@ async function loadAdbtunerStatus() {
 document.addEventListener('DOMContentLoaded', () => {
   const grid = document.getElementById('adbtuner-tuners');
   if (grid && grid.dataset.load) loadAdbtunerStatus();
+});
+
+// ah4c's "Use FastChannels Player captions" switch, read from and saved to ah4c itself.
+function _renderAh4cPlayerCaptions(data) {
+  const block = document.getElementById('ah4c-captions-block');
+  const box = document.getElementById('ah4c-player-captions');
+  const status = document.getElementById('ah4c-captions-status');
+  const warnings = document.getElementById('ah4c-captions-warnings');
+  if (!block) return;
+  if (!data.ok) {
+    // No ah4c URL yet: nothing to show. Unreachable: keep the row, say why.
+    block.hidden = !block.dataset.loaded;
+    box.disabled = true;
+    status.textContent = data.message || 'Could not reach ah4c.';
+    status.className = 'save-status error';
+    return;
+  }
+  block.hidden = false;
+  block.dataset.loaded = '1';
+  status.textContent = '';
+  status.className = 'save-status';
+  box.checked = !!data.enabled;
+  box.disabled = !data.supported;
+  if (!data.supported) {
+    status.textContent = 'Needs ah4c 2026.12.14 or newer.';
+    status.className = 'save-status error';
+  }
+  warnings.replaceChildren();
+  for (const text of data.warnings || []) {
+    const li = document.createElement('li');
+    li.textContent = text;
+    warnings.appendChild(li);
+  }
+  warnings.hidden = !(data.warnings || []).length;
+}
+
+async function loadAh4cPlayerCaptions() {
+  if (!document.getElementById('ah4c-captions-block')) return;
+  let data;
+  try {
+    data = await (await fetch('/api/settings/fc-player/ah4c-captions')).json();
+  } catch (e) {
+    data = {ok: false, message: 'Could not reach ah4c.'};
+  }
+  _renderAh4cPlayerCaptions(data);
+}
+
+async function saveAh4cPlayerCaptions() {
+  const box = document.getElementById('ah4c-player-captions');
+  const status = document.getElementById('ah4c-captions-status');
+  const wanted = box.checked;
+  box.disabled = true;
+  status.textContent = 'Saving…';
+  status.className = 'save-status';
+  let data;
+  try {
+    const response = await fetch('/api/settings/fc-player/ah4c-captions', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({enabled: wanted}),
+    });
+    data = await response.json();
+  } catch (e) {
+    data = {ok: false, message: 'Could not reach ah4c.'};
+  }
+  if (!data.ok) {
+    box.checked = !wanted;
+    box.disabled = false;
+    status.textContent = data.message || 'Could not save.';
+    status.className = 'save-status error';
+    return;
+  }
+  _renderAh4cPlayerCaptions(data);
+  status.textContent = 'Saved in ah4c.';
+  status.className = 'save-status ok';
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const block = document.getElementById('ah4c-captions-block');
+  if (block && block.dataset.load) loadAh4cPlayerCaptions();
 });
 
 async function saveAh4cCaptureFallover() {

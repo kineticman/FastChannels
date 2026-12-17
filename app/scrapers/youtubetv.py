@@ -32,6 +32,31 @@ _CATEGORIES = {
 }
 
 
+_RATING_RE = re.compile(r'TV-(?:Y7(?:-FV)?|Y|G|PG|14|MA)|G|PG|PG-13|R|NC-17|NR')
+_EPISODE_RE = re.compile(r'S(\d+) E(\d+)')
+_DATE_RE = re.compile(r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(?:, \d{4})?')
+
+
+def _airing_info(info: str | None, title: str) -> dict:
+    """ProgramData fields from the line under an airing's title, which is
+    [rating] • [S<n> E<n> or air date] • [episode title], any part optional."""
+    parts = [p.strip() for p in (info or '').split('•') if p.strip()]
+    fields: dict = {}
+    if parts and _RATING_RE.fullmatch(parts[0]):
+        fields['rating'] = parts.pop(0)
+    if parts and (m := _EPISODE_RE.fullmatch(parts[0])):
+        fields['season'], fields['episode'] = int(m[1]), int(m[2])
+        parts.pop(0)
+    elif parts and _DATE_RE.fullmatch(parts[0]):
+        parts.pop(0)                  # mostly has no year, so not an air date we can use
+    name = ' • '.join(parts)
+    # A show with no episode name repeats its own there, sometimes without the
+    # part after the colon.
+    if name and name.casefold() not in (title.casefold(), title.split(':')[0].strip().casefold()):
+        fields['episode_title'] = name
+    return fields
+
+
 def _category(name: str) -> str | None:
     if name in _CATEGORIES:
         return _CATEGORIES[name]
@@ -187,6 +212,7 @@ class YouTubeTVScraper(BaseScraper):
                     end_time=datetime.fromtimestamp(a['end'] / 1000, tz=timezone.utc),
                     description=a.get('description'),
                     poster_url=a.get('image'),
+                    **_airing_info(a.get('info'), a['title']),
                 ))
         logger.info('[youtubetv] %d programs across %d channels', len(programs), len(wanted))
         return programs

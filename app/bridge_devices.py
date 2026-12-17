@@ -148,15 +148,18 @@ def known_devices() -> tuple[list[dict], str | None]:
         entry(hdmi)['roles'].append('Single-port HDMI Capture')
 
     ah4c_error = None
-    try:
-        for idx, ip in fcp.ah4c_tuner_ips():
-            address = normalize_address(ip)
-            if address:
-                entry(address)['roles'].append(f'ah4c tuner {idx}')
-    except fcp.FcPlayerNotConfigured:
-        pass
-    except Exception as e:
-        ah4c_error = f"Couldn't read ah4c's tuner list: {e}"
+    # Only ask ah4c while the method is on: its URL stays saved after it's turned
+    # off, and a stopped ah4c would otherwise put an error on the page.
+    if settings.fc_player_bridge_ah4c_enabled:
+        try:
+            for idx, ip in fcp.ah4c_tuner_ips():
+                address = normalize_address(ip)
+                if address:
+                    entry(address)['roles'].append(f'ah4c tuner {idx}')
+        except fcp.FcPlayerNotConfigured:
+            pass
+        except Exception as e:
+            ah4c_error = f"Couldn't read ah4c's tuner list: {e}"
 
     rows = BridgeDevice.query.order_by(BridgeDevice.last_tuned_at.desc().nullslast()).all()
     for row in rows:

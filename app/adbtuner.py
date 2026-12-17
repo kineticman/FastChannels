@@ -103,6 +103,11 @@ class Client:
         url = f'{self.base_url}/api/v1/{path}'
         try:
             resp = requests.request(method, url, headers=self.headers, json=json, timeout=timeout)
+        except (requests.ConnectionError, requests.Timeout) as e:
+            # Refused, unresolvable or silent: ADBTuner isn't running there. The
+            # urllib3 retry text helps nobody, so leave it out.
+            raise AdbtunerError(f"ADBTuner isn't answering at {self.base_url}. "
+                                'Check that it is running and that the URL is right.') from e
         except requests.RequestException as e:
             raise AdbtunerError(f"Couldn't reach ADBTuner at {self.base_url}: {e}") from e
         if resp.status_code in (401, 403):

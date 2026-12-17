@@ -313,6 +313,7 @@
         // 1080p30 rung would lose to 720p60), and never let ABR pick a 30 fps rung.
         maxHeight: (CAPTURE_MODE && CAPTURE_HEIGHT) ? CAPTURE_HEIGHT : MAX_HEIGHT,
         pinBestVariant: CAPTURE_MODE,
+        streamText: CAPTURE_MODE,
         liveEdgeSync: LIVE_EDGE_SYNC,
         onLiveEdgeSeek: (info) => emitWatchDebug('live-edge-seek', info),
         // fc_player deliberately omits license material, key IDs, and session IDs

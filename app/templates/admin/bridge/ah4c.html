@@ -23,15 +23,30 @@
       <div id="ah4c-tuners-result" class="ah4c-tuners" hidden></div>
     </div>
 
+    <div class="ah4c-block" id="ah4c-captions-block" data-load="{{ '1' if fc_player_ah4c_enabled else '' }}" hidden>
+      <div class="toggle-row">
+        <div class="toggle-row-text">
+          <div class="toggle-row-label">Closed captions</div>
+          <div class="toggle-row-help" id="ah4c-captions-help">ah4c adds FastChannels Player's captions as a CC track you can turn on and off in your DVR. This sets ah4c's own switch and leaves its speech-to-text captions alone. Applies from the next tune.</div>
+        </div>
+        <div class="toggle-row-control"><label class="toggle-switch"><input type="checkbox" id="ah4c-player-captions" onchange="saveAh4cPlayerCaptions()"><span class="toggle-slider"></span></label></div>
+      </div>
+      <span class="save-status" id="ah4c-captions-status"></span>
+      <ul class="help" id="ah4c-captions-warnings" hidden></ul>
+    </div>
+
     <div class="ah4c-block ah4c-activity">
       <div class="fc-devices-toolbar">
-        <h3 class="bridge-subhead">Tuners <span class="help" id="ah4c-activity-summary">Checking…</span></h3>
+        <h3 class="bridge-subhead">Tuners <span class="help" id="ah4c-activity-summary">{{ 'Checking…' if fc_player_ah4c_enabled else '' }}</span></h3>
         <div class="fc-devices-toolbar-actions">
           <a class="btn btn-secondary" id="ah4c-activity-link" target="_blank" rel="noopener noreferrer" hidden>Open ah4c dashboard</a>
           <button class="btn btn-secondary" onclick="loadAh4cActivity()">Refresh</button>
         </div>
       </div>
-      <div class="fc-devices-grid" id="ah4c-activity-list" aria-live="polite"></div>
+      <div class="fc-devices-grid" id="ah4c-activity-list" aria-live="polite" data-load="{{ '1' if fc_player_ah4c_enabled else '' }}">
+        {%- if not fc_player_ah4c_enabled %}<div class="fc-devices-empty">ah4c is off. Turn it on, or press Refresh, to check its tuners.</div>{% endif -%}
+      </div>
+      <span class="save-status" id="ah4c-tuner-action-status" aria-live="polite"></span>
     </div>
 
     {% if capture_available %}

@@ -86,7 +86,7 @@ class LocalNowScraper(BaseScraper):
 
     Design notes:
     - No network calls in __init__
-    - Bootstraps runtime config from https://localnow.com/
+    - Bootstraps runtime config from https://buzzfeedtv.com/
     - Extracts DSP_TOKEN from __NEXT_DATA__
     - Uses live/epg endpoint for channels + inline programme data
     - Stores opaque internal URI in stream_url and resolves at playback time
@@ -105,7 +105,7 @@ class LocalNowScraper(BaseScraper):
             "DMA",
             field_type="text",
             required=False,
-            help_text="Optional DMA override. Leave blank to auto-discover from Local Now bootstrap.",
+            help_text="Set by the city search. With no city picked, New York is used.",
             default="",
         ),
         ConfigField(
@@ -113,13 +113,13 @@ class LocalNowScraper(BaseScraper):
             "Market",
             field_type="text",
             required=False,
-            help_text="Optional market override such as ohColumbus,pbs-wosu. Leave blank to auto-discover.",
+            help_text="Set by the city search, for example ohColumbus,pbs-wosu. With no city picked, New York is used.",
             default="",
         ),
     ]
 
-    HOME_URL = "https://localnow.com/"
-    CHANNELS_PAGE_URL = "https://localnow.com/channels"
+    HOME_URL = "https://buzzfeedtv.com/"
+    CHANNELS_PAGE_URL = "https://buzzfeedtv.com/channels"
     GEO_BLOCK_MESSAGE = (
         "Local Now is US-only and this server's IP appears to be outside the US — "
         "the homepage returned no runtime config. Connect through a US VPN/proxy to "
@@ -136,8 +136,8 @@ class LocalNowScraper(BaseScraper):
         self.session.headers.update(
             {
                 "Accept": "application/json, text/plain, */*",
-                "Origin": "https://localnow.com",
-                "Referer": "https://localnow.com/",
+                "Origin": "https://buzzfeedtv.com",
+                "Referer": "https://buzzfeedtv.com/",
                 "User-Agent": (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                     "AppleWebKit/537.36 (KHTML, like Gecko) "

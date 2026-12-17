@@ -911,7 +911,8 @@ def m3u_fc_player_adbtuner_source():
         return _adbtuner_not_configured()
     path = _artifact('master-fc-player-adbtuner-source-m3u', ext='m3u')
     if path is None:
-        return Response(generate_fc_player_m3u({}, base_url=public_base_url(), gracenote=None),
+        return Response(generate_fc_player_m3u({}, base_url=public_base_url(), gracenote=None,
+                                               with_drm_matches=True),
                         mimetype='application/x-mpegurl')
     return _send_feed_artifact(path, mimetype='application/x-mpegurl',
                                download_name='fastchannels-adbtuner-source.m3u')

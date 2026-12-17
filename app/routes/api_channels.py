@@ -290,10 +290,13 @@ def update_channel(channel_id):
         # 'pending' marker so it leaves the "Needs review" filter.
         if 'is_enabled' in data:
             ch.review_state = 'approved'
+            ch.set_user_enabled(data['is_enabled'])
             if data['is_enabled'] is False and ch.disable_reason in AUTO_EVENT_REASONS:
                 ch.disable_reason = None
         if data.get('review_action') == 'keep_disabled':
             ch.review_state = 'approved'
+            if not ch.is_enabled:
+                ch.user_disabled = True   # reviewed and kept off: no automatic re-enable
         if data.get('is_enabled') is True and 'is_active' not in data:
             was_drm_disabled = (ch.disable_reason or '').startswith('DRM')
             if was_drm_disabled:

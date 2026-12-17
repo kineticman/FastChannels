@@ -348,7 +348,9 @@ document.addEventListener('click', (event) => {
 
 document.addEventListener('DOMContentLoaded', () => {
   if (document.getElementById('fc-devices-list')) loadBridgeDevices();
-  if (document.getElementById('ah4c-activity-list')) {
+  // Only while ah4c is on: switched off, its server is likely not running. Refresh still asks.
+  const ah4cList = document.getElementById('ah4c-activity-list');
+  if (ah4cList && ah4cList.dataset.load) {
     loadAh4cActivity();
     setInterval(() => {
       if (!document.hidden) loadAh4cActivity();
@@ -431,6 +433,49 @@ async function loadAh4cActivity() {
       facts.append(label, value);
     }
     if (!facts.children.length) facts.remove();
+    const actions = [];
+    if (tuner.active) actions.push(['release', 'Release']);
+    if (tuner.powercycle) actions.push(['powercycle', 'Power cycle']);
+    if (actions.length) {
+      const row = document.createElement('div');
+      row.className = 'fc-device-actions';
+      for (const [act, text] of actions) {
+        const btn = document.createElement('button');
+        btn.className = 'btn btn-secondary btn-sm';
+        btn.textContent = ah4cTunerBusy.get(tuner.index) === act ? `${text}…` : text;
+        btn.disabled = ah4cTunerBusy.has(tuner.index);
+        btn.addEventListener('click', () => ah4cTunerAction(tuner.index, act, tuner.active));
+        row.appendChild(btn);
+      }
+      card.appendChild(row);
+    }
     list.appendChild(card);
   }
+}
+
+// Release / Power cycle on an ah4c tuner card. The list redraws every 15 s, so
+// the in-flight state lives here and the result goes in the line under the list.
+const ah4cTunerBusy = new Map();
+
+async function ah4cTunerAction(index, act, streaming) {
+  const question = act === 'release'
+    ? `Stop what tuner #${index} is streaming and free it? Anyone watching or recording on it loses the stream.`
+    : `Power cycle tuner #${index}? This cuts power to its streaming device${streaming ? ' and ends what it is streaming' : ''}.`;
+  if (!confirm(question)) return;
+  const status = document.getElementById('ah4c-tuner-action-status');
+  ah4cTunerBusy.set(index, act);
+  status.className = 'save-status';
+  status.textContent = act === 'release' ? `Releasing tuner #${index}…` : `Power cycling tuner #${index}… (can take up to a minute)`;
+  loadAh4cActivity();
+  let data;
+  try {
+    const response = await fetch(`/api/settings/fc-player/ah4c-tuner/${index}/${act}`, {method: 'POST'});
+    data = await response.json();
+  } catch (e) {
+    data = {ok: false, message: 'Could not reach FastChannels.'};
+  }
+  ah4cTunerBusy.delete(index);
+  status.className = `save-status ${data.ok ? 'ok' : 'error'}`;
+  status.textContent = `Tuner #${index}: ${data.message || (data.ok ? 'Done.' : 'Failed.')}`;
+  loadAh4cActivity();
 }

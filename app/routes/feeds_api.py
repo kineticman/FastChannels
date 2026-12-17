@@ -47,6 +47,9 @@ def _safe_flush():
 
 
 GUIDE_MODES = ('split', 'mixed')
+# Split mode is being retired (#122): feeds already on it keep it, but no feed
+# can be put on it.
+_SPLIT_RETIRED_ERROR = 'Separate Gracenote playlists are being retired; use guide_mode "mixed".'
 
 
 def _slugify(text: str) -> str:
@@ -338,6 +341,8 @@ def create_feed():
     guide_mode = data.get('guide_mode') or 'mixed'
     if guide_mode not in GUIDE_MODES:
         return jsonify({'error': 'guide_mode must be "split" or "mixed"'}), 400
+    if guide_mode == 'split':
+        return jsonify({'error': _SPLIT_RETIRED_ERROR}), 400
 
     # Capture baseline overlaps among existing feeds BEFORE adding the new feed,
     # so we can block only on overlaps that the new feed itself introduces.
@@ -399,6 +404,8 @@ def update_feed(feed_id):
 
     if 'guide_mode' in data and data['guide_mode'] not in GUIDE_MODES:
         return jsonify({'error': 'guide_mode must be "split" or "mixed"'}), 400
+    if data.get('guide_mode') == 'split' and (feed.guide_mode or 'split') != 'split':
+        return jsonify({'error': _SPLIT_RETIRED_ERROR}), 400
 
     if feed.slug in SYSTEM_FEED_SLUGS:
         # System feeds only allow the numbering and guide mode to be changed.

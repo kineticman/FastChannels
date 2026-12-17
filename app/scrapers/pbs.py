@@ -36,6 +36,19 @@ _PROFILE_LABELS = {
     "kids-main": "PBS KIDS",
 }
 
+# PBS KIDS (kids-main) isn't a station feed: every station's drm_dash_url lands
+# on one of five national livestream.pbskids.org streams, chosen by time zone, and
+# widevine_license names it (".../license/widevine/est-dash"). Checked 2026-12-15
+# across 17 stations: Central stations get est, Arizona pst. All stations also
+# share one associated_tvss_feed, so the stream comes from the license URL.
+_KIDS_ZONE_LABELS = {
+    "est": "East",
+    "mst": "Mountain",
+    "pst": "Pacific",
+    "akst": "Alaska",
+    "hast": "Hawaii",
+}
+
 _NATIONAL_SECONDARY_PROFILES = frozenset({
     "ga-create",
     "ga-fnx",
@@ -287,20 +300,39 @@ class PBSScraper(BaseScraper):
             return None
         is_drm = not non_drm_url
 
-        dedupe_key = self._dedupe_key(station_id, profile, feed_cid)
+        kids_zone = self._kids_zone(feed) if profile == "kids-main" else None
+        # One channel per national PBS KIDS stream, however many stations it was
+        # picked from: the first station's channel stays, the rest are duplicates.
+        dedupe_key = (f"kids-main:{kids_zone}" if kids_zone
+                      else self._dedupe_key(station_id, profile, feed_cid))
         if dedupe_key in seen:
             return None
         seen.add(dedupe_key)
 
         label = self._profile_label_for(profile)
-        name = f"PBS {label}"
+        if kids_zone:
+            # The call sign stays in the name: community_map_keys reads it back.
+            label = f"{label} {_KIDS_ZONE_LABELS[kids_zone]}"
+        name = label if label.startswith("PBS ") else f"PBS {label}"
         if call_sign and profile.startswith("ga-local-subchannel"):
             derived = (subchannel_labels or {}).get(profile)
             name = f"PBS {call_sign} ({derived})" if derived else f"PBS {call_sign} {label}"
         elif call_sign:
             name = f"{name} ({call_sign})"
 
-        gracenote_id = resolve_gracenote("pbs", lookup_key=self._gracenote_key(call_sign, profile))
+        guide_key = f"pbs:{feed_cid}"
+        if kids_zone:
+            # By stream, not station: the per-station rows all named the East
+            # station (101364), a guide 2-5 hours off for the other streams.
+            gracenote_id = resolve_gracenote("pbs", lookup_key=self._kids_gracenote_key(kids_zone))
+            if kids_zone != "est":
+                # The other streams' schedules differ from East's, so they get their
+                # own guide_key. The change counts as new content on the next scrape,
+                # which re-syncs an auto Gracenote ID even to none, so the old East
+                # ID goes. East keeps its key so its channels aren't flagged.
+                guide_key = f"pbs:kids-{kids_zone}"
+        else:
+            gracenote_id = resolve_gracenote("pbs", lookup_key=self._gracenote_key(call_sign, profile))
 
         return ChannelData(
             source_channel_id=f"{station_id}:{profile}:{feed_cid}",
@@ -311,10 +343,25 @@ class PBSScraper(BaseScraper):
             country="US",
             language="en",
             stream_type="dash" if is_drm else "hls",
-            guide_key=f"pbs:{feed_cid}",
+            guide_key=guide_key,
             tags=["PBS", label] + (["DRM"] if is_drm else []),
             gracenote_id=gracenote_id,
         )
+
+    @staticmethod
+    def _kids_zone(feed: dict) -> str | None:
+        """est/mst/pst/akst/hast: which national PBS KIDS stream a kids-main feed
+        is, from its widevine_license. None if PBS publishes something else."""
+        license_url = (feed.get("widevine_license") or "").strip().rstrip("/")
+        zone = license_url.rsplit("/", 1)[-1].removesuffix("-dash")
+        return zone if zone in _KIDS_ZONE_LABELS else None
+
+    @staticmethod
+    def _kids_gracenote_key(zone: str) -> str:
+        """Community CSV key for a national PBS KIDS stream, e.g. PBS_KIDS_est.
+        Checked 2026-12-15 against PBS's schedules: est is Gracenote 101364, pst
+        112914 (PBSKWST); no station was found for mst, akst or hast."""
+        return f"PBS_KIDS_{zone}"
 
     @staticmethod
     def _gracenote_key(call_sign: str, profile: str) -> str | None:
@@ -344,6 +391,11 @@ class PBSScraper(BaseScraper):
             return []
         _station_id, profile, _feed_cid = parts
         name = channel.name or ""
+        if profile == "kids-main":
+            # "PBS KIDS Pacific (KQED)": the stream's label, put there by _build_channel.
+            for zone, zone_label in _KIDS_ZONE_LABELS.items():
+                if name.startswith(f"PBS KIDS {zone_label} "):
+                    return [cls._kids_gracenote_key(zone)]
         pattern = cls._LOCAL_SUBCHANNEL_NAME_RE if profile.startswith("ga-local-subchannel") else cls._TRAILING_CALLSIGN_RE
         match = pattern.search(name)
         if not match:
@@ -387,25 +439,41 @@ class PBSScraper(BaseScraper):
         logger.info("[%s] %d EPG entries", self.source_name, len(programs))
         return programs
 
-    def resolve(self, raw_url: str) -> str:
-        parsed = self._parse_opaque(raw_url)
-        if not parsed:
-            return raw_url
-        station_id, profile, feed_cid = parsed
+    def _feed_urls(self, station_id: str, profile: str, feed_cid: str) -> tuple[str, str]:
+        """(non_drm_url, drm_dash_url) of one station feed, either possibly ''."""
         station = self._station(station_id)
         attrs = station.get("attributes") or {}
         for feed in attrs.get("livestream_feeds") or []:
             candidate_profile = (feed.get("profile") or "").strip()
             candidate_cid = (feed.get("associated_tvss_feed") or feed.get("cid") or candidate_profile).strip()
             if candidate_profile == profile and candidate_cid == feed_cid:
-                non_drm_url = (feed.get("non_drm_url") or "").strip()
-                if non_drm_url:
-                    return non_drm_url
-                drm_dash_url = (feed.get("drm_dash_url") or "").strip()
-                if drm_dash_url:
-                    return drm_dash_url
-                raise StreamDeadError(f"PBS feed {profile} for {station_id} no longer exposes a playable URL")
+                return ((feed.get("non_drm_url") or "").strip(),
+                        (feed.get("drm_dash_url") or "").strip())
         raise StreamDeadError(f"PBS feed {profile} not found for {station_id}")
+
+    def resolve(self, raw_url: str) -> str:
+        parsed = self._parse_opaque(raw_url)
+        if not parsed:
+            return raw_url
+        station_id, profile, _feed_cid = parsed
+        non_drm_url, drm_dash_url = self._feed_urls(*parsed)
+        if non_drm_url or drm_dash_url:
+            return non_drm_url or drm_dash_url
+        raise StreamDeadError(f"PBS feed {profile} for {station_id} no longer exposes a playable URL")
+
+    def resolve_dash(self, raw_url: str) -> str:
+        """The DRM DASH manifest of a channel scraped as DRM (stream_type 'dash'),
+        for /play/pbs/<id>/dash.mpd. resolve() prefers the clear HLS URL, which
+        that route can't serve as a manifest, so a feed that gains a clear stream
+        keeps playing as DASH until the next scrape turns it into an HLS channel."""
+        parsed = self._parse_opaque(raw_url)
+        if not parsed:
+            return raw_url
+        station_id, profile, _feed_cid = parsed
+        _non_drm_url, drm_dash_url = self._feed_urls(*parsed)
+        if drm_dash_url:
+            return drm_dash_url
+        raise StreamDeadError(f"PBS feed {profile} for {station_id} no longer has a DRM DASH stream")
 
     def audit_resolve(self, raw_url: str) -> str:
         return self.resolve(raw_url)
@@ -514,9 +582,13 @@ class PBSScraper(BaseScraper):
             has_drm = bool((feed.get("drm_dash_url") or "").strip())
             if not has_clear and not has_drm:
                 continue
+            label = self._profile_label_for(profile)
+            kids_zone = self._kids_zone(feed) if profile == "kids-main" else None
+            if kids_zone:
+                label = f"{label} {_KIDS_ZONE_LABELS[kids_zone]}"
             feeds_out.append({
                 "profile": profile,
-                "label": self._profile_label_for(profile),
+                "label": label,
                 "type": "clear" if has_clear else "drm",
             })
         return {"feeds": feeds_out, "already_curated": station_id in _DEFAULT_STATIONS}
