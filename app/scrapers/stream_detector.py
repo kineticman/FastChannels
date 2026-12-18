@@ -778,7 +778,12 @@ class StreamDetector:
         # should take precedence over generic m3u8 URLs baked into the page HTML
         # (e.g. related-story clips that are VOD, not the actual live feed).
         _priority_hls: list[str] = []
-        for _c in self._extract_nexstar_anvato_live_candidates(session, url, text):
+        _nexstar = self._extract_nexstar_anvato_live_candidates(session, url, text)
+        if not _nexstar and 'nexstarVideoPluginSettings' in text:
+            # A Nexstar page whose HTML leaves the player out (FOX 8 when the
+            # retry gets past its bot check); the WordPress copy has it.
+            _nexstar = self._extract_nexstar_wordpress_candidates(session, url)
+        for _c in _nexstar:
             if _c not in _priority_hls:
                 _priority_hls.append(_c)
                 self._candidate_resolvers.setdefault(_c, 'nexstar anvato live')
@@ -1031,7 +1036,7 @@ class StreamDetector:
         try:
             response = session.get(
                 f'https://{parts.hostname}/wp-json/wp/v2/pages',
-                params={'slug': slug, '_fields': 'content'},
+                params={'slug': slug, '_fields': 'link,content'},
                 timeout=self.TIMEOUT,
             )
             if not response.ok:
@@ -1040,9 +1045,17 @@ class StreamDetector:
         except (ValueError, requests.RequestException) as exc:
             logger.debug('[detector] Nexstar WordPress lookup failed: %s', exc)
             return []
-        if not isinstance(pages, list) or not pages or not isinstance(pages[0], dict):
+        if not isinstance(pages, list):
             return []
-        content = pages[0].get('content')
+        pages = [p for p in pages if isinstance(p, dict)]
+        if not pages:
+            return []
+        # Pages under different parents can share a slug (KRQE has
+        # /live-stream/ and /contact/live-stream/): take the one at this path.
+        wanted = parts.path.rstrip('/')
+        page = next((p for p in pages
+                     if urlsplit(str(p.get('link') or '')).path.rstrip('/') == wanted), pages[0])
+        content = page.get('content')
         rendered = content.get('rendered') if isinstance(content, dict) else None
         if not isinstance(rendered, str) or 'data-nexstar-video=' not in rendered:
             return []
