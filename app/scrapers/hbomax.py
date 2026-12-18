@@ -544,8 +544,10 @@ def _plan_note(locked: int, total: int) -> str | None:
 
 def _locked(edit: dict) -> bool:
     """Whether the schedule marks this edit as outside the account's plan (the
-    web site's lock icon)."""
-    return any(a.get('code') == 'PLAY' and 'PRODUCT_TRANSITION' in (a.get('requirements') or [])
+    web site's lock icon): a plan upgrade (PRODUCT_TRANSITION) or a pay-per-view
+    not bought (TVOD_PURCHASE, labelled "Watch for $<price>"; GH #107)."""
+    return any(a.get('code') == 'PLAY'
+               and {'PRODUCT_TRANSITION', 'TVOD_PURCHASE'} & set(a.get('requirements') or [])
                for a in edit.get('contentActions') or [])
 
 
