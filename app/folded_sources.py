@@ -23,7 +23,9 @@ network key: "adultswim" reads as "free_networks:adultswim", and the feed
 editor writes the prefixed form. "free_networks" alone still means Free
 Networks without the folded networks, which is what saved feeds were made
 with; the editor ticks every network along with it, so a feed made there
-gets all of Free Networks.
+gets all of Free Networks. Free Events' networks are picked the same way,
+"free_events:<network key>"; it has no folded networks, so "free_events"
+alone is all of it.
 
 The channel rows themselves are moved in place by app/schema.py
 (_fold_into_free_networks), keeping their ids and so their numbers, locks,
@@ -79,31 +81,47 @@ def tvg_id(ch) -> str:
 
 
 NETWORK_PREFIX = f'{HOST}:'
+# Sources made of networks a feed can pick one by one, as "<host>:<key>"
+# (a channel's source_channel_id starts with "<key>."). The bare host name
+# picks all of its networks, except Free Networks' folded ones (above).
+NETWORK_HOSTS = (HOST, 'free_events')
 
 
 def network_of(source_name: str | None, source_channel_id: str | None) -> str | None:
-    """The Free Networks network key a channel comes from, or None."""
-    if source_name != HOST or not source_channel_id or '.' not in source_channel_id:
+    """The network key a Free Networks or Free Events channel comes from, or None."""
+    if source_name not in NETWORK_HOSTS or not source_channel_id or '.' not in source_channel_id:
         return None
     return source_channel_id.split('.', 1)[0]
 
 
-def feed_network(name: str | None) -> str | None:
-    """The network key a feed source name picks ("free_networks:<key>", or a
+def feed_pick(name: str | None) -> tuple[str, str] | None:
+    """(host, network key) a feed source name picks ("<host>:<key>", or a
     folded source's old name), or None for a plain source name."""
     name = str(name or '')
-    if name.startswith(NETWORK_PREFIX):
-        return name[len(NETWORK_PREFIX):] or None
-    return name if name in FOLDED else None
+    for host in NETWORK_HOSTS:
+        if name.startswith(f'{host}:'):
+            key = name[len(host) + 1:]
+            return (host, key) if key else None
+    return (HOST, name) if name in FOLDED else None
 
 
-def network_feed_name(key: str) -> str:
-    return f'{NETWORK_PREFIX}{key}'
+def feed_network(name: str | None) -> str | None:
+    """The Free Networks network key a feed source name picks
+    ("free_networks:<key>", or a folded source's old name), or None."""
+    pick = feed_pick(name)
+    return pick[1] if pick and pick[0] == HOST else None
 
 
-def network_display_names() -> dict[str, str]:
-    """network key -> display name, for every Free Networks network."""
-    from .scrapers.free_networks import NETWORKS
+def network_feed_name(key: str, host: str = HOST) -> str:
+    return f'{host}:{key}'
+
+
+def network_display_names(host: str = HOST) -> dict[str, str]:
+    """network key -> display name, for every network of a host source."""
+    if host == 'free_events':
+        from .scrapers.free_events import NETWORKS
+    else:
+        from .scrapers.free_networks import NETWORKS
     return {n.key: (n.name or n.key) for n in NETWORKS}
 
 
@@ -123,19 +141,21 @@ def _prefix(keys):
 def source_clause(names):
     """SQL clause for the channels a feed's source names pick: a source's by
     its name ("free_networks" without the folded networks), a network's by
-    its feed name (feed_network). The query must join Source."""
+    its feed name (feed_pick). The query must join Source."""
     from sqlalchemy import and_, false, not_, or_
     from .models import Source
     names = {str(n) for n in names or [] if n}
-    networks = {k for k in map(feed_network, names) if k}
-    plain = {n for n in names if not feed_network(n)} - {HOST}
+    picks = {p for p in map(feed_pick, names) if p}
+    plain = {n for n in names if not feed_pick(n)} - {HOST}
     parts = []
     if plain:
         parts.append(Source.name.in_(plain))
     if HOST in names:
         parts.append(and_(Source.name == HOST, not_(_prefix(FOLDED))))
-    if networks:
-        parts.append(and_(Source.name == HOST, _prefix(networks)))
+    for host in NETWORK_HOSTS:
+        keys = {k for h, k in picks if h == host}
+        if keys:
+            parts.append(and_(Source.name == host, _prefix(keys)))
     return or_(*parts) if parts else false()
 
 

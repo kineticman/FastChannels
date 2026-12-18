@@ -1112,28 +1112,29 @@
             <input type="checkbox" value="{{ s.name }}" class="src-cb"> {{ s.display_name }}
             <span class="src-count {% if not sc.get('eligible') %}zero{% endif %}">{{ sc.get('eligible', 0) }}</span>
           </label>
-          {% if s.name == 'free_networks' and fn_networks %}
-          <button type="button" class="net-toggle" id="net-toggle" aria-expanded="false" aria-controls="net-panel"
-                  onclick="showNetworks(this.getAttribute('aria-expanded') !== 'true')">{{ fn_networks|length }} networks ▸</button>
+          {% if s.name in net_panels %}
+          <button type="button" class="net-toggle" id="net-toggle-{{ s.name }}" aria-expanded="false" aria-controls="net-panel-{{ s.name }}"
+                  onclick="showNetworks('{{ s.name }}', this.getAttribute('aria-expanded') !== 'true')">{{ net_panels[s.name]|length }} networks ▸</button>
           {% endif %}
           {% endfor %}
         </div>
-        {% if fn_networks %}
-        <div class="net-panel" id="net-panel" hidden>
+        {% for host, panel in net_panels.items() %}
+        {% set host_name = 'Free Networks' if host == 'free_networks' else 'Free Events' %}
+        <div class="net-panel" id="net-panel-{{ host }}" hidden>
           <div class="net-panel-head">
-            <span>Free Networks' networks. Ticking Free Networks ticks them all; pick or leave out any one here.</span>
-            <input type="text" id="net-search" placeholder="Find a network" aria-label="Find a network" oninput="filterNetworks(this.value)">
+            <span>{{ host_name }}' networks. Ticking {{ host_name }} ticks them all; pick or leave out any one here.</span>
+            <input type="text" id="net-search-{{ host }}" placeholder="Find a network" aria-label="Find a network" oninput="filterNetworks('{{ host }}', this.value)">
           </div>
-          <div class="check-group" id="networks-group">
-            {% for n in fn_networks %}
+          <div class="check-group" id="networks-group-{{ host }}">
+            {% for n in panel %}
             <label class="check-item" data-name="{{ n.display|lower }}" {% if not n.eligible %}title="No channels from this network are currently eligible for feeds"{% endif %}>
-              <input type="checkbox" value="{{ n.key }}" data-net="{{ n.net }}" class="net-cb"> {{ n.display }}
+              <input type="checkbox" value="{{ n.key }}" data-net="{{ n.net }}" data-host="{{ host }}" class="net-cb"> {{ n.display }}
               <span class="src-count {% if not n.eligible %}zero{% endif %}">{{ n.eligible }}</span>
             </label>
             {% endfor %}
           </div>
         </div>
-        {% endif %}
+        {% endfor %}
       </div>
       <div class="field">
         <label>Categories</label>
@@ -1416,7 +1417,8 @@ function renderChannelList() {
   if (_allChannels.length > 0) {
     for (const src of activeSources) {
       if (_allChannels.some(ch => matchesSource(ch, src))) continue;
-      if (src === FN && [...activeSources].some(netKey)) continue;  // its networks supply the channels
+      // A host whose networks are picked: they supply the channels.
+      if (NET_HOSTS.includes(src) && [...activeSources].some(n => netPick(n)?.[0] === src)) continue;
       const meta  = SRC_COUNTS[src] || {};
       const label = meta.display || src;
       const hint  = document.createElement('div');
@@ -1906,71 +1908,78 @@ document.querySelectorAll('.src-cb, .cat-cb').forEach(cb => {
   cb.addEventListener('change', () => {
     const prev = cb.dataset.state || '';
     setFilterState(cb, prev === '' ? 'include' : prev === 'include' ? 'exclude' : '');
-    if (cb.value === FN && cb.classList.contains('src-cb')) networksFollowParent();
+    if (NET_HOSTS.includes(cb.value) && cb.classList.contains('src-cb')) networksFollowParent(cb.value);
     renderChannelList();
     schedulePreview();
     markOrderStale();
   });
 });
 
-// ── Free Networks' networks ───────────────────────────────────────────────
-// A network is picked by "free_networks:<key>"; a folded source's old name
-// ("adultswim") means the same network. "free_networks" alone picks its own
-// networks, not the folded ones (app/folded_sources.py), so the chips below
-// turn the visible state into those names: ticking Free Networks ticks every
-// network, and the saved filter picks exactly what the chips show.
+// ── Free Networks' and Free Events' networks ──────────────────────────────
+// A network is picked by "<host>:<key>"; a folded source's old name
+// ("adultswim") means the same Free Networks network. A bare host name picks
+// its own networks (for Free Networks, not the folded ones: see
+// app/folded_sources.py), so the chips below turn the visible state into
+// those names: ticking a host ticks every network of it, and the saved filter
+// picks exactly what the chips show.
 const FN = 'free_networks';
+const NET_HOSTS = {{ net_hosts|tojson }};
 const FOLDED_NETS = new Set({{ folded_networks|tojson }});
-const netCbs = () => [...document.querySelectorAll('.net-cb')];
-const fnState = () => document.querySelector(`.src-cb[value="${FN}"]`)?.dataset.state || '';
+const netCbs = host => [...document.querySelectorAll('.net-cb')].filter(cb => !host || cb.dataset.host === host);
+const hostState = host => document.querySelector(`.src-cb[value="${host}"]`)?.dataset.state || '';
+const isFolded = (host, net) => host === FN && FOLDED_NETS.has(net);
 
-function netKey(name) {  // mirrors folded_sources.feed_network
-  if (name.startsWith(FN + ':')) return name.slice(FN.length + 1) || null;
-  return FOLDED_NETS.has(name) ? name : null;
+function netPick(name) {  // mirrors folded_sources.feed_pick: [host, key] or null
+  for (const h of NET_HOSTS) {
+    if (name.startsWith(h + ':')) { const k = name.slice(h.length + 1); return k ? [h, k] : null; }
+  }
+  return FOLDED_NETS.has(name) ? [FN, name] : null;
 }
 function matchesSource(ch, name) {  // mirrors folded_sources.source_clause
-  const net = netKey(name);
-  if (net) return ch.source_name === FN && ch.network === net;
+  const pick = netPick(name);
+  if (pick) return ch.source_name === pick[0] && ch.network === pick[1];
   if (name === FN) return ch.source_name === FN && !FOLDED_NETS.has(ch.network);
   return ch.source_name === name;
 }
-// Under a ticked Free Networks a network is in or left out; under a left-out
-// one it's out (a feed can't add one back without listing every other source).
+// Under a ticked host a network is in or left out; under a left-out one it's
+// out (a feed can't add one back without listing every other source).
 function setNetState(cb, state) {
   setFilterState(cb, state);
-  cb.disabled = fnState() === 'exclude';
+  cb.disabled = hostState(cb.dataset.host) === 'exclude';
   cb.closest('.check-item').classList.toggle('is-disabled', cb.disabled);
 }
-function networksFollowParent() {
-  const p = fnState();
-  netCbs().forEach(cb => setNetState(cb, p));
+function networksFollowParent(host) {
+  const p = hostState(host);
+  netCbs(host).forEach(cb => setNetState(cb, p));
 }
 netCbs().forEach(cb => cb.addEventListener('change', () => {
   const prev = cb.dataset.state || '';
-  setNetState(cb, fnState() === 'include' ? (prev === 'include' ? 'exclude' : 'include')
+  setNetState(cb, hostState(cb.dataset.host) === 'include' ? (prev === 'include' ? 'exclude' : 'include')
                  : prev === '' ? 'include' : prev === 'include' ? 'exclude' : '');
   renderChannelList();
   schedulePreview();
   markOrderStale();
 }));
 function restoreNetworks(f) {
-  const inc = new Set((f.sources || []).map(netKey).filter(Boolean));
-  const exc = new Set((f.exclude_sources || []).map(netKey).filter(Boolean));
-  const p = fnState();
-  let differs = false;
-  for (const cb of netCbs()) {
-    const net = cb.dataset.net, folded = FOLDED_NETS.has(net);
-    const st = p === 'include' ? (folded ? (inc.has(net) ? 'include' : 'exclude')
-                                         : (exc.has(net) ? 'exclude' : 'include'))
-             : p === 'exclude' ? 'exclude'
-             : inc.has(net) ? 'include' : exc.has(net) ? 'exclude' : '';
-    setNetState(cb, st);
-    if (st !== p) differs = true;
+  for (const host of NET_HOSTS) {
+    const keys = list => new Set((list || []).map(netPick).filter(p => p && p[0] === host).map(p => p[1]));
+    const inc = keys(f.sources), exc = keys(f.exclude_sources);
+    const p = hostState(host);
+    let differs = false;
+    for (const cb of netCbs(host)) {
+      const net = cb.dataset.net, folded = isFolded(host, net);
+      const st = p === 'include' ? (folded ? (inc.has(net) ? 'include' : 'exclude')
+                                           : (exc.has(net) ? 'exclude' : 'include'))
+               : p === 'exclude' ? 'exclude'
+               : inc.has(net) ? 'include' : exc.has(net) ? 'exclude' : '';
+      setNetState(cb, st);
+      if (st !== p) differs = true;
+    }
+    // Open only when a network differs from its host, so nothing saved is hidden.
+    const search = document.getElementById('net-search-' + host);
+    if (search) { search.value = ''; filterNetworks(host, ''); }
+    showNetworks(host, differs);
   }
-  // Open only when a network differs from Free Networks, so nothing saved is hidden.
-  const search = document.getElementById('net-search');
-  if (search) { search.value = ''; filterNetworks(''); }
-  showNetworks(differs);
 }
 // The include / leave-out source names the chips stand for (saved as
 // sources / exclude_sources).
@@ -1980,9 +1989,9 @@ function sourceFilterLists() {
     if (cb.dataset.state === 'include') include.push(cb.value);
     else if (cb.dataset.state === 'exclude') exclude.push(cb.value);
   });
-  const p = fnState();
   for (const cb of netCbs()) {
-    const st = cb.dataset.state || '', folded = FOLDED_NETS.has(cb.dataset.net);
+    const p = hostState(cb.dataset.host);
+    const st = cb.dataset.state || '', folded = isFolded(cb.dataset.host, cb.dataset.net);
     if (p === 'include') {
       if (folded && st === 'include') include.push(cb.value);
       if (!folded && st === 'exclude') exclude.push(cb.value);
@@ -1993,16 +2002,16 @@ function sourceFilterLists() {
   }
   return {include, exclude};
 }
-function showNetworks(open) {
-  const panel = document.getElementById('net-panel'), btn = document.getElementById('net-toggle');
+function showNetworks(host, open) {
+  const panel = document.getElementById('net-panel-' + host), btn = document.getElementById('net-toggle-' + host);
   if (!panel || !btn) return;
   panel.hidden = !open;
   btn.setAttribute('aria-expanded', String(open));
   btn.textContent = btn.textContent.replace(/[▸▾]$/, open ? '▾' : '▸');
 }
-function filterNetworks(q) {
+function filterNetworks(host, q) {
   q = q.trim().toLowerCase();
-  document.querySelectorAll('#networks-group .check-item').forEach(el => {
+  document.querySelectorAll(`#networks-group-${host} .check-item`).forEach(el => {
     el.hidden = !!q && !el.dataset.name.includes(q);
   });
 }

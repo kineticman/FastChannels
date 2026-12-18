@@ -1823,8 +1823,8 @@ def channels_chnum_map():
 def feeds():
     app_settings = AppSettings.get()
     sources    = Source.query.filter_by(is_enabled=True).order_by(func.lower(Source.display_name)).all()
-    # Free Networks' networks are picked in their own panel (fn_networks), by
-    # feed name "free_networks:<key>"; a folded source's old name still means
+    # Free Networks' and Free Events' networks are picked in their own panels
+    # (net_panels), by feed name "<host>:<key>"; a folded source's old name still means
     # its network (app/folded_sources.py). The source order keeps the folded
     # names it always offered.
     order_sources = sources
@@ -1843,9 +1843,9 @@ def feeds():
     def _tally(display, epg_only=False):
         return {'display': display, 'epg_only': bool(epg_only), 'eligible': 0, 'disabled': 0, 'total': 0}
     source_counts = {s.name: _tally(s.display_name or s.name, s.epg_only) for s in sources}
-    net_names = {}
-    if folded_sources.HOST in source_counts:
-        net_names = folded_sources.network_display_names()
+    # host source -> {network key: display name}, for enabled hosts only.
+    net_names = {host: folded_sources.network_display_names(host)
+                 for host in folded_sources.NETWORK_HOSTS if host in source_counts}
     _cnt_rows = db.session.query(
         Source.name, Channel.source_channel_id, Channel.is_active, Channel.is_enabled, Channel.stream_url != None,
         Channel.requires_drm_bridge,
@@ -1854,11 +1854,11 @@ def feeds():
     show_drm = ui_context()['show_drm']
     for name, scid, active, enabled, has_url, bridge in _cnt_rows:
         entries = []
-        net = folded_sources.network_of(name, scid) if net_names else None
+        net = folded_sources.network_of(name, scid) if name in net_names else None
         if net:
-            key = folded_sources.network_feed_name(net)
+            key = folded_sources.network_feed_name(net, name)
             if key not in source_counts:
-                source_counts[key] = _tally(net_names.get(net, net))
+                source_counts[key] = _tally(net_names[name].get(net, net))
             entries.append(source_counts[key])
         if name in source_counts:
             entries.append(source_counts[name])
@@ -1869,27 +1869,34 @@ def feeds():
                     entry['eligible'] += 1
                 else:
                     entry['disabled'] += 1
-    # The networks panel lists networks with channels here, plus any a saved
-    # feed names (under either spelling), so that selection stays visible.
-    # The folded networks are always listed: "free_networks" doesn't cover
-    # them, so a feed holds each by name, and one with no channels today
+    # Each host's networks panel lists networks with channels here, plus any a
+    # saved feed names (under either spelling), so that selection stays visible.
+    # Free Networks' folded networks are always listed: "free_networks" doesn't
+    # cover them, so a feed holds each by name, and one with no channels today
     # must still be saved as ticked or left out for when its channels return.
-    fn_networks = []
-    if net_names:
-        saved = {folded_sources.feed_network(n) for f in feeds
-                 for key in ('sources', 'exclude_sources')
-                 for n in ((f.filters or {}).get(key) or [])} - {None}
-        keys = {folded_sources.feed_network(k) for k, v in source_counts.items()
-                if folded_sources.feed_network(k) and v['total']} | saved | set(folded_sources.FOLDED)
+    saved_picks = {folded_sources.feed_pick(n) for f in feeds
+                   for key in ('sources', 'exclude_sources')
+                   for n in ((f.filters or {}).get(key) or [])} - {None}
+    net_panels = {}
+    for host, names in net_names.items():
+        keys = {k for h, k in (folded_sources.feed_pick(name) or (None, None)
+                               for name, v in source_counts.items() if v['total']) if h == host}
+        keys |= {k for h, k in saved_picks if h == host}
+        if host == folded_sources.HOST:
+            keys |= set(folded_sources.FOLDED)
+        panel = []
         for net in keys:
-            key = folded_sources.network_feed_name(net)
-            source_counts.setdefault(key, _tally(net_names.get(net, net)))
-            fn_networks.append({'key': key, 'net': net, 'display': source_counts[key]['display'],
-                                'eligible': source_counts[key]['eligible']})
-        fn_networks.sort(key=lambda n: n['display'].casefold())
+            key = folded_sources.network_feed_name(net, host)
+            source_counts.setdefault(key, _tally(names.get(net, net)))
+            panel.append({'key': key, 'net': net, 'display': source_counts[key]['display'],
+                          'eligible': source_counts[key]['eligible']})
+        panel.sort(key=lambda n: n['display'].casefold())
+        if panel:
+            net_panels[host] = panel
     # Feed cards show a network pick by its name, under either spelling.
-    source_labels = {k: f"FN · {v['display']}" for k, v in source_counts.items()
-                     if folded_sources.feed_network(k)}
+    _short = {folded_sources.HOST: 'FN', 'free_events': 'FE'}
+    source_labels = {k: f"{_short[pick[0]]} · {v['display']}" for k, v in source_counts.items()
+                     if (pick := folded_sources.feed_pick(k))}
     source_labels.update({k: source_labels.get(folded_sources.network_feed_name(k), k)
                           for k in folded_sources.FOLDED})
     cats = db.session.query(Channel.category)\
@@ -1943,8 +1950,9 @@ def feeds():
     }
     return render_template('admin/feeds.html',
                            feeds=feeds, sources=sources, order_sources=order_sources,
-                           fn_networks=fn_networks, source_labels=source_labels,
+                           net_panels=net_panels, source_labels=source_labels,
                            folded_networks=sorted(folded_sources.FOLDED),
+                           net_hosts=list(folded_sources.NETWORK_HOSTS),
                            categories=categories, languages=languages, countries=countries,
                            sports=sports,
                            base_url=base_url,
