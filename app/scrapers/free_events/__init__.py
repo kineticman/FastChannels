@@ -7,19 +7,23 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 
 from ..base import BaseScraper, ChannelData, ConfigField, ProgramData, StreamDeadError, EVENT_CHANNEL_TAG
-from ._common import Event
-from . import pwhl
+from ._common import Event, EventNotUp
+from . import pwhl, youtube
 
 logger = logging.getLogger(__name__)
 
 NETWORKS = [
     pwhl.PWHL(),
+    *youtube.CHANNELS,
 ]
 _BY_KEY = {n.key: n for n in NETWORKS}
 
 _SCHEME = 'freeevent://'
 _LOOKAHEAD = timedelta(hours=48)
 EVENT_END_GRACE_SECONDS = 3600
+# Streams open a little before the scheduled start; before this, a tune
+# answers "not started" without asking upstream.
+_EARLY_TUNE_SECONDS = 45 * 60
 # Each network's last good event list, used when its fetch fails: a refresh
 # that leaves an event out hides its channel at once (hide_missing_event_channels).
 _LAST_GOOD_CACHE_KEY = 'free_events_last_good'
@@ -45,16 +49,20 @@ def network_name(source_channel_id: str | None) -> str | None:
     return net.name if net else None
 
 
-def parse_url(raw_url: str) -> tuple[str, str, int | None]:
-    """('pwhl', '386', end epoch) from freeevent://pwhl/386?end=1766170800."""
+def parse_url(raw_url: str) -> tuple[str, str, int | None, int | None]:
+    """('pwhl', '386', start epoch, end epoch) from
+    freeevent://pwhl/386?start=1797706800&end=1797716700 (start is optional)."""
     if not raw_url.startswith(_SCHEME):
         raise ValueError(f'bad Free Events stream url: {raw_url}')
     key, _, rest = raw_url[len(_SCHEME):].partition('/')
     ref, _, query = rest.partition('?')
-    m = re.search(r'(?:^|&)end=(\d+)', query)
     if not key or not ref:
         raise ValueError(f'bad Free Events stream url: {raw_url}')
-    return key, ref, int(m.group(1)) if m else None
+
+    def num(name):
+        m = re.search(rf'(?:^|&){name}=(\d+)', query)
+        return int(m.group(1)) if m else None
+    return key, ref, num('start'), num('end')
 
 
 class FreeEventsScraper(BaseScraper):
@@ -76,6 +84,8 @@ class FreeEventsScraper(BaseScraper):
     source_category = 'network'
     is_beta = True
     scrape_interval = 120
+    # YouTube networks make one ~2s lookup per new upcoming stream.
+    phase_timeouts = {'init': 30, 'bootstrap': 60, 'channels': 300, 'epg': 300}
     # Every channel is an event; an upcoming one has no stream to audit.
     stream_audit_enabled = False
     config_schema = [
@@ -129,9 +139,10 @@ class FreeEventsScraper(BaseScraper):
                 source_channel_id=cid,
                 # "<League> - <matchup>", like the other event sources.
                 name=f'{e.league or net.name} - {e.title}'[:256],
-                stream_url=f'{_SCHEME}{net.key}/{e.ref}?end={int(e.end.timestamp())}',
+                stream_url=(f'{_SCHEME}{net.key}/{e.ref}'
+                            f'?start={int(e.start.timestamp())}&end={int(e.end.timestamp())}'),
                 logo_url=e.logo,
-                category='Sports' if e.sport else None,
+                category=e.category or ('Sports' if e.sport else None),
                 stream_type='hls',
                 guide_key=cid,
                 tags=[EVENT_CHANNEL_TAG, net.name, *e.tags],
@@ -161,7 +172,8 @@ class FreeEventsScraper(BaseScraper):
                 end_time=e.end,
                 description=e.description,
                 poster_url=e.poster or e.logo,
-                category=';'.join(x for x in ('Sports Event' if e.sport else None, e.sport, league) if x),
+                category=';'.join(x for x in (('Sports Event', e.sport) if e.sport else (e.category,))
+                                  + (league,) if x),
                 is_live=True,
                 episode_id=f'{net.key}:{e.id}',
             ))
@@ -174,9 +186,11 @@ class FreeEventsScraper(BaseScraper):
         return raw_url
 
     def resolve(self, raw_url: str) -> str:
-        key, ref, end = parse_url(raw_url)
+        key, ref, start, end = parse_url(raw_url)
         if end is not None and time.time() >= end + EVENT_END_GRACE_SECONDS:
             raise StreamDeadError('Free Events: event has ended')
+        if start is not None and time.time() < start - _EARLY_TUNE_SECONDS:
+            raise EventNotUp("Free Events: the event hasn't started yet")
         net = _BY_KEY.get(key)
         if not net:
             raise StreamDeadError(f'Free Events: unknown network {key!r}')

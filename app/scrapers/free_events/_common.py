@@ -28,6 +28,7 @@ class Event:
     ref: str                # what resolve() gets back
     league: str | None = None
     sport: str | None = None
+    category: str | None = None   # channel category; Sports when sport is set
     logo: str | None = None
     poster: str | None = None
     description: str | None = None

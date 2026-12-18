@@ -27,16 +27,15 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from ._common import UA, Event, EventNetwork, EventNotUp, norm
+from .youtube import THUMB, list_streams, resolve_video
 
 logger = logging.getLogger(__name__)
 
 _FEED = 'https://lscluster.hockeytech.com/feed/index.php'
 _KEY = '446521baf8c38984'   # embedded in thepwhl.com's pages
-_YT_STREAMS = 'https://www.youtube.com/@thepwhlofficial/streams'
-_YT_WATCH = 'https://www.youtube.com/watch?v={}'
+_YT_HANDLE = '@thepwhlofficial'
 _LOGO = ('https://res.cloudinary.com/pwhl-low/image/upload/c_pad,w_400,h_400/f_png/'
          'PWHL_Logo_Logotype_Ultra_Violet_cgbt5r')
-_THUMB = 'https://i.ytimg.com/vi/{}/hqdefault.jpg'
 
 _DAYS_AHEAD = 2
 _GAME_LENGTH = timedelta(hours=2, minutes=45)
@@ -48,11 +47,9 @@ VIDEOS_CACHE_KEY = 'free_events_pwhl_videos'   # {game id: {"v": video id | None
 # answers "not started" without asking YouTube (six yt-dlp clients, ~5s).
 _EARLY_TUNE = timedelta(minutes=45)
 _LIST_TTL = 300          # seconds between on-demand Streams-tab reads at tune time
-_RESOLVE_TTL = 600       # a googlevideo manifest URL lasts hours; re-extract every 10 min
 
 _list_lock = threading.Lock()
 _list_cache: tuple[float, list[tuple[str, str, str | None]]] | None = None
-_resolved: dict[str, tuple[float, str]] = {}
 
 
 def _date_words(iso_date: str) -> str:
@@ -85,13 +82,8 @@ def find_video(keys: list[str], videos: list[tuple[str, str, str | None]]) -> st
 
 def list_videos() -> list[tuple[str, str, str | None]]:
     """(video id, title, live_status) from the channel's Streams tab, newest first."""
-    import yt_dlp
-    opts = {'extract_flat': 'in_playlist', 'quiet': True, 'no_warnings': True,
-            'playlistend': 40, 'skip_download': True}
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(_YT_STREAMS, download=False) or {}
-    return [(e['id'], e.get('title') or '', e.get('live_status'))
-            for e in info.get('entries') or [] if e and e.get('id')]
+    entries, _avatar = list_streams(_YT_HANDLE)
+    return [(e['id'], e.get('title') or '', e.get('live_status')) for e in entries]
 
 
 def _list_videos_cached(max_age: int = _LIST_TTL) -> list[tuple[str, str, str | None]]:
@@ -161,7 +153,7 @@ class PWHL(EventNetwork):
             out.append(Event(
                 id=gid, title=f'{visitor} at {home}', start=start, end=end, ref=gid,
                 league='PWHL', sport='Hockey', logo=_LOGO,
-                poster=_THUMB.format(vid) if vid else None,
+                poster=THUMB.format(vid) if vid else None,
                 description=desc, live=status == _STATUS_LIVE,
             ))
         scraper._update_cache(VIDEOS_CACHE_KEY, keep)
@@ -187,14 +179,4 @@ class PWHL(EventNetwork):
         start = ((scraper.cache.get(VIDEOS_CACHE_KEY) or {}).get(ref) or {}).get('start')
         if start and datetime.now(timezone.utc) < datetime.fromtimestamp(start, timezone.utc) - _EARLY_TUNE:
             raise EventNotUp("PWHL: the game hasn't started yet")
-        vid = self._video_for(scraper, ref)
-        hit = _resolved.get(vid)
-        if hit and time.monotonic() - hit[0] < _RESOLVE_TTL:
-            return hit[1]
-        from ..stream_detector import StreamDetector
-        result = StreamDetector().detect(_YT_WATCH.format(vid))
-        if not result.success or not result.stream_url:
-            # Upcoming ("This live event will begin in …"), or YouTube refused.
-            raise EventNotUp(f'PWHL: YouTube stream not playable yet ({result.error or "no stream"})')
-        _resolved[vid] = (time.monotonic(), result.stream_url)
-        return result.stream_url
+        return resolve_video(self._video_for(scraper, ref), 'PWHL')
