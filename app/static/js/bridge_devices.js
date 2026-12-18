@@ -519,6 +519,16 @@ async function loadAh4cActivity() {
     card.querySelector('.fc-device-sub').textContent = tuner.address || 'Device address unavailable';
     card.querySelector('.fc-device-state').textContent = tuner.active ? 'Streaming' : 'Idle';
     const facts = card.querySelector('.fc-device-facts');
+    {
+      // The encoder this stick's HDMI feeds; a tuner without an ENCODERn_URL
+      // runs its CMDn command (a USB capture device, say).
+      const label = document.createElement('dt');
+      label.textContent = 'Encoder';
+      const value = document.createElement('dd');
+      value.textContent = tuner.encoder
+        || `None on the network. ah4c captures this one itself with a command (CMD${tuner.index + 1}), e.g. a USB capture device.`;
+      facts.append(label, value);
+    }
     for (const reader of tuner.readers || []) {
       const label = document.createElement('dt');
       label.textContent = 'Channel';

@@ -44,6 +44,7 @@
           <button class="btn btn-secondary" onclick="loadAh4cActivity()">Refresh</button>
         </div>
       </div>
+      <div class="help">Install or update FastChannels Player on these sticks, and check their auto-sleep, under <a href="#settings-section-devices">Your devices</a>.</div>
       <div class="fc-devices-grid" id="ah4c-activity-list" aria-live="polite" data-load="{{ '1' if fc_player_ah4c_enabled else '' }}">
         {%- if not fc_player_ah4c_enabled %}<div class="fc-devices-empty">ah4c is off. Turn it on, or press Refresh, to check its tuners.</div>{% endif -%}
       </div>

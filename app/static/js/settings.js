@@ -652,7 +652,7 @@ function renderAh4cTuners(tuners) {
   const table = document.createElement('table');
   table.className = 'ah4c-tuners-table';
   const head = table.createTHead().insertRow();
-  ['ah4c tuner', 'TUNERx_IP', 'Authorized in FastChannels', 'Android / Fire OS', 'Sleep disabled', 'FC Player', 'Scripts'].forEach((label) => {
+  ['ah4c tuner', 'TUNERx_IP', 'Encoder', 'Authorized in FastChannels', 'Android / Fire OS', 'Sleep disabled', 'FC Player', 'Scripts'].forEach((label) => {
     const th = document.createElement('th');
     th.textContent = label;
     if (label === 'ah4c tuner') th.title = 'Numbered as in ah4c’s logs, which start at 0: TUNER1_IP is tuner #0.';
@@ -691,6 +691,17 @@ function renderAh4cTuners(tuners) {
     envNote.className = 'ah4c-tuner-note';
     envNote.textContent = 'TUNER' + (t.index + 1) + '_IP';
     ipCell.appendChild(envNote);
+
+    // The encoder this stick's HDMI feeds (ENCODERn_URL); a tuner without one
+    // runs its CMDn command instead (a USB capture device, say).
+    const encCell = row.insertCell();
+    encCell.textContent = t.encoder_url || 'No network encoder';
+    if (t.encoder_url) encCell.className = 'mono';
+    const encNote = document.createElement('div');
+    encNote.className = 'ah4c-tuner-note';
+    encNote.textContent = t.encoder_url ? 'ENCODER' + (t.index + 1) + '_URL'
+      : 'ah4c captures this one itself with a command (CMD' + (t.index + 1) + '), e.g. a USB capture device';
+    encCell.appendChild(encNote);
 
     const [text, cls] = badges[t.state] || ['✕ ' + t.state, 'error'];
     addBadge(row.insertCell(), text, cls, t.message);
