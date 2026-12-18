@@ -11,6 +11,9 @@
 # page_clicks the buttons pressed after that, by text or aria-label. A button
 # that never shows up is skipped. page_webgl=True runs it on a Chrome with
 # WebGL turned on (software, restarted for that session only).
+# ask_location="<hint>" makes the modal ask for a location when adding it; it
+# goes into stream_url's {location} (URL-encoded) and the channel name. Never
+# marked already added, so one channel per place can be added.
 #
 # Community TV: public, educational and government access channels streamed
 # by their own operators (Cablecast and TelVue hosts), found via iptv-org's
@@ -54,6 +57,29 @@ CHANNEL_CATALOG = [
                 "page_clicks": ["Start RetroCast", "Unmute audio"],
                 # Radar and regional maps are Mapbox (WebGL).
                 "page_webgl": True,
+            },
+        ],
+    },
+    {
+        "section": "Free Streams",
+        "network": "WeatherStar 4000+",
+        "channels": [
+            {
+                # Shows nothing until it has a location: the modal asks for one
+                # (ask_location is the field's hint) and puts it in for
+                # {location}. The page geocodes it itself (ArcGIS) on each load;
+                # NWS data, so US only. kiosk hides the controls, wide-enhanced
+                # fills 16:9, mediaPlaying starts the music (capture Chrome
+                # allows autoplay). No buttons to press.
+                "name": "WeatherStar 4000+",
+                "stream_url": "https://weatherstar.netbymatt.com/?kiosk=true&viewMode=wide-enhanced&mediaPlaying=true&latLonQuery={location}",
+                "logo_url": "https://weatherstar.netbymatt.com/images/logos/logo192.png",
+                "category": "News",
+                "language": "en",
+                "note": "Retro local forecast with music (US only), recorded from the web page. Needs Built-in Capture.",
+                "stream_type": "page",
+                "page_wait": 5,
+                "ask_location": "US ZIP code or City, State",
             },
         ],
     },
