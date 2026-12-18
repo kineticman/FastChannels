@@ -22,6 +22,14 @@ and gave up ("tuner lost", forum #4427). Each stored playlist now remembers its
 channel and, for a variant, its BANDWIDTH, so such a reload switches the shared
 playback identity, re-resolves the channel and carries on with the matching
 variant of the new master under the same address.
+
+The new identity is a new ad-insertion session whose EXT-X-MEDIA-SEQUENCE
+numbering differs from the old one, often by about 30 lower. Channels DVR
+treats a lower sequence as a reset ("Playlist reset to a lower sequence") and
+restarts the recording (forum #4468). So each address keeps its own sequence
+going up: a new session is lined up with the old one by the origin segment
+each URL names, or failing that joined at its live edge, and EXT-X-DISCONTINUITY
+marks the join.
 """
 import hashlib
 import json
@@ -52,6 +60,14 @@ _REFRESH_BACKOFF_PREFIX = 'plex:playlist-refresh-failed:'
 _REFRESH_BACKOFF = 30
 _TOKEN_REFUSED = (401, 403, 429)
 _BANDWIDTH_RE = re.compile(r'[:,]BANDWIDTH=(\d+)')
+# Per address: the sequence numbering served so far (see _continue_sequence).
+_SEQ_PREFIX = 'plex:playlist-seq:'
+_SEQ_IDS_KEPT = 16
+_MEDIA_SEQUENCE_RE = re.compile(r'^#EXT-X-MEDIA-SEQUENCE:\s*(\d+)')
+# Tags that belong to the segment after them, not to the playlist header.
+_SEGMENT_TAGS = ('#EXTINF', '#EXT-X-DISCONTINUITY', '#EXT-X-PROGRAM-DATE-TIME', '#EXT-X-KEY',
+                 '#EXT-X-MAP', '#EXT-X-BYTERANGE', '#EXT-X-CUE', '#EXT-X-DATERANGE',
+                 '#EXT-X-GAP', '#EXT-X-SCTE35', '#EXT-OATCLS')
 
 
 def _redis_client():
@@ -155,6 +171,152 @@ def _pick_variant(master_text: str, master_url: str, bandwidth: int | None) -> s
     if bandwidth is None:
         return max(variants)[1]
     return min(variants, key=lambda v: abs(v[0] - bandwidth))[1]
+
+
+def _segment_identity(uri: str, base_url: str) -> str:
+    """What a segment URL shows, the same in every session: Amagi beacon URLs
+    name the origin segment in redirect_url; otherwise the path."""
+    parts = urlsplit(unwrap_plex_segment(urljoin(base_url, uri)))
+    origin = parse_qs(parts.query).get('redirect_url', [''])[0]
+    if origin:
+        return urlsplit(origin).path
+    return parts.path
+
+
+def _is_segment_tag(line: str) -> bool:
+    return line.startswith(_SEGMENT_TAGS) and not line.startswith('#EXT-X-DISCONTINUITY-SEQUENCE')
+
+
+def _continue_sequence(text: str, base_url: str, state: dict | None,
+                       src: str | None = None) -> tuple[str, dict | None]:
+    """Keep EXT-X-MEDIA-SEQUENCE going up across playback-identity switches.
+
+    base_url resolves the segment URIs; src (default base_url) names the
+    upstream session. state is what the last reload of this address left: src,
+    off (added to upstream sequence numbers), ms (the MEDIA-SEQUENCE served),
+    last (the newest sequence served), ids ([identity, sequence] of the newest
+    segments) and disc (the sequence that starts a join, while in the window).
+
+    A new src is lined up with the old one by segment identity: same origin
+    segment, same number. With nothing in common the new live edge becomes
+    last + 1. Either way segments numbered below the last MEDIA-SEQUENCE are
+    dropped and the join is marked with EXT-X-DISCONTINUITY. Returns the
+    playlist to serve and the new state (None for a master or unparsable text).
+    """
+    if '#EXT-X-STREAM-INF' in text or '#EXTINF' not in text:
+        return text, state
+
+    header: list[str] = []
+    segments: list[tuple[list[str], str]] = []   # (tags, uri)
+    tags: list[str] = []
+    raw_ms = 0
+    for line in (l.strip() for l in text.splitlines()):
+        if not line:
+            continue
+        if not line.startswith('#'):
+            segments.append((tags, line))
+            tags = []
+            continue
+        m = _MEDIA_SEQUENCE_RE.match(line)
+        if m:
+            raw_ms = int(m.group(1))
+            continue
+        if _is_segment_tag(line) or segments or tags:
+            # Once segments start every tag stays where it is; those after the
+            # last segment (ENDLIST) end up in the trailer.
+            tags.append(line)
+        else:
+            header.append(line)
+    trailer = tags
+    if not segments:
+        return text, state
+
+    ids = [_segment_identity(uri, base_url) for _, uri in segments]
+    raw_last = raw_ms + len(segments) - 1
+    state = dict(state or {})
+    prev_last = state.get('last')
+    off = state.get('off', 0)
+    disc = state.get('disc')
+
+    src = src or base_url
+    if prev_last is not None and state.get('src') != src:
+        known: dict[str, int] = {}
+        for ident, seq in state.get('ids') or []:
+            known[ident] = seq
+        matched = None
+        for i in range(len(segments) - 1, -1, -1):
+            if ids[i] in known and ids.count(ids[i]) == 1:
+                matched = known[ids[i]] - (raw_ms + i)
+                break
+        if matched is not None and raw_last + matched >= state.get('ms', 0):
+            off = matched
+        else:
+            off = prev_last + 1 - raw_last
+        disc = prev_last + 1
+
+    first_kept = 0
+    floor = state.get('ms')
+    if floor is not None:
+        while first_kept < len(segments) - 1 and raw_ms + first_kept + off < floor:
+            first_kept += 1
+    if floor is not None and raw_ms + first_kept + off < floor:
+        # Even the newest segment is older than what was served (upstream went
+        # back within one session): renumber it to follow on.
+        off = (prev_last if prev_last is not None else floor) + 1 - raw_last
+        disc = off + raw_last
+        first_kept = len(segments) - 1
+
+    # A dropped KEY or MAP still applies to the segments after it.
+    carried: dict[str, str] = {}
+    for seg_tags, _ in segments[:first_kept]:
+        for t in seg_tags:
+            for name in ('#EXT-X-KEY', '#EXT-X-MAP'):
+                if t.startswith(name):
+                    carried[name] = t
+    out = list(header)
+    ms = raw_ms + first_kept + off
+    out.append(f'#EXT-X-MEDIA-SEQUENCE:{ms}')
+    for i in range(first_kept, len(segments)):
+        seg_tags, uri = segments[i]
+        seq = raw_ms + i + off
+        seg_tags = list(seg_tags)
+        if i == first_kept:
+            for name, t in carried.items():
+                if not any(x.startswith(name) for x in seg_tags):
+                    seg_tags.insert(0, t)
+        if seq == disc and '#EXT-X-DISCONTINUITY' not in seg_tags:
+            seg_tags.insert(0, '#EXT-X-DISCONTINUITY')
+        out.extend(seg_tags)
+        out.append(uri)
+    out.extend(trailer)
+
+    newest = raw_last + off
+    recent = [[ids[i], raw_ms + i + off] for i in range(first_kept, len(segments))
+              if ids.count(ids[i]) == 1][-_SEQ_IDS_KEPT:]
+    new_state = {
+        'src': src,
+        'off': off,
+        'ms': ms,
+        'last': max(newest, prev_last) if prev_last is not None else newest,
+        'ids': recent,
+        'disc': disc if disc is not None and disc >= ms else None,
+    }
+    return '\n'.join(out) + '\n', new_state
+
+
+def _load_seq_state(key: str) -> dict | None:
+    try:
+        raw = _redis_client().get(_SEQ_PREFIX + key)
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
+def _store_seq_state(key: str, state: dict) -> None:
+    try:
+        _redis_client().set(_SEQ_PREFIX + key, json.dumps(state), ex=_TTL)
+    except Exception as e:
+        logger.warning('[plex-proxy] could not store sequence state: %s', type(e).__name__)
 
 
 def _fetch(url: str, headers: dict, host: str):
@@ -269,6 +431,9 @@ def plex_playlist(key: str):
     url = entry['u']
     host = urlsplit(url).hostname
     r = _fetch(url, headers, host)
+    # The upstream URL this response belongs to: it changes only when a playback
+    # identity switch points the address at a new session.
+    src = url
     if r is not None and r.status_code in _TOKEN_REFUSED:
         # Logged once below: INFO from _refresh when it recovers, the WARNING
         # further down when it does not.
@@ -281,6 +446,12 @@ def plex_playlist(key: str):
                 latest = None
             if latest and latest['u'] != url:
                 refreshed = _fetch(latest['u'], headers, urlsplit(latest['u']).hostname)
+                src = latest['u']
+        else:
+            try:
+                src = (_load(key) or entry)['u']
+            except Exception:
+                src = refreshed.url
         if refreshed is not None:
             r = refreshed
     if r is None:
@@ -291,5 +462,14 @@ def plex_playlist(key: str):
 
     # Someone is watching Plex: the scheduler holds a due Plex scrape until this lapses.
     note_watching('plex', PlexScraper.hold_scrape_while_watching_minutes)
-    return Response(_rewrite(r.text, r.url, entry.get('c')), mimetype='application/vnd.apple.mpegurl',
+    text = r.text
+    if '#EXT-X-STREAM-INF' not in text:
+        before = _load_seq_state(key)
+        text, after = _continue_sequence(text, r.url, before, src)
+        if after is not None and after != before:
+            if before and before.get('src') != after['src'] and before.get('last') is not None:
+                logger.info('[plex-proxy] new session joined at sequence %s (offset %+d)',
+                            after['disc'] if after['disc'] is not None else after['ms'], after['off'])
+            _store_seq_state(key, after)
+    return Response(_rewrite(text, r.url, entry.get('c')), mimetype='application/vnd.apple.mpegurl',
                     headers={'Cache-Control': 'no-cache', 'Access-Control-Allow-Origin': '*'})
