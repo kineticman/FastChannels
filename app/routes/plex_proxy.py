@@ -320,16 +320,19 @@ def _load_seq_state(key: str) -> dict | None:
 
 def _log_refusal(key: str, r, channel: str | None) -> None:
     """What Plex said when it refused a reload, and how much this session had
-    reloaded by then: which limit trips is still unknown (forum #4468)."""
+    reloaded by then: which limit trips is still unknown (forum #4468). DEBUG:
+    the INFO line from _refresh already says a refusal happened."""
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
     state = _load_seq_state(key) or {}
     h = r.headers
     age = time.time() - state['t0'] if state.get('t0') else None
-    logger.info('[plex-proxy] %s refused reload: HTTP %s from %s; retry-after=%s '
-                'ratelimit limit=%s remaining=%s reset=%s; session %s reloads over %s',
-                (channel or '-')[-24:], r.status_code, urlsplit(r.url).hostname,
-                h.get('Retry-After', '-'), h.get('X-RateLimit-Limit', '-'),
-                h.get('X-RateLimit-Remaining', '-'), h.get('X-RateLimit-Reset', '-'),
-                state.get('n', '?'), f'{age / 60:.1f} min' if age is not None else '?')
+    logger.debug('[plex-proxy] %s refused reload: HTTP %s from %s; retry-after=%s '
+                 'ratelimit limit=%s remaining=%s reset=%s; session %s reloads over %s',
+                 (channel or '-')[-24:], r.status_code, urlsplit(r.url).hostname,
+                 h.get('Retry-After', '-'), h.get('X-RateLimit-Limit', '-'),
+                 h.get('X-RateLimit-Remaining', '-'), h.get('X-RateLimit-Reset', '-'),
+                 state.get('n', '?'), f'{age / 60:.1f} min' if age is not None else '?')
 
 
 def _store_seq_state(key: str, state: dict) -> None:
