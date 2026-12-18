@@ -620,10 +620,14 @@ def get_source_config(source_id):
     if source.name == 'directv':
         from ..scrapers import directv_device_auth
         extra['directv'] = {'code_signed_in': directv_device_auth.is_device_session(saved)}
-    if source.name == 'free_networks':
-        # Channel count per network for the checklist labels.
+    if source.name in ('free_networks', 'free_events'):
+        # Channel count per network for the checklist labels. Free Events
+        # counts only current events: ended ones linger a day before deletion.
         counts: dict[str, int] = {}
-        for (scid,) in source.channels.with_entities(Channel.source_channel_id):
+        rows = source.channels
+        if source.name == 'free_events':
+            rows = rows.filter(Channel.is_active.is_(True))
+        for (scid,) in rows.with_entities(Channel.source_channel_id):
             key = (scid or '').split('.', 1)[0]
             counts[key] = counts.get(key, 0) + 1
         extra['option_counts'] = {'disabled_networks': counts}
