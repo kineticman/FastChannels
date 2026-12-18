@@ -35,6 +35,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 import redis as _redis
@@ -293,7 +294,12 @@ def _continue_sequence(text: str, base_url: str, state: dict | None,
     newest = raw_last + off
     recent = [[ids[i], raw_ms + i + off] for i in range(first_kept, len(segments))
               if ids.count(ids[i]) == 1][-_SEQ_IDS_KEPT:]
+    same_session = state.get('src') == src
     new_state = {
+        # Reloads served from this upstream session and when it started: logged
+        # when Plex refuses one (see _log_refusal).
+        'n': (state.get('n') or 0) + 1 if same_session else 1,
+        't0': state.get('t0') or time.time() if same_session else time.time(),
         'src': src,
         'off': off,
         'ms': ms,
@@ -310,6 +316,20 @@ def _load_seq_state(key: str) -> dict | None:
         return json.loads(raw) if raw else None
     except Exception:
         return None
+
+
+def _log_refusal(key: str, r, channel: str | None) -> None:
+    """What Plex said when it refused a reload, and how much this session had
+    reloaded by then: which limit trips is still unknown (forum #4468)."""
+    state = _load_seq_state(key) or {}
+    h = r.headers
+    age = time.time() - state['t0'] if state.get('t0') else None
+    logger.info('[plex-proxy] %s refused reload: HTTP %s from %s; retry-after=%s '
+                'ratelimit limit=%s remaining=%s reset=%s; session %s reloads over %s',
+                (channel or '-')[-24:], r.status_code, urlsplit(r.url).hostname,
+                h.get('Retry-After', '-'), h.get('X-RateLimit-Limit', '-'),
+                h.get('X-RateLimit-Remaining', '-'), h.get('X-RateLimit-Reset', '-'),
+                state.get('n', '?'), f'{age / 60:.1f} min' if age is not None else '?')
 
 
 def _store_seq_state(key: str, state: dict) -> None:
@@ -435,8 +455,12 @@ def plex_playlist(key: str):
     # identity switch points the address at a new session.
     src = url
     if r is not None and r.status_code in _TOKEN_REFUSED:
-        # Logged once below: INFO from _refresh when it recovers, the WARNING
-        # further down when it does not.
+        # The refusal itself, then INFO from _refresh when it recovers or the
+        # WARNING further down when it does not.
+        try:
+            _log_refusal(key, r, entry.get('c'))
+        except Exception:
+            pass
         refreshed = _refresh(key, entry, r.status_code)
         if refreshed is None:
             # Another reload may have refreshed this key already.
