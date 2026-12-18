@@ -2160,10 +2160,54 @@ def hbomax_dash(channel_id: str):
     """HBO Max channels and events under a .mpd name for FastChannels Player, like
     versant_tve_dash/paramount_dash: on the .m3u8 URL the Player parsed the
     Bolt DASH manifest as HLS (ERROR_CODE_PARSING_MANIFEST_MALFORMED, Fire TV
-    2026-11-17). The manifest's BaseURLs are absolute and CORS is open, so this
-    is the ordinary resolve + 302."""
+    2026-11-17).
+
+    Served, not a 302 (hbomax_manifest_response), so its WebVTT captions can be
+    fixed (app/dash_text.py). A refresh comes back with the session URL as ?s=
+    (the manifest's <Location>) and fetches that session again: resolve()
+    starts a new HBO playback session on every call. When HBO refuses the
+    session, this tunes again."""
     from urllib.parse import unquote as _unquote
-    return play('hbomax', _unquote(channel_id))
+    raw_id = _unquote(channel_id)
+    session_url = request.args.get('s') or ''
+    if session_url:
+        if (not hmac.compare_digest(request.args.get('sig') or '', _hbomax_sig(session_url))
+                or not (urlsplit(session_url).hostname or '').endswith('.max.com')):
+            abort(403)
+        try:
+            r = _requests.get(session_url, timeout=10)
+        except Exception as e:
+            logger.warning('[hbomax] manifest refresh failed for %s: %s', raw_id, e)
+            r = None
+        if r is not None and r.status_code == 200:
+            return hbomax_manifest_response(r, raw_id)
+        logger.info('[hbomax] session refused on refresh (HTTP %s) for %s; tuning again',
+                    getattr(r, 'status_code', '-'), raw_id)
+    return play('hbomax', raw_id)
+
+
+def _hbomax_sig(url: str) -> str:
+    key = (current_app.secret_key or 'fastchannels').encode()
+    return hmac.new(key, b'hbomax|' + url.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def hbomax_manifest_response(r, channel_id: str):
+    """HBO Max's manifest (the fetched response r) served from our URL: segment
+    URLs absolute, standalone WebVTT timing fixed, and a <Location> that brings
+    refreshes back to hbomax_dash with this session."""
+    import html as _html
+    from urllib.parse import quote as _quote
+    from .. import dash_text
+    upstream = str(r.url)
+    text = dash_text.absolutize_segment_urls(r.text, upstream)
+    text = dash_text.fix_segmented_webvtt(text, upstream, request.host_url)
+    here = (f'{request.host_url.rstrip("/")}/play/hbomax/{_quote(channel_id, safe="")}/dash.mpd'
+            f'?s={_quote(upstream, safe="")}&sig={_hbomax_sig(upstream)}')
+    location = f'<Location>{_html.escape(here, quote=False)}</Location>'
+    text = re.sub(r'<Location>[^<]*</Location>', '', text)
+    text = text.replace('<Period', location + '<Period', 1)
+    return Response(text, mimetype='application/dash+xml',
+                    headers={'Cache-Control': 'no-cache', 'Access-Control-Allow-Origin': '*'})
 
 
 @play_bp.route('/play/vix/<channel_id>/dash.mpd')
@@ -2343,6 +2387,46 @@ def cnn_tve_dash(channel_id: str):
     return play('cnn_tve', _unquote(channel_id))
 
 
+@play_bp.route('/play/dash-text/init/<int:timescale>.mp4')
+def dash_text_init(timescale: int):
+    """The init segment of the fragmented MP4 WebVTT track that
+    dash_text.fix_segmented_webvtt() puts in a manifest."""
+    from .. import dash_text
+    if not 0 < timescale <= 10_000_000:
+        abort(404)
+    return Response(dash_text.wvtt_init_segment(timescale), mimetype='video/mp4',
+                    headers={'Access-Control-Allow-Origin': '*', 'Cache-Control': 'max-age=86400'})
+
+
+@play_bp.route('/play/dash-text/<sig>/<int:timescale>/<prefix_b64>/<filename>')
+def dash_text_segment(sig: str, timescale: int, prefix_b64: str, filename: str):
+    """One packager WebVTT segment repackaged as a fragmented MP4 WebVTT media
+    segment (app/dash_text.py). ?t= is the segment's start (the template's
+    $Time$). Signed: it fetches only what a manifest of ours named."""
+    from .. import dash_text
+    url = dash_text.segment_source(sig, timescale, prefix_b64, filename)
+    try:
+        start = int(request.args.get('t', ''))
+    except ValueError:
+        start = -1
+    if not url or start < 0:
+        abort(403)
+    # Host and file only: the path between them is the CDN's token.
+    where = f'{urlsplit(url).hostname} {filename}'
+    try:
+        r = _requests.get(url, timeout=(5, 15))
+    except Exception as e:
+        logger.warning('[dash-text] fetch failed for %s: %s', where, e)
+        abort(502)
+    if r.status_code != 200:
+        logger.warning('[dash-text] HTTP %s for %s', r.status_code, where)
+        abort(502 if r.status_code >= 500 else r.status_code)
+    r.encoding = 'utf-8'
+    seq = int(re.search(r'(\d+)\.vtt$', filename).group(1)) if re.search(r'(\d+)\.vtt$', filename) else 0
+    return Response(dash_text.vtt_to_wvtt_segment(r.text, start, timescale, seq), mimetype='video/mp4',
+                    headers={'Access-Control-Allow-Origin': '*', 'Cache-Control': 'max-age=60'})
+
+
 def _renew_cnn_stream(scraper, channel) -> str:
     """A new CNN stream session after the CDN refused the cached URL."""
     scraper.forget_stream(channel.stream_url)
@@ -2371,8 +2455,7 @@ def cnn_manifest_response(manifest_url: str, renew=None):
     (resolve()) for as long as the CDN serves it; when it refuses it (4xx),
     renew() starts one new session and that manifest is served instead.
     """
-    from urllib.parse import urljoin as _urljoin
-    from xml.sax.saxutils import escape as _xml_escape, unescape as _xml_unescape
+    from .. import dash_text
     try:
         r = _requests.get(manifest_url, timeout=10)
         if renew is not None and 400 <= r.status_code < 500:
@@ -2382,29 +2465,9 @@ def cnn_manifest_response(manifest_url: str, renew=None):
     except Exception as e:
         logger.warning('[cnn-tve] manifest fetch failed: %s', e)
         return _unavailable_response()
-    manifest_text = r.text
-    head, _, _ = manifest_text.partition('<Period')
-    # Server-inserted ad periods carry their own <BaseURL> (another CDN), and
-    # their relative paths resolve against it, so they're left alone. Only
-    # periods without one are made absolute. Skipping the whole manifest when
-    # any BaseURL appeared broke every content period from the first ad break
-    # on, for the hour the ads stayed in the window: segment 404s from us and
-    # FC Player giving up (2026-11-13).
-    if not re.search(r'<BaseURL\b', head):
-        upstream = str(r.url)
-
-        def _abs(m):
-            path = _xml_unescape(m.group(2))
-            if re.match(r'https?://', path):
-                return m.group(0)
-            return f'{m.group(1)}="{_xml_escape(_urljoin(upstream, path), {chr(34): "&quot;"})}"'
-
-        def _period(m):
-            if re.search(r'<BaseURL\b', m.group(0)):
-                return m.group(0)
-            return re.sub(r'\b(media|initialization)="([^"]*)"', _abs, m.group(0))
-
-        manifest_text = re.sub(r'<Period\b.*?</Period>', _period, manifest_text, flags=re.S)
+    upstream = str(r.url)
+    manifest_text = dash_text.absolutize_segment_urls(r.text, upstream)
+    manifest_text = dash_text.fix_segmented_webvtt(manifest_text, upstream, request.host_url)
     return Response(
         manifest_text,
         mimetype='application/dash+xml',
@@ -4030,6 +4093,14 @@ def play(source_name: str, channel_id: str):
         )
     if source_name == 'cnn_tve':
         return cnn_manifest_response(resolved_url, renew=lambda: _renew_cnn_stream(scraper, channel))
+    if source_name == 'hbomax' and request.path.endswith('/dash.mpd'):
+        try:
+            r = _requests.get(resolved_url, timeout=10)
+            r.raise_for_status()
+        except Exception as e:
+            logger.warning('[hbomax] manifest fetch failed: %s', e)
+            return _unavailable_response()
+        return hbomax_manifest_response(r, channel_id)
     if _is_hudl_master(resolved_url):
         return hudl_master_response(resolved_url)
     # Plex ad-break segment URLs have no extension, which ends the stream in
