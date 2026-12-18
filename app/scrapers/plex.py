@@ -46,6 +46,8 @@ _UA = (
 )
 _PRODUCT  = "Plex Mediaverse"
 _EPG_HOST = "https://epg.provider.plex.tv"
+# Pause before asking a channel that answered 500 a second time (audit only).
+_AUDIT_500_RETRY_SECS = 3
 _PLEX_EXTRA_DAYS = 4
 _PLEX_GUIDE_WORKERS = 6
 _PLEX_LUMA_WORKERS = 4
@@ -505,6 +507,9 @@ class PlexScraper(BaseScraper):
         # Playback identity (see _PLAYBACK_IDENTITY_KEY), loaded lazily.
         self._pb_client_id: str | None = None
         self._pb_token: str | None = None
+        # Set once any channel passes audit_resolve() on this instance (one
+        # instance per audit): proof Plex is up, so a lasting 500 is one channel.
+        self._audit_ok_seen = False
 
         if not self.config.get("client_id"):
             self._update_config("client_id",            self._client_id)
@@ -1447,7 +1452,24 @@ class PlexScraper(BaseScraper):
         status_code = self._audit_manifest_status(manifest_url)
 
         if status_code == 200 or status_code in (301, 302, 303, 307, 308):
+            self._audit_ok_seen = True
             return raw_url
+
+        # A 500 is usually a hiccup, but Plex also answers 500 for good on a
+        # channel it still lists and can no longer play (GH #135: True Crime
+        # Now, while its neighbours answered 200). Ask once more after a pause;
+        # a channel still answering 500 is dead, but only once another channel
+        # in this audit has answered 200, so a Plex-wide outage can't disable
+        # every channel. The whole call must fit the audit's 20s per-channel
+        # budget: curl gives up after 8s each try.
+        if status_code == 500:
+            time.sleep(_AUDIT_500_RETRY_SECS)
+            status_code = self._audit_manifest_status(manifest_url)
+            if status_code == 200 or status_code in (301, 302, 303, 307, 308):
+                self._audit_ok_seen = True
+                return raw_url
+            if status_code == 500 and self._audit_ok_seen:
+                raise StreamDeadError(format_http_reason("[plex] channel not playable", 500, channel_id))
 
         if status_code in (401, 403):
             self._auth_token = None
@@ -1460,6 +1482,7 @@ class PlexScraper(BaseScraper):
                 )
                 status_code = self._audit_manifest_status(manifest_url)
                 if status_code == 200 or status_code in (301, 302, 303, 307, 308):
+                    self._audit_ok_seen = True
                     return raw_url
 
         if status_code in (400, 404, 410, 422, 504):
