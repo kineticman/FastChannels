@@ -3639,16 +3639,20 @@ def play(source_name: str, channel_id: str):
     # Custom channels log full detail (incl. cache/resolver) via _log_custom_play_path.
     # CNN's dash.mpd is refetched through here every 4s for as long as it plays
     # (cnn_manifest_response); the tune itself is logged by the bridge trigger or the
-    # watch page, and a new CNN stream session by cnn_tve.resolve().
-    _quiet = source_name == 'custom' or (source_name == 'cnn_tve' and request.path.endswith('/dash.mpd'))
-    if not _quiet and request.path.endswith('/dash.mpd'):
-        _quiet = not _new_dash_tune(source_name, channel_id, client_ip)
+    # watch page, and a new CNN stream session by cnn_tve.resolve(). A dash.mpd
+    # refresh (the same client within 30 s) logs nothing at all, like the routes
+    # in _UNLOGGED_DASH_ENDPOINTS.
+    _dash_refresh = (request.path.endswith('/dash.mpd')
+                     and not _new_dash_tune(source_name, channel_id, client_ip))
+    _quiet = (source_name == 'custom' or _dash_refresh
+              or (source_name == 'cnn_tve' and request.path.endswith('/dash.mpd')))
     _log_play_req = logger.debug if _quiet else logger.info
-    _log_play_req(
-        '[play] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s%s',
-        getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name,
-        '' if _quiet else log_numbers(channel),
-    )
+    if not _dash_refresh:
+        _log_play_req(
+            '[play] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s%s',
+            getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name,
+            '' if _quiet else log_numbers(channel),
+        )
 
     if source_name == 'samsung':
         from urllib.parse import quote as _quote
@@ -4076,12 +4080,13 @@ def play(source_name: str, channel_id: str):
 
         threading.Thread(target=_bg_check, daemon=True).start()
 
-    logger.debug(
-        '[play] redirect request_id=%s ip=%s source=%s channel_id=%s channel_name=%s → %s',
-        getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name,
-        # A playlist URL can carry its key in the path.
-        _redact_url(resolved_url) if source_name == 'custom' or is_playlist_source(source_name) else resolved_url[:80],
-    )
+    if not _dash_refresh:
+        logger.debug(
+            '[play] redirect request_id=%s ip=%s source=%s channel_id=%s channel_name=%s → %s',
+            getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name,
+            # A playlist URL can carry its key in the path.
+            _redact_url(resolved_url) if source_name == 'custom' or is_playlist_source(source_name) else resolved_url[:80],
+        )
     if source_name == 'custom':
         _log_custom_play_path(
             client_ip=client_ip,
