@@ -751,7 +751,8 @@ function renderAh4cTuners(tuners) {
     }
 
     // Reported by bmitune.sh on each tune — independent of adb reachability, and
-    // only as fresh as the last tune, so an update shows after the next one.
+    // only as fresh as the last tune, so an update shows after the next one. ah4c
+    // runs one script set for all its tuners, so every row shows the same status.
     const scriptsCell = row.insertCell();
     const staleNote = 'Tuning still works, but fixes are missing. Use Update ah4c scripts; this rechecks on the next tune.';
     if (t.scripts_status === 'current') {
@@ -759,7 +760,7 @@ function renderAh4cTuners(tuners) {
     } else if (t.scripts_status === 'outdated' || t.scripts_status === 'unversioned') {
       addBadge(scriptsCell, '⬆ Update recommended', t.scripts_status === 'outdated' ? 'warn' : '', staleNote);
     } else {
-      addBadge(scriptsCell, '? Not used yet', '', 'Shown after this tuner’s first ah4c tune');
+      addBadge(scriptsCell, '? Not used yet', '', 'Shown after ah4c’s first tune');
     }
   });
   box.appendChild(table);

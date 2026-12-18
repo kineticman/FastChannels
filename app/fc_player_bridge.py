@@ -939,9 +939,12 @@ def verify_ah4c_tuners() -> list[dict]:
         }
         if state == 'device':
             row.update(_device_os_and_sleep(address))
-        from .bridge_devices import ah4c_scripts_status
-        row.update(ah4c_scripts_status(address))
         results.append(row)
+    # One script set serves every tuner: the same status on each row.
+    from .bridge_devices import ah4c_scripts_status
+    scripts = ah4c_scripts_status([r['adb_address'] for r in results])
+    for row in results:
+        row.update(scripts)
     return results
 
 
