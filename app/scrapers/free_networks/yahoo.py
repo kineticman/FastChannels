@@ -6,6 +6,11 @@ sapi/streams/<uuid> returns the channel's mediaObj with one HLS stream
 720p and Sports up to 1080p, no login). The playlist path is signed per
 request, so the channel stores the uuid and resolve() asks for a fresh URL.
 
+Yahoo Sports Network's uuid is not permanent: Yahoo starts a new live event
+now and then (2026-12-10) and the old uuid turns into a recording of it. The
+watch page's HeroVideoUUID names the current one, so scrapes read it there
+and resolve() looks again when the stored uuid comes back as a recording.
+
 Guide: Yahoo Finance's live schedule.json (s.yimg.com/cv/apiv2/finance/
 portal/live/schedule.json, ~3 days ahead, half-hour shows) also names the
 channel's current uuid. Yahoo Sports Network's watch page lists shows but no
@@ -15,6 +20,8 @@ and DirecTV carry; tvtv's now-playing matched the page on 2026-11-17).
 from __future__ import annotations
 
 import logging
+import re
+from urllib.parse import urlsplit
 
 from ._common import Network, NetChannel, from_epoch, program
 
@@ -22,10 +29,14 @@ logger = logging.getLogger(__name__)
 
 _STREAMS = 'https://video-api.yql.yahoo.com/v1/video/sapi/streams/{}'
 _SCHEDULE = 'https://s.yimg.com/cv/apiv2/finance/portal/live/schedule.json'
-# Fallback uuids, for when schedule.json is down (Finance) and always (Sports:
-# the watch page's HeroVideoUUID, "Yahoo Sports Network").
+_SPORTS_WATCH = 'https://sports.yahoo.com/watch/'
+_HERO_UUID_RE = re.compile(r'HeroVideoUUID\\?"\s*:\s*\\?"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})')
+# The live channels play from transmit.live; a recording comes from Brightcove.
+_LIVE_HOST_SUFFIX = '.transmit.live'
+# Fallback uuids, for when schedule.json (Finance) or the watch page (Sports)
+# is down. Sports' changes: this one is from 2026-12-18.
 _FINANCE_UUID = '5a59a610-41d0-315f-925d-1491376872b9'
-_SPORTS_UUID = 'cfcda0ce-0f84-3eb5-8320-804cbe53506e'
+_SPORTS_UUID = '16498cc4-d4d6-3060-9976-7f36a0863ddc'
 _FINANCE_LOGO = 'https://s.yimg.com/cv/apiv2/cv/apiv2/social/images/yahoo-finance-default-logo.png'
 _SPORTS_LOGO = 'https://s.yimg.com/cv/apiv2/watch/logo/tv_share_1000_524.jpg'
 _SITE = {'finance': 'finance', 'sports': 'sports'}
@@ -42,13 +53,23 @@ class Yahoo(Network):
             return body.get('body') if isinstance(body.get('body'), dict) else {}
         return s.memo('yahoo_schedule', fetch)
 
+    @staticmethod
+    def _sports_uuid(get) -> str | None:
+        """The watch page's current Yahoo Sports Network uuid, or None."""
+        r = get(_SPORTS_WATCH, headers={
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                          '(KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36'})
+        match = _HERO_UUID_RE.search(r.text) if r is not None and r.ok else None
+        return match.group(1) if match else None
+
     def channels(self, s):
         finance_uuid = self._schedule(s).get('uuid') or _FINANCE_UUID
+        sports_uuid = self._sports_uuid(s.get) or _SPORTS_UUID
         return [
             NetChannel('finance', 'Yahoo Finance', f'finance:{finance_uuid}', logo=_FINANCE_LOGO,
                        category='News', gracenote_id='147894',
                        description="Yahoo Finance's live market news and analysis."),
-            NetChannel('sports', 'Yahoo Sports Network', f'sports:{_SPORTS_UUID}', logo=_SPORTS_LOGO,
+            NetChannel('sports', 'Yahoo Sports Network', f'sports:{sports_uuid}', logo=_SPORTS_LOGO,
                        category='Sports', gracenote_id='187516',
                        description="Yahoo Sports' 24/7 channel: live shows and highlights."),
         ]
@@ -77,6 +98,21 @@ class Yahoo(Network):
 
     def resolve(self, s, ref: str) -> str:
         site, _, uuid = ref.partition(':')
+        url = self._stream_url(s, site, uuid)
+        if site == 'sports' and not (urlsplit(url).hostname or '').endswith(_LIVE_HOST_SUFFIX):
+            # The stored uuid is now a recording: Yahoo moved the channel to a
+            # new one. Use the watch page's until the next scrape stores it.
+            try:
+                current = self._sports_uuid(lambda u, **kw: s.session.get(u, timeout=15, **kw))
+            except Exception as exc:
+                logger.warning('[free_networks] Yahoo Sports watch page lookup failed: %s', exc)
+                current = None
+            if current and current != uuid:
+                logger.info('[free_networks] Yahoo Sports Network moved to uuid %s', current)
+                url = self._stream_url(s, site, current)
+        return url
+
+    def _stream_url(self, s, site: str, uuid: str) -> str:
         r = s.session.get(_STREAMS.format(uuid), timeout=15, params={
             'protocol': 'http', 'format': 'm3u8', 'rt': 'html', 'region': 'US',
             'site': _SITE.get(site, site), 'lang': 'en-US'})
