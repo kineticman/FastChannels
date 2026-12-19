@@ -21,7 +21,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from ._common import UA, Event, EventNetwork, EventNotUp
-from .youtube import resolve_video
+from .youtube import resolve_video, youtube_id_from_url as youtube_id
 
 logger = logging.getLogger(__name__)
 
@@ -32,11 +32,6 @@ LOGO = 'https://plus.nasa.gov/wp-content/uploads/2023/03/nasa-png-placeholder.pn
 # its channel going this much longer per scrape.
 _LIVE_EXTENSION = timedelta(minutes=45)
 _OVERRUN_WINDOW = timedelta(hours=2)
-
-
-def youtube_id(url: str | None) -> str | None:
-    m = re.search(r'(?:youtu\.be/|/live/|[?&]v=)([\w-]{11})', url or '')
-    return m.group(1) if m else None
 
 
 def _text(rendered: str | None) -> str:

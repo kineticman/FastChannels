@@ -43,6 +43,12 @@ _resolved: dict[str, tuple[float, str]] = {}
 _lock = threading.Lock()
 
 
+def youtube_id_from_url(url: str | None) -> str | None:
+    """Video id from a watch, live, embed or youtu.be URL."""
+    m = re.search(r'(?:youtu\.be/|/live/|/embed/|[?&]v=)([\w-]{11})', url or '')
+    return m.group(1) if m else None
+
+
 def list_streams(handle: str, limit: int = 40) -> tuple[list[dict], str | None]:
     """(flat entries, channel avatar URL) from a channel's Streams tab."""
     import yt_dlp
