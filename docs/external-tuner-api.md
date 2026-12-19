@@ -96,10 +96,9 @@ Use it to check that the URL and token work and which features the server has.
 ### `GET /channels`
 
 The channels that play only through FastChannels Player: enabled, active channels
-marked for bridge output, from an enabled source the Player can decrypt, with a
-source assigned to another bridge method or Auto left in only when it is not
-assigned elsewhere (the same rules as `generate_fc_player_m3u`, with `external`
-as their method). Retired channels are left out.
+marked for bridge output, from an enabled source the Player can decrypt, whose
+source is Auto or assigned to External tuner on the Bridge page. Retired channels
+are left out.
 
 ```json
 {

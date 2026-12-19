@@ -1406,7 +1406,7 @@ def generate_charon_m3u(filters: dict = None, base_url: str = None, *,
 
 _COMBINED_BRIDGES = {
     # via: (bridge channel selector, per-channel play URL)
-    'ah4c': (_fc_player_bridge_channels, _auto_play_url),
+    'ah4c': (lambda f: _fc_player_bridge_channels(f, bridge_method='ah4c'), _auto_play_url),
     'capture': (_capture_bridge_channels, _auto_capture_play_url),
     'charon': (_charon_bridge_channels, _auto_charon_play_url),
 }
@@ -1904,7 +1904,7 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
     def _url_for(ch) -> str:
         chosen = source_bridge_method(ch.source)
         order = ([chosen] if chosen else
-                 ['external', 'charon', 'capture', 'prismcast', 'hdmi', 'ah4c', 'adbtuner'])
+                 ['external', 'ah4c', 'adbtuner', 'hdmi', 'capture', 'prismcast', 'charon'])
         for method in order:
             if not _eligible(ch, method):
                 continue
@@ -1977,6 +1977,12 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
         if ch.description:
             attrs.append(f'tvg-description="{_esc(ch.description)}"')
             attrs.append(f'tvc-guide-description="{_esc(ch.description)}"')
+        if ch.stream_info:
+            vcodec, acodec = _tvc_stream_codecs(ch.stream_info)
+            if vcodec:
+                attrs.append(f'tvc-stream-vcodec="{vcodec}"')
+            if acodec:
+                attrs.append(f'tvc-stream-acodec="{acodec}"')
         guide_cat = _tvc_guide_category(ch)
         if guide_cat:
             attrs.append(f'tvc-guide-categories="{guide_cat}"')

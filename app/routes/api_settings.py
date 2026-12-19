@@ -31,8 +31,12 @@ def _origin_host_port(url: str) -> tuple[str, int | None]:
     return host, port
 
 
-def _is_self_playlist_url(url: str, own_urls: list[str]) -> bool:
-    """Whether url points at FastChannels' own combined bridge playlist."""
+def _is_self_playlist_url(url: str, own_urls: list[str], server_port: int | None = None) -> bool:
+    """Whether url points at FastChannels' own combined bridge playlist.
+
+    Exact canonical origins always match. Loopback addresses match only on the
+    port the server process is listening on, not a public proxy port.
+    """
     try:
         parsed = urlsplit(url)
         if parsed.path.rstrip('/') not in ('/channels.m3u8', '/m3u/bridge'):
@@ -40,7 +44,6 @@ def _is_self_playlist_url(url: str, own_urls: list[str]) -> bool:
         target = _origin_host_port(url)
     except ValueError:
         return False
-    own_ports = set()
     for own in own_urls:
         if not own:
             continue
@@ -50,10 +53,8 @@ def _is_self_playlist_url(url: str, own_urls: list[str]) -> bool:
             continue
         if origin == target:
             return True
-        if origin[1]:
-            own_ports.add(origin[1])
     loopbacks = {'127.0.0.1', 'localhost', '::1', '0.0.0.0'}
-    return target[0] in loopbacks and target[1] in own_ports
+    return target[0] in loopbacks and server_port is not None and target[1] == server_port
 
 
 def _normalize_server_url(value: str | None, default_port: int | None = None) -> str | None:
@@ -498,7 +499,11 @@ def app_settings():
                     valid = False
             if valid:
                 base = public_base_url()
-                if _is_self_playlist_url(playlist_url, [request.host_url, base]):
+                try:
+                    server_port = int(request.environ.get('SERVER_PORT') or 0) or None
+                except (TypeError, ValueError):
+                    server_port = None
+                if _is_self_playlist_url(playlist_url, [request.host_url, base], server_port):
                     return jsonify({'error': 'External tuner playlist URL cannot point at FastChannels itself.'}), 422
             if raw_text and not valid:
                 return jsonify({'error': 'Invalid external tuner playlist URL.'}), 422

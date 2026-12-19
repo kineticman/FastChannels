@@ -95,6 +95,7 @@ FastChannels also serves one combined bridge playlist at `/channels.m3u8` (also
 route, External tuner entries use the URLs from the playlist URL saved on the
 External tuners card, and the other methods use their own play routes. An Auto
 channel gets one URL: the first ready method in this order — External tuner (when
-its playlist has the channel), Charon, Built-in Capture, PrismCast, HDMI Capture,
-ah4c, then ADBTuner. Add that one URL to Channels DVR or another player instead of
+its playlist has the channel), ah4c, ADBTuner, HDMI Capture, Built-in Capture,
+PrismCast, then Charon. Tune-time event matches use the same order without the
+External tuner. Add that one URL to Channels DVR or another player instead of
 adding a playlist per bridge.
