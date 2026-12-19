@@ -83,7 +83,10 @@ The Bridge page has a **Which bridge each source uses** section under the method
 cards. Each DRM-capable source is **Auto** by default: every enabled method that
 serves it carries its DRM channels. Pick one method, such as **Charon** or
 **External tuners (APITuner)**, to keep that source's DRM channels on that method
-only. The other methods' playlists and direct play routes leave them out.
+only. The other methods' playlists and direct play routes leave them out. If
+the chosen method is switched off or not configured, those channels stay out
+of the outputs until it is set up; Auto is the setting that lets another
+enabled method carry them.
 
 FastChannels also serves one combined bridge playlist at `/channels.m3u8` (also
 `/m3u/bridge`) that follows these choices. Charon entries point at FC's Charon play

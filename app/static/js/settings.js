@@ -2751,8 +2751,7 @@ async function saveExternalPlayerPlaylistUrl() {
   const input = document.getElementById('external-player-playlist-url');
   if (!input) return;
   const status = document.getElementById('external-player-status');
-  const ok = await saveSettings({ external_player_playlist_url: input.value.trim() }, 'external-player-status');
-  if (ok && status) setTimeout(() => { status.textContent = ''; }, 1500);
+  await saveSettings({ external_player_playlist_url: input.value.trim() }, 'external-player-status');
 }
 
 async function saveSourceBridge(select) {

@@ -29,6 +29,8 @@ output_bp = Blueprint('output', __name__)
 
 _EXTERNAL_PLAYLIST_CACHE = {}
 _EXTERNAL_PLAYLIST_TTL = 30.0
+_EXTERNAL_PLAYLIST_FAIL_TTL = 5.0
+_EXTERNAL_PLAYLIST_MAX_BYTES = 2 * 1024 * 1024
 _EXTINF_ATTR_RE = re.compile(r'([A-Za-z0-9_-]+)="([^"]*)"')
 
 
@@ -78,15 +80,30 @@ def _external_playlist_entries(settings) -> dict:
     if cached and cached[0] > now:
         return cached[1]
     import requests
-    entries = {}
+    previous = cached[1] if cached else {}
+    entries = None
     try:
-        resp = requests.get(url, timeout=(3, 10))
-        if resp.status_code != 200:
-            log.warning('[bridge] external tuner playlist answered HTTP %s', resp.status_code)
-        else:
-            entries = _parse_external_playlist(resp.text, url)
-    except requests.RequestException as exc:
+        with requests.get(url, timeout=(2, 5), stream=True) as resp:
+            if resp.status_code != 200:
+                log.warning('[bridge] external tuner playlist answered HTTP %s', resp.status_code)
+            else:
+                chunks = []
+                size = 0
+                for chunk in resp.iter_content(8192):
+                    if not chunk:
+                        continue
+                    size += len(chunk)
+                    if size > _EXTERNAL_PLAYLIST_MAX_BYTES:
+                        raise ValueError('playlist exceeds 2 MB')
+                    chunks.append(chunk)
+                text = b''.join(chunks).decode('utf-8', errors='replace')
+                entries = _parse_external_playlist(text, resp.url or url)
+    except Exception as exc:
         log.warning('[bridge] external tuner playlist failed: %s', type(exc).__name__)
+    _EXTERNAL_PLAYLIST_CACHE.clear()
+    if entries is None:
+        _EXTERNAL_PLAYLIST_CACHE[url] = (now + _EXTERNAL_PLAYLIST_FAIL_TTL, previous)
+        return previous
     _EXTERNAL_PLAYLIST_CACHE[url] = (now + _EXTERNAL_PLAYLIST_TTL, entries)
     return entries
 
@@ -997,7 +1014,7 @@ def m3u_fc_player_adbtuner_source():
     path = _artifact('master-fc-player-adbtuner-source-m3u', ext='m3u')
     if path is None:
         return Response(generate_fc_player_m3u({}, base_url=public_base_url(), gracenote=None,
-                                               with_drm_matches=True),
+                                               with_drm_matches=True, bridge_method='adbtuner'),
                         mimetype='application/x-mpegurl')
     return _send_feed_artifact(path, mimetype='application/x-mpegurl',
                                download_name='fastchannels-adbtuner-source.m3u')

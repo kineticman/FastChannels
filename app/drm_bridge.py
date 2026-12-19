@@ -62,19 +62,22 @@ def source_bridge_method(source) -> str:
 PLAYER_METHODS = frozenset({'hdmi', 'ah4c', 'adbtuner'})
 
 
+def source_uses_player_bridge(source) -> bool:
+    """Whether the shared FastChannels Player callback route may play `source`."""
+    chosen = source_bridge_method(source)
+    return not chosen or chosen in PLAYER_METHODS
+
+
 def source_uses_bridge(source, method: str | None) -> bool:
     """Whether DRM channels of `source` belong in `method`'s output.
 
-    The FastChannels Player methods share one capture stack, so choosing any of
-    them keeps the source out of the browser/Charon/external methods. method=None
-    disables the check (used by the one mixed bridge playlist).
+    Auto (no choice) belongs in every method; an explicit method only in that
+    method. method=None disables the check.
     """
     if method is None:
         return True
     chosen = source_bridge_method(source)
     if not chosen:
-        return True
-    if method in PLAYER_METHODS and chosen in PLAYER_METHODS:
         return True
     return chosen == method
 

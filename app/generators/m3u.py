@@ -1166,7 +1166,8 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
                             feed_chnum_start: int = None, namespace_start: int = None,
                             feed_id: int = None, gracenote: bool | None = False,
                             ah4c_base_url: str = None, adbtuner_base_url: str = None,
-                            adbtuner_list_id: int = None, with_drm_matches: bool = False) -> str:
+                            adbtuner_list_id: int = None, with_drm_matches: bool = False,
+                            bridge_method: str | None = None) -> str:
     """
     FastChannels Player (app/fc_player/) DRM-bridge playlist.
 
@@ -1208,6 +1209,8 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
     adbtuner_base_url = (adbtuner_base_url or '').rstrip('/') or None
     if adbtuner_base_url and not adbtuner_list_id:
         raise ValueError('adbtuner_base_url needs adbtuner_list_id')
+    if bridge_method is None:
+        bridge_method = 'adbtuner' if adbtuner_base_url else ('ah4c' if ah4c_base_url else 'hdmi')
 
     _s = AppSettings.get()
     _image_proxy = _s.image_proxy_enabled if _s.image_proxy_enabled is not None else True
@@ -1225,7 +1228,7 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
     for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
         if ch.id in _seen or (ch.source.name if ch.source else None) not in DRM_BRIDGE_TRUSTED_SOURCES:
             continue
-        if not source_uses_bridge(ch.source, 'hdmi'):
+        if not source_uses_bridge(ch.source, bridge_method):
             continue
         if gracenote and not _parse_gracenote_id(ch):
             continue
@@ -1305,7 +1308,7 @@ def _paramount_match_channels() -> list:
             .all())
 
 
-def _fc_player_bridge_channels(filters: dict) -> list:
+def _fc_player_bridge_channels(filters: dict, bridge_method: str = 'ah4c') -> list:
     """A feed's FastChannels Player bridge channels, both guide types: the
     requires_drm_bridge channels from DRM_BRIDGE_TRUSTED_SOURCES, minus any
     with a gracenote_id that is set but malformed (same rule as the mixed
@@ -1314,7 +1317,7 @@ def _fc_player_bridge_channels(filters: dict) -> list:
     for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
         if ch.id in seen or (ch.source.name if ch.source else None) not in DRM_BRIDGE_TRUSTED_SOURCES:
             continue
-        if not source_uses_bridge(ch.source, 'hdmi'):
+        if not source_uses_bridge(ch.source, bridge_method):
             continue
         if _has_gracenote_claim(ch) and not _parse_gracenote_id(ch):
             continue
@@ -1838,12 +1841,12 @@ def _external_playlist_url(ch, external_entries: dict | None) -> str:
     by_channel_id = external_entries.get('by_channel_id') or {}
     num = str(ch.number) if getattr(ch, 'number', None) is not None else ''
     name = ch.name or ''
-    url = by_num_name.get((num, name)) or by_num_name.get((num, '')) or ''
-    if not url:
-        url = by_tvg_id.get(_tvg_id(ch)) or ''
+    url = by_tvg_id.get(_tvg_id(ch)) or ''
     if not url and ch.source:
         url = (by_channel_id.get(f'{ch.source.name}:{ch.source_channel_id}')
                or by_channel_id.get(f'{ch.source.name}.{ch.source_channel_id}') or '')
+    if not url:
+        url = by_num_name.get((num, name)) or by_num_name.get((num, '')) or ''
     return url
 
 
@@ -1861,12 +1864,16 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
     """
     from .. import capture as _capture
     from .. import fc_player_bridge as _fcpb
-    from ..drm_bridge import source_bridge_method
+    from ..drm_bridge import PLAYER_METHODS, source_bridge_method
 
     filters = filters or {}
     base = (base_url or '').rstrip('/')
     _s = AppSettings.get()
     _image_proxy = _s.image_proxy_enabled if _s.image_proxy_enabled is not None else True
+    ah4c_url = (_s.effective_fc_player_bridge_ah4c_url() or '').strip().rstrip('/')
+    adbtuner_url = (_s.effective_adbtuner_url() or '').strip().rstrip('/')
+    adbtuner_list_id = _s.adbtuner_list_id
+    capture_ext = 'ts' if _capture.read_config().get('stream_format') == 'ts' else 'm3u8'
     methods_ready = {
         'charon': bool(_s.charon_capture_configured()),
         'external': bool(_fcpb.external_player_configured(_s)),
@@ -1876,7 +1883,6 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
         'ah4c': bool(_fcpb.ah4c_bridge_active(_s)),
         'adbtuner': bool(_fcpb.adbtuner_bridge_active(_s)),
     }
-    player_ready = methods_ready['hdmi'] or methods_ready['ah4c'] or methods_ready['adbtuner']
     site_sources = _capture.SITE_SOURCES
     restricted_ids = _capture.restricted_channel_ids()
 
@@ -1884,10 +1890,11 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
         source = ch.source
         source_name = source.name if source else ''
         if method == 'external':
-            return methods_ready['external'] and bool(_external_playlist_url(ch, external_entries))
+            return (methods_ready['external'] and source_name in DRM_BRIDGE_TRUSTED_SOURCES
+                    and bool(_external_playlist_url(ch, external_entries)))
         if method == 'charon':
-            return (methods_ready['charon'] and _needs_prismcast_bridge(ch)
-                    and _prismcast_capturable(ch) and source_name not in site_sources)
+            return (methods_ready['charon'] and _prismcast_capturable(ch)
+                    and source_name not in site_sources)
         if method == 'capture':
             return (methods_ready['capture'] and _prismcast_capturable(ch)
                     and source_name not in _capture.INCOMPATIBLE_SOURCES
@@ -1895,16 +1902,14 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
         if method == 'prismcast':
             return (methods_ready['prismcast'] and _prismcast_capturable(ch)
                     and source_name not in site_sources)
-        if method in ('hdmi', 'ah4c', 'adbtuner'):
-            return (player_ready and source_name in DRM_BRIDGE_TRUSTED_SOURCES
-                    and _needs_prismcast_bridge(ch) and _prismcast_capturable(ch))
+        if method in PLAYER_METHODS:
+            return methods_ready[method] and source_name in DRM_BRIDGE_TRUSTED_SOURCES
         return False
 
     def _url_for(ch) -> str:
         chosen = source_bridge_method(ch.source)
-        order = [chosen] if chosen else ['external', 'charon', 'capture', 'prismcast', 'hdmi']
-        if chosen in ('hdmi', 'ah4c', 'adbtuner'):
-            order = ['hdmi']
+        order = ([chosen] if chosen else
+                 ['external', 'charon', 'capture', 'prismcast', 'hdmi', 'ah4c', 'adbtuner'])
         for method in order:
             if not _eligible(ch, method):
                 continue
@@ -1913,10 +1918,15 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
             if method == 'charon':
                 return _charon_play_url(ch, base)
             if method == 'capture':
-                return _capture_play_url(ch, base)
+                return _capture_play_url(ch, base, capture_ext)
             if method == 'prismcast':
                 return _prismcast_bridge_ts_url(ch, base)
-            if method in ('hdmi', 'ah4c', 'adbtuner'):
+            if method == 'ah4c':
+                return _ah4c_play_url(ch, ah4c_url)
+            if method == 'adbtuner':
+                from ..adbtuner import stream_url as _adbtuner_stream_url
+                return _adbtuner_stream_url(adbtuner_url, adbtuner_list_id, _tvg_id(ch))
+            if method == 'hdmi':
                 return _fc_player_play_url(ch, base)
         return ''
 
@@ -1926,6 +1936,8 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
         if ch.id in seen:
             continue
         if not _needs_prismcast_bridge(ch) and not (ch.source and ch.source.name in DRM_BRIDGE_TRUSTED_SOURCES):
+            continue
+        if _has_gracenote_claim(ch) and not _parse_gracenote_id(ch):
             continue
         url = _url_for(ch)
         if not url:

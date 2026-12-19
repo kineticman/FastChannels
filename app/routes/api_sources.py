@@ -447,7 +447,10 @@ def update_source(source_id):
         source.new_channel_policy = policy
         changed = True
     if 'bridge_method' in data:
-        choice = (data['bridge_method'] or '').strip().lower()
+        raw_choice = data.get('bridge_method')
+        if raw_choice is not None and not isinstance(raw_choice, str):
+            return jsonify({'error': 'bridge_method must be auto, ' + ', '.join(BRIDGE_METHOD_KEYS)}), 422
+        choice = (raw_choice or '').strip().lower()
         if choice in ('auto', 'all'):
             choice = ''
         if choice and choice not in BRIDGE_METHOD_KEYS:

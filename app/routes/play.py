@@ -4085,8 +4085,8 @@ def play_fc_player_bridge(source_name: str, channel_id: str):
     if not needs_bridge:
         return play(source_name, channel_id)
 
-    from ..drm_bridge import source_uses_bridge
-    if not source_uses_bridge(channel.source, 'hdmi'):
+    from ..drm_bridge import source_uses_player_bridge
+    if not source_uses_player_bridge(channel.source):
         return Response('This channel is assigned to another bridge method in FastChannels.\n',
                         status=409, mimetype='text/plain')
 
@@ -4159,36 +4159,68 @@ def _drm_event_handoff(channel):
     whichever bridge is set up. Decided now because the format isn't known when
     the playlist is built."""
     from .. import capture, fc_player_bridge
+    from ..drm_bridge import PLAYER_METHODS, source_bridge_method, source_uses_bridge
     from ..generators.m3u import _ah4c_play_url
     from ..models import AppSettings
 
     settings = AppSettings.get()
     source_name = channel.source.name
     capturable = (settings.bridge_enabled and capture.is_active()
+                  and source_uses_bridge(channel.source, 'capture')
                   and source_name not in capture.INCOMPATIBLE_SOURCES
                   and channel.id not in capture.restricted_channel_ids())
     capture_url = f'/play/capture/{channel.id}.m3u8'
+
+    def _player_target(method: str):
+        if method == 'ah4c' and fc_player_bridge.ah4c_bridge_active(settings):
+            ah4c_url = (settings.effective_fc_player_bridge_ah4c_url() or '').strip().rstrip('/')
+            target = _ah4c_play_url(channel, ah4c_url)
+            if settings.ah4c_capture_fallover and capturable:
+                from ..ah4c_routing import claim_tuner
+                if not claim_tuner(ah4c_url, f'{source_name}:{channel.source_channel_id}'):
+                    target = capture_url
+            return target
+        if method == 'adbtuner' and fc_player_bridge.adbtuner_bridge_active(settings):
+            # ADBTuner's source list carries every match (with_drm_matches), and it
+            # re-reads that list when asked for a key it doesn't know yet.
+            from ..adbtuner import stream_url as _adbtuner_stream_url
+            from ..generators.m3u import _tvg_id
+            return _adbtuner_stream_url(settings.effective_adbtuner_url(), settings.adbtuner_list_id,
+                                        _tvg_id(channel))
+        if method == 'hdmi' and fc_player_bridge.hdmi_bridge_active(settings):
+            return f'/play/fc-player/{source_name}/{_url_quote(channel.source_channel_id, safe="")}.m3u8'
+        return None
+
+    def _capture_target():
+        return capture_url if capturable else None
+
+    def _prismcast_target():
+        if settings.bridge_enabled and settings.prismcast_capture_configured():
+            return f'/play/prismcast/{channel.id}.ts'
+        return None
+
+    def _charon_target():
+        if settings.bridge_enabled and settings.charon_capture_configured():
+            return f'/play/charon/{channel.id}.ts'
+        return None
+
+    chosen = source_bridge_method(channel.source)
     target = None
-    if fc_player_bridge.ah4c_bridge_active(settings):
-        ah4c_url = (settings.effective_fc_player_bridge_ah4c_url() or '').strip().rstrip('/')
-        target = _ah4c_play_url(channel, ah4c_url)
-        if settings.ah4c_capture_fallover and capturable:
-            from ..ah4c_routing import claim_tuner
-            if not claim_tuner(ah4c_url, f'{source_name}:{channel.source_channel_id}'):
-                target = capture_url
-    elif fc_player_bridge.adbtuner_bridge_active(settings):
-        # ADBTuner's source list carries every match (with_drm_matches), and it
-        # re-reads that list when asked for a key it doesn't know yet.
-        from ..adbtuner import stream_url as _adbtuner_stream_url
-        from ..generators.m3u import _tvg_id
-        target = _adbtuner_stream_url(settings.effective_adbtuner_url(), settings.adbtuner_list_id,
-                                      _tvg_id(channel))
-    elif fc_player_bridge.hdmi_bridge_active(settings):
-        target = f'/play/fc-player/{source_name}/{_url_quote(channel.source_channel_id, safe="")}.m3u8'
-    elif capturable:
-        target = capture_url
-    elif settings.bridge_enabled and settings.prismcast_capture_configured():
-        target = f'/play/prismcast/{channel.id}.ts'
+    if chosen:
+        if chosen in PLAYER_METHODS:
+            target = _player_target(chosen)
+        elif chosen == 'capture':
+            target = _capture_target()
+        elif chosen == 'prismcast':
+            target = _prismcast_target()
+        elif chosen == 'charon':
+            target = _charon_target()
+    else:
+        for method in ('ah4c', 'adbtuner', 'hdmi', 'capture', 'prismcast'):
+            target = (_player_target(method) if method in PLAYER_METHODS
+                      else _capture_target() if method == 'capture' else _prismcast_target())
+            if target:
+                break
     if not target:
         logger.warning('[play] %s/%s is Widevine and no bridge is set up',
                        source_name, channel.source_channel_id)
@@ -4202,8 +4234,10 @@ def _drm_event_handoff(channel):
 def _capture_can_take(channel, source_name: str) -> bool:
     """Whether Built-in Capture is on and able to play this bridge channel."""
     from .. import capture
+    from ..drm_bridge import source_uses_bridge
     from ..generators.m3u import _prismcast_capturable
     return (capture.is_active()
+            and source_uses_bridge(channel.source, 'capture')
             and source_name not in capture.INCOMPATIBLE_SOURCES
             and channel.id not in capture.restricted_channel_ids()
             and _prismcast_capturable(channel))
@@ -4243,7 +4277,7 @@ def play_auto(source_name: str, channel_id: str):
         return play(source_name, channel_id)
 
     from ..drm_bridge import source_uses_bridge
-    if not source_uses_bridge(channel.source, 'hdmi'):
+    if not source_uses_bridge(channel.source, 'ah4c'):
         return Response('This channel is assigned to another bridge method in FastChannels.\n',
                         status=409, mimetype='text/plain')
 

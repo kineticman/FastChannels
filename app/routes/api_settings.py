@@ -412,7 +412,24 @@ def app_settings():
             if row.external_player_enabled and not (row.external_player_token or '').strip():
                 row.external_player_token = fc_player_bridge.new_external_player_token()
         if 'external_player_playlist_url' in data:
-            row.external_player_playlist_url = _normalize_stream_url(data['external_player_playlist_url'])
+            raw_playlist_url = data.get('external_player_playlist_url')
+            if raw_playlist_url is not None and not isinstance(raw_playlist_url, str):
+                return jsonify({'error': 'Invalid external tuner playlist URL.'}), 422
+            raw_text = (raw_playlist_url or '').strip()
+            playlist_url = _normalize_stream_url(raw_playlist_url)
+            valid = bool(playlist_url) and not any(c.isspace() for c in raw_text)
+            if valid and '://' in raw_text and not raw_text.lower().startswith(('http://', 'https://')):
+                valid = False
+            if valid:
+                try:
+                    parsed = urlsplit(playlist_url)
+                    _ = parsed.port
+                    valid = bool(parsed.hostname)
+                except ValueError:
+                    valid = False
+            if raw_text and not valid:
+                return jsonify({'error': 'Invalid external tuner playlist URL.'}), 422
+            row.external_player_playlist_url = playlist_url if valid else None
         if 'adbtuner_enabled' in data:
             row.adbtuner_enabled = bool(data['adbtuner_enabled'])
         if 'adbtuner_url' in data:
