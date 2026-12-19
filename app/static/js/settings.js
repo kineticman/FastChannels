@@ -2772,7 +2772,7 @@ async function saveSourceBridge(select) {
     if (status) { status.textContent = 'Saved'; setTimeout(() => { status.textContent = ''; }, 1200); }
   } catch (e) {
     select.value = previous;
-    if (status) { status.textContent = 'Error'; setTimeout(() => { status.textContent = ''; }, 1800); }
+    if (status) { status.textContent = '✕ ' + e.message; setTimeout(() => { status.textContent = ''; }, 4000); }
     console.error('Failed to save source bridge method:', e);
   } finally {
     select.disabled = false;

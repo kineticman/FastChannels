@@ -4235,13 +4235,20 @@ def _drm_event_handoff(channel):
         elif chosen == 'charon':
             target = _charon_target()
     else:
-        for method in ('ah4c', 'adbtuner', 'hdmi', 'capture', 'prismcast'):
+        for method in ('ah4c', 'adbtuner', 'hdmi', 'capture', 'prismcast', 'charon'):
             target = (_player_target(method) if method in PLAYER_METHODS
-                      else _capture_target() if method == 'capture' else _prismcast_target())
+                      else _capture_target() if method == 'capture'
+                      else _charon_target() if method == 'charon' else _prismcast_target())
             if target:
                 break
     if not target:
-        if chosen:
+        if chosen == 'external':
+            logger.warning('[play] %s/%s is Widevine and its source is assigned to external tuners, '
+                           'which cannot start a tune-time match', source_name, channel.source_channel_id)
+            message = ('This Widevine match cannot be played through the External tuner. '
+                       'Assign this source to a bridge method that FastChannels can redirect, '
+                       'or start it from the External tuner.')
+        elif chosen:
             logger.warning('[play] %s/%s is Widevine and its source is assigned to %s, which is off or cannot play it',
                            source_name, channel.source_channel_id, chosen)
             message = (f'This Widevine match is assigned to the {chosen} bridge method, '

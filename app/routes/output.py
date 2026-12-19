@@ -34,6 +34,7 @@ _EXTERNAL_PLAYLIST_FAIL_TTL = 5.0
 _EXTERNAL_PLAYLIST_MAX_BYTES = 2 * 1024 * 1024
 _EXTERNAL_PLAYLIST_DEADLINE = 8.0
 _EXTERNAL_PLAYLIST_LOCK = threading.Lock()
+_EXTERNAL_PLAYLIST_INFLIGHT = {}
 _EXTINF_ATTR_RE = re.compile(r'([A-Za-z0-9_-]+)="([^"]*)"')
 
 
@@ -46,8 +47,14 @@ def _parse_external_playlist(text: str, base_url: str) -> dict:
         if not line:
             continue
         if line.startswith('#EXTINF'):
-            attrs = dict(_EXTINF_ATTR_RE.findall(line))
-            name = line.rsplit(',', 1)[-1].strip() if ',' in line else ''
+            head, in_quotes, name = line, False, ''
+            for i, ch in enumerate(line):
+                if ch == '"':
+                    in_quotes = not in_quotes
+                elif ch == ',' and not in_quotes:
+                    head, name = line[:i], line[i + 1:].strip()
+                    break
+            attrs = dict(_EXTINF_ATTR_RE.findall(head))
             pending = (attrs, name)
             continue
         if line.startswith('#'):
@@ -71,46 +78,101 @@ def _parse_external_playlist(text: str, base_url: str) -> dict:
     return maps
 
 
+def _fetch_external_playlist(url: str) -> dict | None:
+    """Fetch one external playlist with a hard total deadline.
+
+    requests' timeout is per socket wait, so run the fetch in a daemon worker
+    and stop waiting at the deadline. The worker also checks the deadline while
+    reading chunks and closes the response when it leaves its context.
+    """
+    import requests
+    result = {'entries': None}
+    deadline = time.monotonic() + _EXTERNAL_PLAYLIST_DEADLINE
+
+    def run():
+        try:
+            with requests.get(url, timeout=(2, 5), stream=True) as resp:
+                if resp.status_code != 200:
+                    log.warning('[bridge] external tuner playlist answered HTTP %s', resp.status_code)
+                    return
+                chunks = []
+                size = 0
+                for chunk in resp.iter_content(8192):
+                    if time.monotonic() > deadline:
+                        raise ValueError('playlist fetch exceeded deadline')
+                    if not chunk:
+                        continue
+                    size += len(chunk)
+                    if size > _EXTERNAL_PLAYLIST_MAX_BYTES:
+                        raise ValueError('playlist exceeds 2 MB')
+                    chunks.append(chunk)
+                text = b''.join(chunks).decode('utf-8', errors='replace')
+                result['entries'] = _parse_external_playlist(text, resp.url or url)
+        except Exception as exc:
+            log.warning('[bridge] external tuner playlist failed: %s', type(exc).__name__)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(_EXTERNAL_PLAYLIST_DEADLINE)
+    if worker.is_alive():
+        log.warning('[bridge] external tuner playlist fetch timed out')
+        return None
+    return result['entries']
+
+
+def _store_external_playlist(url: str, entries, previous: dict, event) -> None:
+    with _EXTERNAL_PLAYLIST_LOCK:
+        _EXTERNAL_PLAYLIST_CACHE.clear()
+        now = time.monotonic()
+        if entries is None:
+            _EXTERNAL_PLAYLIST_CACHE[url] = (now + _EXTERNAL_PLAYLIST_FAIL_TTL, previous)
+        else:
+            _EXTERNAL_PLAYLIST_CACHE[url] = (now + _EXTERNAL_PLAYLIST_TTL, entries)
+        _EXTERNAL_PLAYLIST_INFLIGHT.pop(url, None)
+        event.set()
+
+
 def _external_playlist_entries(settings) -> dict:
-    """Fetch and cache the optional external tuner playlist used by /channels.m3u8."""
+    """Fetch and cache the optional external tuner playlist used by /channels.m3u8.
+
+    Only the cache update holds the lock. A stale cached playlist is returned
+    at once while one background thread refreshes it; only the first fetch
+    waits for the network, bounded by _EXTERNAL_PLAYLIST_DEADLINE.
+    """
     url = (getattr(settings, 'external_player_playlist_url', '') or '').strip()
     if not url:
         return {}
-    import requests
     with _EXTERNAL_PLAYLIST_LOCK:
         now = time.monotonic()
         cached = _EXTERNAL_PLAYLIST_CACHE.get(url)
         if cached and cached[0] > now:
             return cached[1]
         previous = cached[1] if cached else {}
-        entries = None
-        try:
-            with requests.get(url, timeout=(2, 5), stream=True) as resp:
-                if resp.status_code != 200:
-                    log.warning('[bridge] external tuner playlist answered HTTP %s', resp.status_code)
-                else:
-                    deadline = time.monotonic() + _EXTERNAL_PLAYLIST_DEADLINE
-                    chunks = []
-                    size = 0
-                    for chunk in resp.iter_content(8192):
-                        if time.monotonic() > deadline:
-                            raise ValueError('playlist fetch exceeded 8 s')
-                        if not chunk:
-                            continue
-                        size += len(chunk)
-                        if size > _EXTERNAL_PLAYLIST_MAX_BYTES:
-                            raise ValueError('playlist exceeds 2 MB')
-                        chunks.append(chunk)
-                    text = b''.join(chunks).decode('utf-8', errors='replace')
-                    entries = _parse_external_playlist(text, resp.url or url)
-        except Exception as exc:
-            log.warning('[bridge] external tuner playlist failed: %s', type(exc).__name__)
-        _EXTERNAL_PLAYLIST_CACHE.clear()
-        if entries is None:
-            _EXTERNAL_PLAYLIST_CACHE[url] = (now + _EXTERNAL_PLAYLIST_FAIL_TTL, previous)
+        inflight = _EXTERNAL_PLAYLIST_INFLIGHT.get(url)
+        if inflight is None:
+            event = threading.Event()
+            _EXTERNAL_PLAYLIST_INFLIGHT[url] = event
+            leader = True
+        else:
+            event = inflight
+            leader = False
+    if not leader:
+        if cached:
             return previous
-        _EXTERNAL_PLAYLIST_CACHE[url] = (now + _EXTERNAL_PLAYLIST_TTL, entries)
-        return entries
+        event.wait(_EXTERNAL_PLAYLIST_DEADLINE)
+        with _EXTERNAL_PLAYLIST_LOCK:
+            cached = _EXTERNAL_PLAYLIST_CACHE.get(url)
+            return cached[1] if cached else {}
+    if cached:
+        threading.Thread(
+            target=lambda: _store_external_playlist(
+                url, _fetch_external_playlist(url), previous, event),
+            daemon=True,
+        ).start()
+        return previous
+    entries = _fetch_external_playlist(url)
+    _store_external_playlist(url, entries, previous, event)
+    return entries if entries is not None else previous
 
 
 @output_bp.route('/channels.m3u8')

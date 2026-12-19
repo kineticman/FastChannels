@@ -83,7 +83,8 @@ The Bridge page has a **Which bridge each source uses** section under the method
 cards. Each DRM-capable source is **Auto** by default: every enabled method that
 serves it carries its DRM channels. Pick one method, such as **Charon** or
 **External tuners (APITuner)**, to keep that source's DRM channels on that method
-only. The other methods' playlists and direct play routes leave them out. If
+only. The other methods' playlists and direct play routes leave them out (the
+three Player methods share one callback route, so it accepts any Player method). If
 the chosen method is switched off or not configured, those channels stay out
 of the outputs until it is set up; Auto is the setting that lets another
 enabled method carry them. The Bridge page only offers methods that can serve

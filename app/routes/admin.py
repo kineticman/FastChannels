@@ -2107,7 +2107,6 @@ def _bridge_coverage(methods: list[dict]) -> dict:
         cls = scrapers.get(name)
         return (getattr(cls, 'display_name', None) or name) if cls else name
 
-    from .. import capture as _capture
     from ..drm_bridge import method_serves_source
 
     def _cells(name: str, enabled: bool) -> dict:
