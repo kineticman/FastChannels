@@ -37,9 +37,23 @@ def _is_self_playlist_url(url: str, own_urls: list[str], server_port: int | None
     Exact canonical origins always match. Loopback addresses match only on the
     port the server process is listening on, not a public proxy port.
     """
+    endpoints = ('/channels.m3u8', '/m3u/bridge')
+    base_paths = set()
+    for own in own_urls:
+        if not own:
+            continue
+        try:
+            base_path = urlsplit(own).path.rstrip('/')
+        except ValueError:
+            base_path = ''
+        if base_path and base_path != '/':
+            base_paths.add(base_path)
+    allowed_paths = set(endpoints)
+    for base_path in base_paths:
+        allowed_paths.update(base_path + endpoint for endpoint in endpoints)
     try:
         parsed = urlsplit(url)
-        if parsed.path.rstrip('/') not in ('/channels.m3u8', '/m3u/bridge'):
+        if parsed.path.rstrip('/') not in allowed_paths:
             return False
         target = _origin_host_port(url)
     except ValueError:

@@ -383,6 +383,22 @@ def update_source(source_id):
     # implemented also avoids a second inline copy silently drifting from
     # it (code review, 2026-08-14). Enabling doesn't purge/lock anything, so
     # it's cheap enough to stay inline below.
+    bridge_requested = 'bridge_method' in data
+    bridge_choice = ''
+    if bridge_requested:
+        raw_choice = data.get('bridge_method')
+        if raw_choice is not None and not isinstance(raw_choice, str):
+            return jsonify({'error': 'bridge_method must be auto, ' + ', '.join(BRIDGE_METHOD_KEYS)}), 422
+        bridge_choice = (raw_choice or '').strip().lower()
+        if bridge_choice in ('auto', 'all'):
+            bridge_choice = ''
+        if bridge_choice and bridge_choice not in BRIDGE_METHOD_KEYS:
+            return jsonify({'error': 'bridge_method must be auto, ' + ', '.join(BRIDGE_METHOD_KEYS)}), 422
+        if bridge_choice:
+            from ..drm_bridge import method_serves_source
+            if not method_serves_source(bridge_choice, source.name):
+                return jsonify({'error': f'{bridge_choice} cannot serve {source.display_name or source.name}.'}), 422
+
     disabling_now = data.get('is_enabled') is False and source.is_enabled
     if disabling_now:
         trigger_source_disable(source.id)
@@ -446,22 +462,9 @@ def update_source(source_id):
             return jsonify({'error': 'new_channel_policy must be inherit, enabled, or review'}), 422
         source.new_channel_policy = policy
         changed = True
-    if 'bridge_method' in data:
-        raw_choice = data.get('bridge_method')
-        if raw_choice is not None and not isinstance(raw_choice, str):
-            return jsonify({'error': 'bridge_method must be auto, ' + ', '.join(BRIDGE_METHOD_KEYS)}), 422
-        choice = (raw_choice or '').strip().lower()
-        if choice in ('auto', 'all'):
-            choice = ''
-        if choice and choice not in BRIDGE_METHOD_KEYS:
-            return jsonify({'error': 'bridge_method must be auto, ' + ', '.join(BRIDGE_METHOD_KEYS)}), 422
-        if choice:
-            from ..drm_bridge import method_serves_source
-            if not method_serves_source(choice, source.name):
-                return jsonify({'error': f'{choice} cannot serve {source.display_name or source.name}.'}), 422
-        if (source.bridge_method or '') != choice:
-            source.bridge_method = choice or None
-            changed = True
+    if bridge_requested and (source.bridge_method or '') != bridge_choice:
+        source.bridge_method = bridge_choice or None
+        changed = True
     if 'disable_after_misses' in data:
         return jsonify({'error': 'Set missing-channel limits per group in Edit playlist'}), 422
     if changed:

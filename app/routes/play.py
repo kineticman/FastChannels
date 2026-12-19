@@ -4431,10 +4431,10 @@ def prismcast_bridge_ts(channel_id):
     session URL, and 302s the client to the MPEG-TS sibling instead.
     """
     from ..models import AppSettings
-    from ..generators.m3u import _prismcast_bridge_url, _needs_prismcast_bridge
+    from ..generators.m3u import _prismcast_bridge_url
     from ..drm_bridge import source_uses_bridge
     channel = channel_for_keyed_id(channel_id)
-    if _needs_prismcast_bridge(channel) and not source_uses_bridge(channel.source, 'prismcast'):
+    if _channel_needs_bridge(channel) and not source_uses_bridge(channel.source, 'prismcast'):
         return Response('This channel is assigned to another bridge method in FastChannels.\n',
                         status=409, mimetype='text/plain')
     settings = AppSettings.get()

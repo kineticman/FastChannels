@@ -40,7 +40,7 @@ _EXTINF_ATTR_RE = re.compile(r'([A-Za-z0-9_-]+)="([^"]*)"')
 
 def _parse_external_playlist(text: str, base_url: str) -> dict:
     """Index an external tuner playlist by channel number/name, tvg-id and channel-id."""
-    maps = {'by_num_name': {}, 'by_tvg_id': {}, 'by_channel_id': {}}
+    maps = {'by_num_name': {}, 'by_tvg_id': {}, 'by_channel_id': {}, 'raw_channel_id': {}}
     pending = None
     for raw in (text or '').lstrip('\ufeff').splitlines():
         line = raw.strip()
@@ -75,6 +75,9 @@ def _parse_external_playlist(text: str, base_url: str) -> dict:
             val = (attrs.get(key) or '').strip()
             if val:
                 maps['by_channel_id'][val] = stream
+        raw_channel_id = (attrs.get('channel-id') or '').strip()
+        if raw_channel_id:
+            maps['raw_channel_id'].setdefault(raw_channel_id, []).append(stream)
     return maps
 
 
@@ -112,6 +115,8 @@ def _fetch_external_playlist(url: str, deadline: float) -> dict | None:
                     raise ValueError('playlist exceeds 2 MB')
                 chunks.append(chunk)
             text = b''.join(chunks).decode('utf-8', errors='replace')
+            if not text.lstrip('\ufeff').lstrip().startswith('#EXTM3U'):
+                raise ValueError('response is not an M3U playlist')
             return _parse_external_playlist(text, resp.url or url)
     except Exception as exc:
         log.warning('[bridge] external tuner playlist failed: %s', type(exc).__name__)
@@ -120,12 +125,14 @@ def _fetch_external_playlist(url: str, deadline: float) -> dict | None:
 
 def _store_external_playlist(url: str, entries, previous: dict, event) -> None:
     with _EXTERNAL_PLAYLIST_LOCK:
-        _EXTERNAL_PLAYLIST_CACHE.clear()
         now = time.monotonic()
         if entries is None:
             _EXTERNAL_PLAYLIST_CACHE[url] = (now + _EXTERNAL_PLAYLIST_FAIL_TTL, previous)
         else:
             _EXTERNAL_PLAYLIST_CACHE[url] = (now + _EXTERNAL_PLAYLIST_TTL, entries)
+        for old_url, (expires_at, _entries) in list(_EXTERNAL_PLAYLIST_CACHE.items()):
+            if old_url != url and expires_at <= now:
+                _EXTERNAL_PLAYLIST_CACHE.pop(old_url, None)
         _EXTERNAL_PLAYLIST_INFLIGHT.pop(url, None)
         event.set()
 
@@ -170,11 +177,15 @@ def _external_playlist_entries(settings) -> dict:
         with _EXTERNAL_PLAYLIST_LOCK:
             cached = _EXTERNAL_PLAYLIST_CACHE.get(url)
             return cached[1] if cached else {}
-    threading.Thread(
-        target=_refresh_external_playlist,
-        args=(url, previous, event),
-        daemon=True,
-    ).start()
+    try:
+        threading.Thread(
+            target=_refresh_external_playlist,
+            args=(url, previous, event),
+            daemon=True,
+        ).start()
+    except Exception as exc:
+        log.warning('[bridge] external tuner playlist worker could not start: %s', type(exc).__name__)
+        _store_external_playlist(url, None, previous, event)
     if cached:
         return previous
     event.wait(_EXTERNAL_PLAYLIST_DEADLINE)

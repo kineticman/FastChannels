@@ -1846,6 +1846,11 @@ def _external_playlist_url(ch, external_entries: dict | None) -> str:
     if not url and ch.source:
         url = (by_channel_id.get(f'{ch.source.name}:{ch.source_channel_id}')
                or by_channel_id.get(f'{ch.source.name}.{ch.source_channel_id}') or '')
+    if not url and ch.source_channel_id:
+        raw_streams = set((external_entries.get('raw_channel_id') or {}).get(
+            str(ch.source_channel_id)) or [])
+        if len(raw_streams) == 1:
+            url = raw_streams.pop()
     if not url:
         url = by_num_name.get((num, name)) or ''
     return url

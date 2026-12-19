@@ -93,7 +93,9 @@ that source, and the source update API rejects other methods.
 FastChannels also serves one combined bridge playlist at `/channels.m3u8` (also
 `/m3u/bridge`) that follows these choices. Charon entries point at FC's Charon play
 route, External tuner entries use the URLs from the playlist URL saved on the
-External tuners card, and the other methods use their own play routes. An Auto
+External tuners card, and the other methods use their own play routes. Without that
+playlist URL, a source assigned to External tuner is left out of `/channels.m3u8`
+(the External tuner API still works). An Auto
 channel gets one URL: the first ready method in this order — External tuner (when
 its playlist has the channel), ah4c, ADBTuner, HDMI Capture, Built-in Capture,
 PrismCast, then Charon. Tune-time event matches use the same order without the

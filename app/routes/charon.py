@@ -224,10 +224,12 @@ def play_charon(channel_id: int):
     if _channel_is_retired(channel):
         return _gone_response()
     if not _charon_channel(channel):
+        from ..capture import SITE_SOURCES
         from ..drm_bridge import source_uses_bridge
         from ..generators.m3u import _prismcast_capturable
         from .play import _channel_needs_bridge
         if (_channel_needs_bridge(channel) and _prismcast_capturable(channel)
+                and not (channel.source and channel.source.name in SITE_SOURCES)
                 and not source_uses_bridge(channel.source, 'charon')):
             return _text('This channel is assigned to another bridge method in FastChannels.', 409)
         # Not (or no longer) a DRM channel: play it directly like any other.
@@ -256,9 +258,11 @@ def play_auto_charon(source_name: str, channel_id: str):
     if _channel_is_retired(channel):
         return _gone_response()
     if not _charon_channel(channel, include_drm_matches=False):
+        from ..capture import SITE_SOURCES
         from ..drm_bridge import source_uses_bridge
         from ..generators.m3u import _needs_prismcast_bridge, _prismcast_capturable
         if (_needs_prismcast_bridge(channel) and _prismcast_capturable(channel)
+                and not (channel.source and channel.source.name in SITE_SOURCES)
                 and not source_uses_bridge(channel.source, 'charon')):
             return _text('This channel is assigned to another bridge method in FastChannels.', 409)
         return play(source_name, channel_id)
