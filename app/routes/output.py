@@ -76,7 +76,9 @@ def _parse_external_playlist(text: str, base_url: str) -> dict:
             if val:
                 maps['by_channel_id'][val] = stream
         raw_channel_id = (attrs.get('channel-id') or '').strip()
-        if raw_channel_id:
+        # A source-qualified guide ID already identifies the provider. Don't
+        # also offer its stream to another provider through the bare ID.
+        if raw_channel_id and not tvg_id.endswith((f'.{raw_channel_id}', f':{raw_channel_id}')):
             maps['raw_channel_id'].setdefault(raw_channel_id, []).append(stream)
     return maps
 

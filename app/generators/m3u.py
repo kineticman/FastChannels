@@ -1,5 +1,7 @@
+import json
 import logging
 import re
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import quote as _url_quote
@@ -362,6 +364,7 @@ def _build_channel_query(filters: dict, *, activity: str = 'active'):
             Source.name,
             Source.display_name,
             Source.chnum_start,
+            Source.bridge_method,
         ),
     ).filter(
         *activity_predicates,
@@ -1833,7 +1836,35 @@ def _prismcast_bridge_ts_url(ch, base_url: str) -> str:
     return f'{base_url}/play/prismcast/{ch.id}.ts{_channel_key_query(ch)}'
 
 
-def _external_playlist_url(ch, external_entries: dict | None) -> str:
+def _apituner_channel_id(ch) -> str:
+    """Match APITuner 0.1.36's merge_catalog in apituner/fastchannels.py.
+
+    Both M3U IDs use this UUID, even when the user renames or renumbers the
+    channel. The default JSON spacing and escaping are part of the UUID input.
+    """
+    key = json.dumps((ch.source.name, ch.source_channel_id))
+    return uuid.uuid5(uuid.NAMESPACE_URL, 'apituner:fastchannels:' + key).hex
+
+
+def _unique_raw_streams(channels, external_entries: dict | None) -> dict[str, str]:
+    """A bare channel-id must identify one stream and one local bridge channel."""
+    raw = (external_entries or {}).get('raw_channel_id') or {}
+    if not raw or not any(ch.source_channel_id in raw for ch in channels):
+        return {}
+    # Check the full catalog even for a ?source= request. Otherwise filtering
+    # out one provider could send its stream to another with the same ID.
+    ids = (_build_channel_query({}, activity='drm_bridge')
+           .with_entities(Channel.source_channel_id).order_by(None)
+           .group_by(Channel.source_channel_id).having(func.count() == 1))
+    unique = {}
+    for (channel_id,) in ids:
+        streams = set(raw.get(channel_id, ()))
+        if len(streams) == 1:
+            unique[channel_id] = streams.pop()
+    return unique
+
+
+def _external_playlist_url(ch, external_entries: dict | None, raw_streams: dict[str, str]) -> str:
     """The external tuner playlist's stream URL for this channel, or ''."""
     if not external_entries:
         return ''
@@ -1843,14 +1874,11 @@ def _external_playlist_url(ch, external_entries: dict | None) -> str:
     num = str(ch.number) if getattr(ch, 'number', None) is not None else ''
     name = ch.name or ''
     url = by_tvg_id.get(_tvg_id(ch)) or ''
-    if not url and ch.source:
+    if not url and ch.source and ch.source_channel_id:
         url = (by_channel_id.get(f'{ch.source.name}:{ch.source_channel_id}')
-               or by_channel_id.get(f'{ch.source.name}.{ch.source_channel_id}') or '')
-    if not url and ch.source_channel_id:
-        raw_streams = set((external_entries.get('raw_channel_id') or {}).get(
-            str(ch.source_channel_id)) or [])
-        if len(raw_streams) == 1:
-            url = raw_streams.pop()
+               or by_channel_id.get(f'{ch.source.name}.{ch.source_channel_id}')
+               or by_channel_id.get(_apituner_channel_id(ch))
+               or raw_streams.get(ch.source_channel_id))
     if not url:
         url = by_num_name.get((num, name)) or ''
     return url
@@ -1890,21 +1918,19 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
         'adbtuner': bool(_fcpb.adbtuner_bridge_active(_s)),
     }
     restricted_ids = _capture.restricted_channel_ids()
+    candidates = _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all()
+    raw_streams = _unique_raw_streams(candidates, external_entries)
 
     def _eligible(ch, method: str) -> bool:
         source = ch.source
         source_name = source.name if source else ''
         if not methods_ready.get(method) or not method_serves_source(method, source_name):
             return False
-        if method == 'external':
-            return bool(_external_playlist_url(ch, external_entries))
         if method in ('charon', 'prismcast'):
             return _prismcast_capturable(ch)
         if method == 'capture':
             return _prismcast_capturable(ch) and ch.id not in restricted_ids
-        if method in PLAYER_METHODS:
-            return True
-        return False
+        return method == 'external' or method in PLAYER_METHODS
 
     def _url_for(ch) -> str:
         chosen = source_bridge_method(ch.source)
@@ -1914,7 +1940,9 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
             if not _eligible(ch, method):
                 continue
             if method == 'external':
-                return _external_playlist_url(ch, external_entries)
+                if url := _external_playlist_url(ch, external_entries, raw_streams):
+                    return url
+                continue
             if method == 'charon':
                 return _charon_play_url(ch, base)
             if method == 'capture':
@@ -1932,7 +1960,7 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
 
     channels = []
     seen = set()
-    for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
+    for ch in candidates:
         if ch.id in seen:
             continue
         if not _needs_prismcast_bridge(ch) and not (ch.source and ch.source.name in DRM_BRIDGE_TRUSTED_SOURCES):
