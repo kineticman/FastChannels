@@ -201,11 +201,13 @@ def feed_m3u_combined_charon(slug):
 
 def _charon_channel(channel) -> bool:
     """A channel Charon serves: a DRM channel Chrome can play, not on a site only
-    Built-in Capture signs in to."""
+    Built-in Capture signs in to, and not assigned to another bridge method."""
     from ..capture import SITE_SOURCES
+    from ..drm_bridge import source_uses_bridge
     from ..generators.m3u import _needs_prismcast_bridge, _prismcast_capturable
     return (_needs_prismcast_bridge(channel) and _prismcast_capturable(channel)
-            and not (channel.source and channel.source.name in SITE_SOURCES))
+            and not (channel.source and channel.source.name in SITE_SOURCES)
+            and source_uses_bridge(channel.source, 'charon'))
 
 
 @charon_bp.route('/play/charon/<int:channel_id>.ts')
@@ -218,6 +220,9 @@ def play_charon(channel_id: int):
     if _channel_is_retired(channel):
         return _gone_response()
     if not _charon_channel(channel):
+        from ..generators.m3u import _needs_prismcast_bridge, _prismcast_capturable
+        if _needs_prismcast_bridge(channel) and _prismcast_capturable(channel):
+            return _text('This channel is assigned to another bridge method in FastChannels.', 409)
         # Not (or no longer) a DRM channel: play it directly like any other.
         return play(channel.source.name, channel.source_channel_id)
     if (blocked := _not_ready()):
@@ -244,6 +249,9 @@ def play_auto_charon(source_name: str, channel_id: str):
     if _channel_is_retired(channel):
         return _gone_response()
     if not _charon_channel(channel):
+        from ..generators.m3u import _needs_prismcast_bridge, _prismcast_capturable
+        if _needs_prismcast_bridge(channel) and _prismcast_capturable(channel):
+            return _text('This channel is assigned to another bridge method in FastChannels.', 409)
         return play(source_name, channel_id)
     return redirect(f'/play/charon/{channel.id}.ts', 302)
 

@@ -96,9 +96,10 @@ Use it to check that the URL and token work and which features the server has.
 ### `GET /channels`
 
 The channels that play only through FastChannels Player: the same set as the
-`/m3u/fc-player` playlist. That means channels that are enabled, active and marked for
-bridge output, from an enabled source the Player can decrypt. Retired channels are
-left out.
+`/m3u/fc-player` playlist, except a source assigned to a different bridge method on
+the Bridge page is left out. That means channels that are enabled, active and marked
+for bridge output, from an enabled source the Player can decrypt. Retired channels
+are left out.
 
 ```json
 {
@@ -278,3 +279,18 @@ v1 stays compatible: fields may be added to responses, but none are renamed, rem
 or change type, and the paths and status codes stay the same. Ignore fields you don't
 recognize. An incompatible change would get a new path (`/api/external-player/v2`), and
 `/capabilities` lists what a server supports.
+
+## Per-source bridge choice
+
+The Bridge page has a **Which bridge each source uses** section. For each
+DRM-capable source you can keep **Auto** (the default: every enabled method that
+serves it carries its DRM channels) or pick one method, for example Charon or
+External tuner (APITuner). A picked method is the only one whose playlists and
+external-tuner API include that source's DRM channels.
+
+FastChannels also serves one bridge playlist at `/channels.m3u8` that carries
+every bridge channel and follows these choices: Charon channels point at the
+Charon play route, External tuner channels use stream URLs from the external
+tuner playlist URL set on the External tuners panel, and the other native
+methods use their own play routes. One consumer can read that playlist instead
+of knowing which bridge each source uses.

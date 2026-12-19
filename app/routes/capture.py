@@ -217,6 +217,10 @@ def capture_playlist(channel_id: int):
         return _text('Built-in capture is not installed or is turned off.', 503)
     from .play import channel_for_keyed_id
     channel = channel_for_keyed_id(channel_id)
+    from ..drm_bridge import source_uses_bridge
+    from ..generators.m3u import _needs_prismcast_bridge
+    if _needs_prismcast_bridge(channel) and not source_uses_bridge(channel.source, 'capture'):
+        return _text('This channel is assigned to another bridge method in FastChannels.', 409)
     if is_page_channel(channel):
         note_self_urls(fastchannels_urls())
         why = check_page_url(channel.stream_url)
@@ -432,6 +436,10 @@ def capture_ts(channel_id: int):
         return _text('Built-in capture is not installed or is turned off.', 503)
     from .play import channel_for_keyed_id
     channel = channel_for_keyed_id(channel_id)
+    from ..drm_bridge import source_uses_bridge
+    from ..generators.m3u import _needs_prismcast_bridge
+    if _needs_prismcast_bridge(channel) and not source_uses_bridge(channel.source, 'capture'):
+        return _text('This channel is assigned to another bridge method in FastChannels.', 409)
     if channel.source and channel.source.name in capture.INCOMPATIBLE_SOURCES:
         return _text(f'{channel.source.display_name} refuses Linux Chrome, so Built-in Capture '
                      'skips it. Use FastChannels Player for it.', 422)

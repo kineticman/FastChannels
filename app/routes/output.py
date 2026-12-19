@@ -1,5 +1,8 @@
 import logging
 import os
+import re
+import time
+from urllib.parse import urljoin
 
 from flask import Blueprint, Response, abort, redirect, request, send_file, stream_with_context
 from ..generators.m3u import (
@@ -23,6 +26,88 @@ from ..xml_cache import (
 log = logging.getLogger(__name__)
 
 output_bp = Blueprint('output', __name__)
+
+_EXTERNAL_PLAYLIST_CACHE = {}
+_EXTERNAL_PLAYLIST_TTL = 30.0
+_EXTINF_ATTR_RE = re.compile(r'([A-Za-z0-9_-]+)="([^"]*)"')
+
+
+def _parse_external_playlist(text: str, base_url: str) -> dict:
+    """Index an external tuner playlist by channel number/name, tvg-id and channel-id."""
+    maps = {'by_num_name': {}, 'by_tvg_id': {}, 'by_channel_id': {}}
+    pending = None
+    for raw in (text or '').lstrip('\ufeff').splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith('#EXTINF'):
+            attrs = dict(_EXTINF_ATTR_RE.findall(line))
+            name = line.rsplit(',', 1)[-1].strip() if ',' in line else ''
+            pending = (attrs, name)
+            continue
+        if line.startswith('#'):
+            continue
+        if pending is None:
+            continue
+        attrs, name = pending
+        pending = None
+        stream = urljoin(base_url, line)
+        num = (attrs.get('tvg-chno') or attrs.get('channel-number') or '').strip()
+        tvg_name = (attrs.get('tvg-name') or name or '').strip()
+        if num and tvg_name:
+            maps['by_num_name'][(num, tvg_name)] = stream
+        if num:
+            maps['by_num_name'].setdefault((num, ''), stream)
+        tvg_id = (attrs.get('tvg-id') or '').strip()
+        if tvg_id:
+            maps['by_tvg_id'][tvg_id] = stream
+        for key in ('channel-id', 'tvg-id'):
+            val = (attrs.get(key) or '').strip()
+            if val:
+                maps['by_channel_id'][val] = stream
+    return maps
+
+
+def _external_playlist_entries(settings) -> dict:
+    """Fetch and cache the optional external tuner playlist used by /channels.m3u8."""
+    url = (getattr(settings, 'external_player_playlist_url', '') or '').strip()
+    if not url:
+        return {}
+    now = time.monotonic()
+    cached = _EXTERNAL_PLAYLIST_CACHE.get(url)
+    if cached and cached[0] > now:
+        return cached[1]
+    import requests
+    entries = {}
+    try:
+        resp = requests.get(url, timeout=(3, 10))
+        if resp.status_code != 200:
+            log.warning('[bridge] external tuner playlist answered HTTP %s', resp.status_code)
+        else:
+            entries = _parse_external_playlist(resp.text, url)
+    except requests.RequestException as exc:
+        log.warning('[bridge] external tuner playlist failed: %s', type(exc).__name__)
+    _EXTERNAL_PLAYLIST_CACHE[url] = (now + _EXTERNAL_PLAYLIST_TTL, entries)
+    return entries
+
+
+@output_bp.route('/channels.m3u8')
+@output_bp.route('/m3u/bridge')
+def m3u_bridge():
+    """One bridge playlist for every DRM channel, routed by each source's bridge choice."""
+    settings = AppSettings.get()
+    if not settings.bridge_enabled:
+        return Response('Bridge mode is off (Bridge page).\n', status=503, mimetype='text/plain',
+                        headers={'Retry-After': '15'})
+    from .. import fc_player_bridge
+    external_entries = (_external_playlist_entries(settings)
+                        if fc_player_bridge.external_player_configured(settings) else {})
+    from ..generators.m3u import generate_bridge_m3u
+    content = generate_bridge_m3u(_filters(), base_url=public_base_url(),
+                                  external_entries=external_entries)
+    return Response(content, mimetype='application/x-mpegurl',
+                    headers={'Content-Disposition': 'attachment; filename="fastchannels-bridge.m3u"',
+                             'Cache-Control': 'no-store, max-age=0, must-revalidate'})
 
 
 def _log_epg_request(label: str, path, stale: bool) -> None:

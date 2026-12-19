@@ -411,6 +411,8 @@ def app_settings():
             row.external_player_enabled = bool(data['external_player_enabled'])
             if row.external_player_enabled and not (row.external_player_token or '').strip():
                 row.external_player_token = fc_player_bridge.new_external_player_token()
+        if 'external_player_playlist_url' in data:
+            row.external_player_playlist_url = _normalize_stream_url(data['external_player_playlist_url'])
         if 'adbtuner_enabled' in data:
             row.adbtuner_enabled = bool(data['adbtuner_enabled'])
         if 'adbtuner_url' in data:
@@ -512,6 +514,7 @@ def _external_player_state(row) -> dict:
         'external_player_enabled': bool(from_env) or bool(row.external_player_enabled),
         'external_player_token': from_env or (row.external_player_token or ''),
         'external_player_token_source': 'env' if from_env else 'db',
+        'external_player_playlist_url': row.external_player_playlist_url or '',
     }
 
 

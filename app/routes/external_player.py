@@ -62,9 +62,11 @@ def _catalog_channels() -> list:
     (generate_fc_player_m3u, without its Gracenote split): bridge-only, enabled,
     active, from an enabled source the Player can decrypt."""
     from ..generators.m3u import _build_channel_query
+    from ..drm_bridge import source_uses_bridge
     return [
         ch for ch in _build_channel_query({}, activity='drm_bridge').all()
         if ch.source and ch.source.name in DRM_BRIDGE_TRUSTED_SOURCES and not _is_retired(ch)
+        and source_uses_bridge(ch.source, 'external')
     ]
 
 
@@ -95,16 +97,20 @@ def _catalog_channel(source_name: str, channel_id: str):
     from ..generators.m3u import bridge_only_clause
     if source_name not in DRM_BRIDGE_TRUSTED_SOURCES:
         return None
-    return (Channel.query.join(Source)
-            .filter(Source.name == source_name,
-                    Channel.source_channel_id == channel_id,
-                    Source.is_enabled == True,
-                    Source.epg_only == False,
-                    Channel.is_enabled == True,
-                    Channel.is_active == True,
-                    Channel.stream_url != None,
-                    bridge_only_clause())
-            .first())
+    from ..drm_bridge import source_uses_bridge
+    channel = (Channel.query.join(Source)
+               .filter(Source.name == source_name,
+                       Channel.source_channel_id == channel_id,
+                       Source.is_enabled == True,
+                       Source.epg_only == False,
+                       Channel.is_enabled == True,
+                       Channel.is_active == True,
+                       Channel.stream_url != None,
+                       bridge_only_clause())
+               .first())
+    if channel is not None and not source_uses_bridge(channel.source, 'external'):
+        return None
+    return channel
 
 
 @external_player_bp.post('/prepare')

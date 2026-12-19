@@ -44,6 +44,41 @@ DRM_BRIDGE_TRUSTED_SOURCES = frozenset({
 })
 
 
+# Bridge methods a source can be assigned to. A NULL/empty assignment (Auto)
+# keeps the old behaviour: every enabled method that can serve the source carries
+# its DRM channels. An explicit choice sends the source's DRM channels only to
+# that method's playlists and external-tuner API.
+BRIDGE_METHOD_KEYS = ('charon', 'external', 'prismcast', 'capture', 'hdmi', 'ah4c', 'adbtuner')
+
+
+def source_bridge_method(source) -> str:
+    """This source's chosen bridge method key, or '' for Auto (all enabled methods)."""
+    if source is None:
+        return ''
+    value = (getattr(source, 'bridge_method', '') or '').strip().lower()
+    return value if value in BRIDGE_METHOD_KEYS else ''
+
+
+PLAYER_METHODS = frozenset({'hdmi', 'ah4c', 'adbtuner'})
+
+
+def source_uses_bridge(source, method: str | None) -> bool:
+    """Whether DRM channels of `source` belong in `method`'s output.
+
+    The FastChannels Player methods share one capture stack, so choosing any of
+    them keeps the source out of the browser/Charon/external methods. method=None
+    disables the check (used by the one mixed bridge playlist).
+    """
+    if method is None:
+        return True
+    chosen = source_bridge_method(source)
+    if not chosen:
+        return True
+    if method in PLAYER_METHODS and chosen in PLAYER_METHODS:
+        return True
+    return chosen == method
+
+
 def _builtin_capture_serves(source_name: str) -> bool:
     """Built-in capture add-on (app/capture) installed and on, and this source's
     license server accepts Linux Chrome."""

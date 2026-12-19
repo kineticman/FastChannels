@@ -16,6 +16,7 @@ from ..models import Source, Channel, SourceCache
 from ..scrapers import registry, stream_pin
 from ..scrapers.amazon_prime_free import AMAZON_DRM_SOURCES
 from ..source_config import is_source_config_complete
+from ..drm_bridge import BRIDGE_METHOD_KEYS
 try:
     from croniter import croniter as _croniter
 except ImportError:
@@ -445,6 +446,15 @@ def update_source(source_id):
             return jsonify({'error': 'new_channel_policy must be inherit, enabled, or review'}), 422
         source.new_channel_policy = policy
         changed = True
+    if 'bridge_method' in data:
+        choice = (data['bridge_method'] or '').strip().lower()
+        if choice in ('auto', 'all'):
+            choice = ''
+        if choice and choice not in BRIDGE_METHOD_KEYS:
+            return jsonify({'error': 'bridge_method must be auto, ' + ', '.join(BRIDGE_METHOD_KEYS)}), 422
+        if (source.bridge_method or '') != choice:
+            source.bridge_method = choice or None
+            changed = True
     if 'disable_after_misses' in data:
         return jsonify({'error': 'Set missing-channel limits per group in Edit playlist'}), 422
     if changed:

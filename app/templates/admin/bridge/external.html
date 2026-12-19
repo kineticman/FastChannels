@@ -21,6 +21,16 @@
           {% endif %}
         </div>
       </div>
+      <div class="fields-grid" style="max-width:560px">
+        <div class="field field-full">
+          <label for="external-player-playlist-url">Tuner playlist URL <span class="faint">(optional)</span></label>
+          <div style="display:flex;gap:0.5rem">
+            <input type="text" id="external-player-playlist-url" value="{{ external_player_playlist_url }}" placeholder="http://192.168.1.50:8080/channels.m3u8" style="flex:1;font-family:monospace">
+            <button class="btn btn-secondary" id="external-player-playlist-url-save" onclick="saveExternalPlayerPlaylistUrl()">Save</button>
+          </div>
+          <div class="help">The external tuner's own M3U playlist. FastChannels uses its stream URLs in the one bridge playlist at <code>/channels.m3u8</code> for sources assigned to External tuner.</div>
+        </div>
+      </div>
       <div class="field-actions">
         <span class="save-status" id="external-player-status"></span>
         {% if not external_player_token_from_env %}

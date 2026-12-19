@@ -76,3 +76,17 @@ shows which sources each method covers on your server.
 
 Turn on Built-in Capture, add one DRM source, run its Stream Audit and play a
 channel. If the picture and your server's load are fine, you're done.
+
+## One bridge choice per source
+
+The Bridge page has a **Which bridge each source uses** section under the method
+cards. Each DRM-capable source is **Auto** by default: every enabled method that
+serves it carries its DRM channels. Pick one method, such as **Charon** or
+**External tuners (APITuner)**, to keep that source's DRM channels on that method
+only. The other methods' playlists and direct play routes leave them out.
+
+FastChannels also serves one combined bridge playlist at `/channels.m3u8` (also
+`/m3u/bridge`) that follows these choices. Charon entries point at FC's Charon play
+route, External tuner entries use the URLs from the playlist URL saved on the
+External tuners card, and the other methods use their own play routes. Add that one
+URL to Channels DVR or another player instead of adding a playlist per bridge.

@@ -4085,6 +4085,11 @@ def play_fc_player_bridge(source_name: str, channel_id: str):
     if not needs_bridge:
         return play(source_name, channel_id)
 
+    from ..drm_bridge import source_uses_bridge
+    if not source_uses_bridge(channel.source, 'hdmi'):
+        return Response('This channel is assigned to another bridge method in FastChannels.\n',
+                        status=409, mimetype='text/plain')
+
     from .. import fc_player_bridge
     from ..models import AppSettings
 
@@ -4237,6 +4242,11 @@ def play_auto(source_name: str, channel_id: str):
     if not needs_bridge:
         return play(source_name, channel_id)
 
+    from ..drm_bridge import source_uses_bridge
+    if not source_uses_bridge(channel.source, 'hdmi'):
+        return Response('This channel is assigned to another bridge method in FastChannels.\n',
+                        status=409, mimetype='text/plain')
+
     from .. import fc_player_bridge
     from ..generators.m3u import _ah4c_play_url
     from ..models import AppSettings
@@ -4284,9 +4294,13 @@ def play_auto_capture(source_name: str, channel_id: str):
         return _gone_response()
 
     from .. import capture
+    from ..drm_bridge import source_uses_bridge
     from ..generators.m3u import _needs_prismcast_bridge, _prismcast_capturable
     if not (_needs_prismcast_bridge(channel) and _prismcast_capturable(channel)):
         return play(source_name, channel_id)
+    if not source_uses_bridge(channel.source, 'capture'):
+        return Response('This channel is assigned to another bridge method in FastChannels.\n',
+                        status=409, mimetype='text/plain')
     if source_name in capture.INCOMPATIBLE_SOURCES or channel.id in capture.restricted_channel_ids():
         return Response('This channel needs a bridge, and its provider refuses Built-in Capture.\n',
                         status=422, mimetype='text/plain')
@@ -4351,8 +4365,12 @@ def prismcast_bridge_ts(channel_id):
     session URL, and 302s the client to the MPEG-TS sibling instead.
     """
     from ..models import AppSettings
-    from ..generators.m3u import _prismcast_bridge_url
+    from ..generators.m3u import _prismcast_bridge_url, _needs_prismcast_bridge
+    from ..drm_bridge import source_uses_bridge
     channel = channel_for_keyed_id(channel_id)
+    if _needs_prismcast_bridge(channel) and not source_uses_bridge(channel.source, 'prismcast'):
+        return Response('This channel is assigned to another bridge method in FastChannels.\n',
+                        status=409, mimetype='text/plain')
     settings = AppSettings.get()
     prismcast_url = (settings.effective_prismcast_url() or '').strip().rstrip('/')
     if not settings.prismcast_capture_configured():
