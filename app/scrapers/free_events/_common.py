@@ -34,6 +34,9 @@ class Event:
     description: str | None = None
     live: bool = False      # upstream says it is on now
     tags: list[str] = field(default_factory=list)
+    # The same event on another network ("<network>.<id>"): left out there,
+    # so one event gets one channel.
+    same_as: list[str] = field(default_factory=list)
 
 
 class EventNetwork:

@@ -8,12 +8,13 @@ from datetime import datetime, timedelta, timezone
 
 from ..base import BaseScraper, ChannelData, ConfigField, ProgramData, StreamDeadError, EVENT_CHANNEL_TAG
 from ._common import Event, EventNotUp
-from . import pwhl, youtube
+from . import nasaplus, pwhl, youtube
 
 logger = logging.getLogger(__name__)
 
 NETWORKS = [
     pwhl.PWHL(),
+    nasaplus.NASAPlus(),
     *youtube.CHANNELS,
 ]
 _BY_KEY = {n.key: n for n in NETWORKS}
@@ -131,6 +132,10 @@ class FreeEventsScraper(BaseScraper):
             out.extend((net, e) for e in events if e.end > now and e.start < now + _LOOKAHEAD)
         if changed:
             self._update_cache(_LAST_GOOD_CACHE_KEY, last_good)
+        # One channel per event: drop copies another network claims (NASA+
+        # names its YouTube stream).
+        dupes = {d for _, e in out for d in e.same_as}
+        out = [(n, e) for n, e in out if f'{n.key}.{e.id}' not in dupes]
         return sorted(out, key=lambda ne: (ne[1].start, ne[0].key, ne[1].id))
 
     def fetch_channels(self) -> list[ChannelData]:
