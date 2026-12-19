@@ -643,7 +643,11 @@ def _bein_playlist(channel_id: str, variant: str | None):
     try:
         master_url = scraper.resolve(channel.stream_url)
     except Exception as e:  # noqa: BLE001
-        logger.warning('[bein-proxy] resolve failed for %s: %s', channel.source_channel_id, type(e).__name__)
+        # Requests exceptions can carry a signed URL; log only their type.
+        detail = type(e).__name__
+        if not isinstance(e, _requests.RequestException):
+            detail = f'{detail}: {_error_header(str(e))}'
+        logger.warning('[bein-proxy] resolve failed for %s: %s', channel.source_channel_id, detail)
         return _unavailable_response(str(e))
     finally:
         for pending, persist in ((scraper._pending_config_updates, persist_source_config_updates),
