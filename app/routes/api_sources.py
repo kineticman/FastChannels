@@ -455,6 +455,10 @@ def update_source(source_id):
             choice = ''
         if choice and choice not in BRIDGE_METHOD_KEYS:
             return jsonify({'error': 'bridge_method must be auto, ' + ', '.join(BRIDGE_METHOD_KEYS)}), 422
+        if choice:
+            from ..drm_bridge import method_serves_source
+            if not method_serves_source(choice, source.name):
+                return jsonify({'error': f'{choice} cannot serve {source.display_name or source.name}.'}), 422
         if (source.bridge_method or '') != choice:
             source.bridge_method = choice or None
             changed = True

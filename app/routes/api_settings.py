@@ -18,6 +18,7 @@ from ..timezone_utils import normalize_timezone_name, write_timezone_cache
 
 from .api_shared import _invalidate_and_refresh_xml
 from .api_dvr import _reconcile_drm_bridge_mode
+from ..url import public_base_url
 
 settings_bp = Blueprint('api_settings', __name__)
 
@@ -30,7 +31,10 @@ def _normalize_server_url(value: str | None, default_port: int | None = None) ->
     if '://' not in raw:
         raw = f'http://{raw}'
 
-    parsed = urlsplit(raw)
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return None
     scheme = parsed.scheme or 'http'
     netloc = parsed.netloc or parsed.path
     path = parsed.path if parsed.netloc else ''
@@ -60,7 +64,10 @@ def _normalize_stream_url(value: str | None) -> str | None:
         return None
     if '://' not in raw:
         raw = f'http://{raw}'
-    parsed = urlsplit(raw)
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return None
     if parsed.scheme not in {'http', 'https'} or not parsed.netloc:
         return None
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or '/', parsed.query, ''))
@@ -416,7 +423,10 @@ def app_settings():
             if raw_playlist_url is not None and not isinstance(raw_playlist_url, str):
                 return jsonify({'error': 'Invalid external tuner playlist URL.'}), 422
             raw_text = (raw_playlist_url or '').strip()
-            playlist_url = _normalize_stream_url(raw_playlist_url)
+            try:
+                playlist_url = _normalize_stream_url(raw_playlist_url)
+            except ValueError:
+                playlist_url = None
             valid = bool(playlist_url) and not any(c.isspace() for c in raw_text)
             if valid and '://' in raw_text and not raw_text.lower().startswith(('http://', 'https://')):
                 valid = False
@@ -427,6 +437,18 @@ def app_settings():
                     valid = bool(parsed.hostname)
                 except ValueError:
                     valid = False
+            if valid:
+                try:
+                    own = {urlsplit(request.host_url).netloc}
+                    base = public_base_url()
+                    if base:
+                        own.add(urlsplit(base).netloc)
+                    parsed = urlsplit(playlist_url)
+                    if (parsed.path.rstrip('/') in ('/channels.m3u8', '/m3u/bridge')
+                            and parsed.netloc in own):
+                        return jsonify({'error': 'External tuner playlist URL cannot point at FastChannels itself.'}), 422
+                except ValueError:
+                    pass
             if raw_text and not valid:
                 return jsonify({'error': 'Invalid external tuner playlist URL.'}), 422
             row.external_player_playlist_url = playlist_url if valid else None

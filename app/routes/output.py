@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+import threading
 import time
 from urllib.parse import urljoin
 
@@ -31,6 +32,8 @@ _EXTERNAL_PLAYLIST_CACHE = {}
 _EXTERNAL_PLAYLIST_TTL = 30.0
 _EXTERNAL_PLAYLIST_FAIL_TTL = 5.0
 _EXTERNAL_PLAYLIST_MAX_BYTES = 2 * 1024 * 1024
+_EXTERNAL_PLAYLIST_DEADLINE = 8.0
+_EXTERNAL_PLAYLIST_LOCK = threading.Lock()
 _EXTINF_ATTR_RE = re.compile(r'([A-Za-z0-9_-]+)="([^"]*)"')
 
 
@@ -58,8 +61,6 @@ def _parse_external_playlist(text: str, base_url: str) -> dict:
         tvg_name = (attrs.get('tvg-name') or name or '').strip()
         if num and tvg_name:
             maps['by_num_name'][(num, tvg_name)] = stream
-        if num:
-            maps['by_num_name'].setdefault((num, ''), stream)
         tvg_id = (attrs.get('tvg-id') or '').strip()
         if tvg_id:
             maps['by_tvg_id'][tvg_id] = stream
@@ -75,37 +76,41 @@ def _external_playlist_entries(settings) -> dict:
     url = (getattr(settings, 'external_player_playlist_url', '') or '').strip()
     if not url:
         return {}
-    now = time.monotonic()
-    cached = _EXTERNAL_PLAYLIST_CACHE.get(url)
-    if cached and cached[0] > now:
-        return cached[1]
     import requests
-    previous = cached[1] if cached else {}
-    entries = None
-    try:
-        with requests.get(url, timeout=(2, 5), stream=True) as resp:
-            if resp.status_code != 200:
-                log.warning('[bridge] external tuner playlist answered HTTP %s', resp.status_code)
-            else:
-                chunks = []
-                size = 0
-                for chunk in resp.iter_content(8192):
-                    if not chunk:
-                        continue
-                    size += len(chunk)
-                    if size > _EXTERNAL_PLAYLIST_MAX_BYTES:
-                        raise ValueError('playlist exceeds 2 MB')
-                    chunks.append(chunk)
-                text = b''.join(chunks).decode('utf-8', errors='replace')
-                entries = _parse_external_playlist(text, resp.url or url)
-    except Exception as exc:
-        log.warning('[bridge] external tuner playlist failed: %s', type(exc).__name__)
-    _EXTERNAL_PLAYLIST_CACHE.clear()
-    if entries is None:
-        _EXTERNAL_PLAYLIST_CACHE[url] = (now + _EXTERNAL_PLAYLIST_FAIL_TTL, previous)
-        return previous
-    _EXTERNAL_PLAYLIST_CACHE[url] = (now + _EXTERNAL_PLAYLIST_TTL, entries)
-    return entries
+    with _EXTERNAL_PLAYLIST_LOCK:
+        now = time.monotonic()
+        cached = _EXTERNAL_PLAYLIST_CACHE.get(url)
+        if cached and cached[0] > now:
+            return cached[1]
+        previous = cached[1] if cached else {}
+        entries = None
+        try:
+            with requests.get(url, timeout=(2, 5), stream=True) as resp:
+                if resp.status_code != 200:
+                    log.warning('[bridge] external tuner playlist answered HTTP %s', resp.status_code)
+                else:
+                    deadline = time.monotonic() + _EXTERNAL_PLAYLIST_DEADLINE
+                    chunks = []
+                    size = 0
+                    for chunk in resp.iter_content(8192):
+                        if time.monotonic() > deadline:
+                            raise ValueError('playlist fetch exceeded 8 s')
+                        if not chunk:
+                            continue
+                        size += len(chunk)
+                        if size > _EXTERNAL_PLAYLIST_MAX_BYTES:
+                            raise ValueError('playlist exceeds 2 MB')
+                        chunks.append(chunk)
+                    text = b''.join(chunks).decode('utf-8', errors='replace')
+                    entries = _parse_external_playlist(text, resp.url or url)
+        except Exception as exc:
+            log.warning('[bridge] external tuner playlist failed: %s', type(exc).__name__)
+        _EXTERNAL_PLAYLIST_CACHE.clear()
+        if entries is None:
+            _EXTERNAL_PLAYLIST_CACHE[url] = (now + _EXTERNAL_PLAYLIST_FAIL_TTL, previous)
+            return previous
+        _EXTERNAL_PLAYLIST_CACHE[url] = (now + _EXTERNAL_PLAYLIST_TTL, entries)
+        return entries
 
 
 @output_bp.route('/channels.m3u8')

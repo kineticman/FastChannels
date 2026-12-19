@@ -2108,17 +2108,12 @@ def _bridge_coverage(methods: list[dict]) -> dict:
         return (getattr(cls, 'display_name', None) or name) if cls else name
 
     from .. import capture as _capture
+    from ..drm_bridge import method_serves_source
 
     def _cells(name: str, enabled: bool) -> dict:
         cells = {}
         for key in ('prismcast', 'charon', 'capture', 'hdmi', 'ah4c', 'adbtuner', 'external'):
-            # Built-in capture is PrismCast's approach inside FC, minus the sources
-            # whose license servers refuse Linux Chrome; the Player methods need the
-            # per-source verified list.
-            if (key == 'capture' and name in _capture.INCOMPATIBLE_SOURCES) or (
-                    key != 'capture' and name in _capture.SITE_SOURCES):
-                cells[key] = 'na'
-            elif key in ('hdmi', 'ah4c', 'adbtuner', 'external') and name not in DRM_BRIDGE_TRUSTED_SOURCES:
+            if not method_serves_source(key, name):
                 cells[key] = 'na'
             elif not enabled:
                 cells[key] = 'supported'

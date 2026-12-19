@@ -204,8 +204,9 @@ def _charon_channel(channel) -> bool:
     Built-in Capture signs in to, and not assigned to another bridge method."""
     from ..capture import SITE_SOURCES
     from ..drm_bridge import source_uses_bridge
-    from ..generators.m3u import _needs_prismcast_bridge, _prismcast_capturable
-    return (_needs_prismcast_bridge(channel) and _prismcast_capturable(channel)
+    from ..generators.m3u import _prismcast_capturable
+    from .play import _channel_needs_bridge
+    return (_channel_needs_bridge(channel) and _prismcast_capturable(channel)
             and not (channel.source and channel.source.name in SITE_SOURCES)
             and source_uses_bridge(channel.source, 'charon'))
 
@@ -221,8 +222,9 @@ def play_charon(channel_id: int):
         return _gone_response()
     if not _charon_channel(channel):
         from ..drm_bridge import source_uses_bridge
-        from ..generators.m3u import _needs_prismcast_bridge, _prismcast_capturable
-        if (_needs_prismcast_bridge(channel) and _prismcast_capturable(channel)
+        from ..generators.m3u import _prismcast_capturable
+        from .play import _channel_needs_bridge
+        if (_channel_needs_bridge(channel) and _prismcast_capturable(channel)
                 and not source_uses_bridge(channel.source, 'charon')):
             return _text('This channel is assigned to another bridge method in FastChannels.', 409)
         # Not (or no longer) a DRM channel: play it directly like any other.
@@ -252,8 +254,9 @@ def play_auto_charon(source_name: str, channel_id: str):
         return _gone_response()
     if not _charon_channel(channel):
         from ..drm_bridge import source_uses_bridge
-        from ..generators.m3u import _needs_prismcast_bridge, _prismcast_capturable
-        if (_needs_prismcast_bridge(channel) and _prismcast_capturable(channel)
+        from ..generators.m3u import _prismcast_capturable
+        from .play import _channel_needs_bridge
+        if (_channel_needs_bridge(channel) and _prismcast_capturable(channel)
                 and not source_uses_bridge(channel.source, 'charon')):
             return _text('This channel is assigned to another bridge method in FastChannels.', 409)
         return play(source_name, channel_id)

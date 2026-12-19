@@ -86,10 +86,14 @@ serves it carries its DRM channels. Pick one method, such as **Charon** or
 only. The other methods' playlists and direct play routes leave them out. If
 the chosen method is switched off or not configured, those channels stay out
 of the outputs until it is set up; Auto is the setting that lets another
-enabled method carry them.
+enabled method carry them. The Bridge page only offers methods that can serve
+that source, and the source update API rejects other methods.
 
 FastChannels also serves one combined bridge playlist at `/channels.m3u8` (also
 `/m3u/bridge`) that follows these choices. Charon entries point at FC's Charon play
 route, External tuner entries use the URLs from the playlist URL saved on the
-External tuners card, and the other methods use their own play routes. Add that one
-URL to Channels DVR or another player instead of adding a playlist per bridge.
+External tuners card, and the other methods use their own play routes. An Auto
+channel gets one URL: the first ready method in this order — External tuner (when
+its playlist has the channel), Charon, Built-in Capture, PrismCast, HDMI Capture,
+ah4c, then ADBTuner. Add that one URL to Channels DVR or another player instead of
+adding a playlist per bridge.

@@ -2750,7 +2750,6 @@ async function saveExternalPlayerToggle() {
 async function saveExternalPlayerPlaylistUrl() {
   const input = document.getElementById('external-player-playlist-url');
   if (!input) return;
-  const status = document.getElementById('external-player-status');
   await saveSettings({ external_player_playlist_url: input.value.trim() }, 'external-player-status');
 }
 

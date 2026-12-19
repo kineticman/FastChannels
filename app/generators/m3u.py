@@ -1239,7 +1239,8 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
         channels.append(ch)
         _seen.add(ch.id)
     if with_drm_matches:
-        channels.extend(ch for ch in _paramount_match_channels() if ch.id not in _seen)
+        channels.extend(ch for ch in _paramount_match_channels()
+                        if ch.id not in _seen and source_uses_bridge(ch.source, bridge_method))
 
     chnum_map, warnings = _resolve_chnum_map(
         channels,
@@ -1846,7 +1847,7 @@ def _external_playlist_url(ch, external_entries: dict | None) -> str:
         url = (by_channel_id.get(f'{ch.source.name}:{ch.source_channel_id}')
                or by_channel_id.get(f'{ch.source.name}.{ch.source_channel_id}') or '')
     if not url:
-        url = by_num_name.get((num, name)) or by_num_name.get((num, '')) or ''
+        url = by_num_name.get((num, name)) or ''
     return url
 
 
@@ -1864,7 +1865,7 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
     """
     from .. import capture as _capture
     from .. import fc_player_bridge as _fcpb
-    from ..drm_bridge import PLAYER_METHODS, source_bridge_method
+    from ..drm_bridge import PLAYER_METHODS, method_serves_source, source_bridge_method
 
     filters = filters or {}
     base = (base_url or '').rstrip('/')
@@ -1883,27 +1884,21 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
         'ah4c': bool(_fcpb.ah4c_bridge_active(_s)),
         'adbtuner': bool(_fcpb.adbtuner_bridge_active(_s)),
     }
-    site_sources = _capture.SITE_SOURCES
     restricted_ids = _capture.restricted_channel_ids()
 
     def _eligible(ch, method: str) -> bool:
         source = ch.source
         source_name = source.name if source else ''
+        if not methods_ready.get(method) or not method_serves_source(method, source_name):
+            return False
         if method == 'external':
-            return (methods_ready['external'] and source_name in DRM_BRIDGE_TRUSTED_SOURCES
-                    and bool(_external_playlist_url(ch, external_entries)))
-        if method == 'charon':
-            return (methods_ready['charon'] and _prismcast_capturable(ch)
-                    and source_name not in site_sources)
+            return bool(_external_playlist_url(ch, external_entries))
+        if method in ('charon', 'prismcast'):
+            return _prismcast_capturable(ch)
         if method == 'capture':
-            return (methods_ready['capture'] and _prismcast_capturable(ch)
-                    and source_name not in _capture.INCOMPATIBLE_SOURCES
-                    and ch.id not in restricted_ids)
-        if method == 'prismcast':
-            return (methods_ready['prismcast'] and _prismcast_capturable(ch)
-                    and source_name not in site_sources)
+            return _prismcast_capturable(ch) and ch.id not in restricted_ids
         if method in PLAYER_METHODS:
-            return methods_ready[method] and source_name in DRM_BRIDGE_TRUSTED_SOURCES
+            return True
         return False
 
     def _url_for(ch) -> str:

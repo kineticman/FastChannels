@@ -4154,6 +4154,17 @@ def play_fc_player_bridge(source_name: str, channel_id: str):
     return Response('', status=204)
 
 
+def _channel_needs_bridge(channel) -> bool:
+    """Whether a normal tune of this channel must go through a DRM bridge."""
+    from ..generators.m3u import _needs_prismcast_bridge
+    if _needs_prismcast_bridge(channel):
+        return True
+    if channel.source and channel.source.name == 'paramount':
+        from ..scrapers.paramount import channel_is_drm_event
+        return bool(channel_is_drm_event(channel))
+    return False
+
+
 def _drm_event_handoff(channel):
     """Send a tune of a Widevine match, listed with the normal channels, to
     whichever bridge is set up. Decided now because the format isn't known when
@@ -4200,9 +4211,17 @@ def _drm_event_handoff(channel):
         return None
 
     def _charon_target():
-        if settings.bridge_enabled and settings.charon_capture_configured():
-            return f'/play/charon/{channel.id}.ts'
-        return None
+        if not (settings.bridge_enabled and settings.charon_capture_configured()):
+            return None
+        if not _channel_needs_bridge(channel):
+            return None
+        from ..generators.m3u import _prismcast_capturable
+        if not _prismcast_capturable(channel):
+            return None
+        from ..capture import SITE_SOURCES
+        if channel.source and channel.source.name in SITE_SOURCES:
+            return None
+        return f'/play/charon/{channel.id}.ts'
 
     chosen = source_bridge_method(channel.source)
     target = None
@@ -4222,9 +4241,15 @@ def _drm_event_handoff(channel):
             if target:
                 break
     if not target:
-        logger.warning('[play] %s/%s is Widevine and no bridge is set up',
-                       source_name, channel.source_channel_id)
-        message = 'This match is Widevine-protected and needs a DRM bridge (Settings > Bridge).'
+        if chosen:
+            logger.warning('[play] %s/%s is Widevine and its source is assigned to %s, which is off or cannot play it',
+                           source_name, channel.source_channel_id, chosen)
+            message = (f'This Widevine match is assigned to the {chosen} bridge method, '
+                       'which is switched off or cannot play it.')
+        else:
+            logger.warning('[play] %s/%s is Widevine and no bridge is set up',
+                           source_name, channel.source_channel_id)
+            message = 'This match is Widevine-protected and needs a DRM bridge (Settings > Bridge).'
         return Response(message + '\n', status=503, mimetype='text/plain',
                         headers={'X-FastChannels-Error': message})
     logger.info('[play] %s/%s is Widevine -> %s', source_name, channel.source_channel_id, target.split('?')[0])

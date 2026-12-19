@@ -82,6 +82,27 @@ def source_uses_bridge(source, method: str | None) -> bool:
     return chosen == method
 
 
+def method_serves_source(method: str, source_name: str | None) -> bool:
+    """Whether `method` can serve DRM channels from `source_name` at all.
+
+    Matches the Bridge page's coverage table: capture handles Linux-Chrome
+    sources except the incompatible ones; every other method refuses the
+    Capture-only sign-in sites; Player/external methods cover only the verified
+    trusted sources; browser methods cover every DRM-capable source.
+    """
+    if method not in BRIDGE_METHOD_KEYS or not source_name:
+        return False
+    from . import capture
+    if method != 'capture' and source_name in capture.SITE_SOURCES:
+        return False
+    if method == 'capture':
+        return source_name not in capture.INCOMPATIBLE_SOURCES
+    if method in ('hdmi', 'ah4c', 'adbtuner', 'external'):
+        return source_name in DRM_BRIDGE_TRUSTED_SOURCES
+    from .scrapers import registry
+    return source_name in registry.drm_capable_source_names()
+
+
 def _builtin_capture_serves(source_name: str) -> bool:
     """Built-in capture add-on (app/capture) installed and on, and this source's
     license server accepts Linux Chrome."""

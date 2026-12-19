@@ -171,12 +171,10 @@
           </a>
           {% endfor %}
           {% if loop.last %}
-          {% if bridge_coverage.enabled %}
           <a href="#settings-section-sources" class="bridge-nav-plain">
             <span>Which bridge each source uses</span>
             <small>Per-source bridge choice</small>
           </a>
-          {% endif %}
           <a href="#settings-section-devices" class="bridge-nav-plain">
             <span>Your devices</span>
             <small>{{ 'Fire TV and Android TV' if any_player_method else 'Used by HDMI, ah4c and ADBTuner' }}</small>
@@ -191,7 +189,7 @@
             <optgroup label="{{ group_label }}">
               {% for key in keys %}<option value="settings-section-{{ key }}">{{ panel[key].title }} ({{ status_text[status(methods_by_key[key])]|lower }})</option>{% endfor %}
               {% if loop.last %}
-              {% if bridge_coverage.enabled %}<option value="settings-section-sources">Which bridge each source uses</option>{% endif %}
+              <option value="settings-section-sources">Which bridge each source uses</option>
               <option value="settings-section-devices">Your devices</option>
               {% endif %}
             </optgroup>
@@ -278,7 +276,7 @@
           <div class="bridge-panel-head">
             <div class="bridge-panel-title">
               <h2 id="bridge-title-sources" tabindex="-1">Which bridge each source uses</h2>
-              <p>Auto sends a source's DRM channels to every bridge method that is on. Pick one to keep that source on that bridge only. The one bridge playlist at <code>/channels.m3u8</code> follows these choices.</p>
+              <p>Auto sends a source's DRM channels to every bridge method that is on. Pick one to keep that source on that bridge only. In the one bridge playlist at <code>/channels.m3u8</code>, Auto channels use the first ready method: External tuner (when its playlist has the channel), Charon, Built-in Capture, PrismCast, HDMI Capture, ah4c, then ADBTuner.</p>
             </div>
           </div>
           {% if bridge_coverage.enabled %}
