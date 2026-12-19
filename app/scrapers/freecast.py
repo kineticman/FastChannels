@@ -9,6 +9,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import parse_qs, quote, urlparse
 
 from .base import (
     BaseScraper,
@@ -83,6 +84,32 @@ _CATEGORY_SLUGS = {
 
 # Category slugs whose channels are Spanish-language regardless of name.
 _SPANISH_SLUGS = {'mis-canales', 'espanol'}
+
+_TMSIMG_RE = re.compile(r'https?://(?:www\.)?tmsimg\.com/assets/([\w.-]+)(?:\?.*)?$')
+
+
+def _unwrap_image(url: str | None) -> str | None:
+    """The original address behind FreeCast's http_to_https image wrapper.
+
+    The wrapper returns an empty file for some hosts (streaming002.muxip.com)
+    and a 502 for images over about 4.5 MB, while the originals load. It is only
+    needed for http originals, so those keep it.
+    """
+    if not url or '/http_to_https/' not in url:
+        return url or None
+    try:
+        base = parse_qs(urlparse(url).query)['base'][0].replace(' ', '+')
+        original = base64.b64decode(base + '=' * (-len(base) % 4)).decode().strip()
+    except (KeyError, ValueError):
+        return url
+    m = _TMSIMG_RE.match(original)
+    if m:
+        # FreeCast asks Gracenote for 3840x2160 over http, too big for the wrapper.
+        return f'https://www.tmsimg.com/assets/{m.group(1)}?w=1280&h=720'
+    if not original.startswith('https://'):
+        return url
+    # Some originals hold raw spaces or accents, which players may not encode.
+    return quote(original, safe="%/:=&?~#+!$,;'@()*[]")
 
 
 class FreecastScraper(BaseScraper):
@@ -433,7 +460,7 @@ class FreecastScraper(BaseScraper):
             start_time=start,
             end_time=end,
             description=description,
-            poster_url=prog.get('thumbnail') or None,
+            poster_url=_unwrap_image(prog.get('thumbnail')),
             category=category,
             rating=rating,
             episode_title=subtitle,

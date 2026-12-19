@@ -267,6 +267,18 @@ def serve_poster_static(filename):
                      download_name=filename, max_age=_POSTER_TTL, conditional=True)
 
 
+@images_bp.route('/posters/saved/<filename>')
+def serve_saved_poster(filename):
+    """Serve a lasting poster copy (app/saved_posters.py)."""
+    from app.saved_posters import FILENAME_RE, SAVED_DIR
+    if not FILENAME_RE.match(filename):
+        abort(404)
+    path = os.path.join(SAVED_DIR, filename)
+    if not os.path.exists(path):
+        abort(404)
+    return send_file(path, max_age=365 * 24 * 60 * 60, conditional=True)
+
+
 @images_bp.route('/images/proxy/<img_type>/<hash_ext>')
 def proxy_image(img_type='logo', hash_ext=''):
     """Hash-based image proxy — URL ends cleanly in an image extension.

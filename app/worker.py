@@ -3741,6 +3741,10 @@ def _normalize_episode(season, episode):
 def _upsert_programs(source, program_data_list, progress_cb=None, replace_channel=False):
     if not program_data_list:
         return
+    # Off with the image proxy: that setting means "don't serve images from here".
+    if AppSettings.get().image_proxy_enabled is not False:
+        from app.saved_posters import save_posters
+        save_posters(source.name, program_data_list)
     channels = {ch.source_channel_id: ch for ch in source.channels.all()}
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=2)
@@ -4710,6 +4714,11 @@ if __name__ == '__main__':
         poster_removed = cleanup_poster_cache(expired_urls)
         if poster_removed:
             logger.info('[logo_cache] removed %d expired poster files', poster_removed)
+
+        from app.saved_posters import cleanup_saved_posters
+        saved_removed = cleanup_saved_posters()
+        if saved_removed:
+            logger.info('[saved_posters] removed %d old files', saved_removed)
 
         # Cache stats
         def _dir_stats(path):

@@ -284,8 +284,11 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
                 # saves this URL with each recording and loads it for as long as
                 # the recording exists, long after our poster cache has dropped it.
                 # (Roku used to go through the proxy because its CDN 403'd clients;
-                # it no longer does.)
-                SubElement(el, 'icon', src=prog.poster_url)
+                # it no longer does.) The exception is a poster we saved because
+                # its link doesn't last (app/saved_posters.py): that is a path
+                # here, kept long after the program, and only needs the base URL.
+                SubElement(el, 'icon', src=proxy_logo_url(prog.poster_url, base_url,
+                                                          image_proxy_enabled=False))
             # <series-id> isn't part of the XMLTV DTD, but Channels DVR's own
             # docs document it as the way to give a recording pass a stable
             # series identity (getchannels.com/docs/.../custom-channels) — an
