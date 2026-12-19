@@ -1984,8 +1984,8 @@ def generate_bridge_m3u(filters: dict = None, base_url: str = None,
         for w in warnings:
             log.warning('chnum overlap (bridge): %s', w)
     else:
-        channels.sort(key=lambda item: (chnum_map.get(item[0].id) is None,
-                                        chnum_map.get(item[0].id) or 0))
+        channels.sort(key=lambda item: (chnum_sort_key(chnum_map.get(item[0].id)),
+                                        (item[0].name or '').lower()))
 
     multi_country_map = _source_multi_country_map([ch for ch, _url in channels])
     lines = ['#EXTM3U']
