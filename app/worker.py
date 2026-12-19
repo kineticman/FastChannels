@@ -485,7 +485,8 @@ def run_scraper(source_name: str, force_full: bool = False):
                 )
                 for _attempt in range(3):
                     try:
-                        _upsert_programs(source, programs, progress_cb=_progress)
+                        _upsert_programs(source, programs, progress_cb=_progress,
+                                         replace_channel=getattr(scraper, 'epg_replaces_channel', False))
                         _apply_scraper_config_updates(source, scraper)
                         _now = datetime.now(timezone.utc)
                         source.last_scraped_at     = _now
@@ -634,7 +635,8 @@ def run_scraper(source_name: str, force_full: bool = False):
                 )
                 for _attempt in range(3):
                     try:
-                        _upsert_programs(source, programs, progress_cb=_progress)
+                        _upsert_programs(source, programs, progress_cb=_progress,
+                                         replace_channel=getattr(scraper, 'epg_replaces_channel', False))
                         _apply_scraper_config_updates(source, scraper)
                         _now = datetime.now(timezone.utc)
                         source.last_scraped_at     = _now
@@ -3736,7 +3738,7 @@ def _normalize_episode(season, episode):
     return episode
 
 
-def _upsert_programs(source, program_data_list, progress_cb=None):
+def _upsert_programs(source, program_data_list, progress_cb=None, replace_channel=False):
     if not program_data_list:
         return
     channels = {ch.source_channel_id: ch for ch in source.channels.all()}
@@ -3804,6 +3806,9 @@ def _upsert_programs(source, program_data_list, progress_cb=None):
         # cutoff between the scrape and the upsert, leaving stale rows permanently.
         win_start = min(_utc_aware(row.start_time) for row in incoming_rows)
         win_end   = max(_utc_aware(row.end_time)   for row in incoming_rows)
+        if replace_channel:
+            # The scraper's batch is the channel's whole schedule.
+            win_start, win_end = sanity_lo, sanity_hi
         window_to_ids.setdefault((win_start, win_end), []).append(channel_id)
 
     _ID_BATCH = 900  # stay under SQLite's default variable limit

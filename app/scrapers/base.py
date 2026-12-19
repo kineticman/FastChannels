@@ -649,6 +649,10 @@ class BaseScraper(ABC):
     # /play/<source>/<id>/relay too (and only these hosts — it isn't an open proxy).
     browser_relay_hosts: frozenset = frozenset()
     channel_refresh_hours: int = 0   # 0 = refresh channels every run; >0 = only refresh channels after N hours
+    # True when fetch_epg returns a channel's whole schedule: its earlier
+    # programs are all replaced, not only those in the new time range, so an
+    # event that moves leaves no copy at its old time.
+    epg_replaces_channel: bool = False
     channel_miss_threshold: int = 3  # missed scrapes before is_active=False; override per scraper
     # Reset/populate per fetch_channels() with upstream IDs intentionally
     # filtered out. Reconciliation deactivates existing rows without deleting

@@ -83,11 +83,15 @@ class FreeEventsScraper(BaseScraper):
     display_name = 'Free Events'
     source_category = 'network'
     is_beta = True
-    scrape_interval = 120
+    # Events move: WSL postponed a final by 17.5h with the guide already
+    # showing it. Upcoming starts are re-checked each scrape inside 3h.
+    scrape_interval = 30
     # YouTube networks make one ~2s lookup per new upcoming stream.
     phase_timeouts = {'init': 30, 'bootstrap': 60, 'channels': 300, 'epg': 300}
     # Every channel is an event; an upcoming one has no stream to audit.
     stream_audit_enabled = False
+    # One program per channel: a moved event must not keep its old slot.
+    epg_replaces_channel = True
     config_schema = [
         ConfigField(
             'disabled_networks', 'Networks', field_type='checklist',
