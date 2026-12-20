@@ -2766,6 +2766,19 @@ async function saveExternalPlayerToggle() {
   }
 }
 
+async function saveExternalPlayerFeed(select) {
+  select.disabled = true;
+  try {
+    if (await saveSettings({ external_player_feed_slug: select.value || null }, 'external-player-feed-status')) {
+      select.dataset.saved = select.value;
+    } else {
+      select.value = select.dataset.saved;
+    }
+  } finally {
+    select.disabled = false;
+  }
+}
+
 async function copyExternalPlayerToken() {
   const box = document.getElementById('external-player-token');
   if (!box || !box.value) return;

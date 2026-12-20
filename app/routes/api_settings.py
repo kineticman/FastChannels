@@ -12,7 +12,7 @@ import re
 from sqlalchemy import func
 from flask import Blueprint, jsonify, request, current_app, Response
 from ..extensions import db
-from ..models import AppSettings, Source, Channel
+from ..models import AppSettings, Source, Channel, Feed
 from .. import fc_player_bridge
 from ..timezone_utils import normalize_timezone_name, write_timezone_cache
 
@@ -407,6 +407,13 @@ def app_settings():
             row.fc_player_bridge_ah4c_url = _normalize_server_url(data['fc_player_ah4c_url'], default_port=None)
         if 'ah4c_capture_fallover' in data:
             row.ah4c_capture_fallover = bool(data['ah4c_capture_fallover'])
+        if 'external_player_feed_slug' in data:
+            slug = data['external_player_feed_slug']
+            if slug is not None and not isinstance(slug, str):
+                return jsonify({'error': 'Feed must be a slug or null.'}), 422
+            if slug and not Feed.query.filter_by(slug=slug, is_enabled=True).first():
+                return jsonify({'error': 'Choose an enabled feed or all eligible channels.'}), 422
+            row.external_player_feed_slug = slug or None
         if 'external_player_enabled' in data:
             row.external_player_enabled = bool(data['external_player_enabled'])
             if row.external_player_enabled and not (row.external_player_token or '').strip():
@@ -511,6 +518,7 @@ def _external_player_state(row) -> dict:
     return {
         'external_player_enabled': bool(from_env) or bool(row.external_player_enabled),
         'external_player_token': from_env or (row.external_player_token or ''),
+        'external_player_feed_slug': row.external_player_feed_slug,
         'external_player_token_source': 'env' if from_env else 'db',
     }
 

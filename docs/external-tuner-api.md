@@ -43,6 +43,22 @@ back on doesn't break a configured tuner.
 
 While it's off, the API answers every request with `503`.
 
+### Limit external tuners to a feed
+
+On **Bridge → External tuners**, **Channel feed** defaults to **All eligible
+channels**. Choose an enabled feed to apply its filters to every external
+tuner using this server. The selection also applies when the token comes
+from the environment.
+
+For example, create a Peacock-only feed for Charon and a second feed that
+excludes Peacock. Select the second feed under **External tuners**. Refresh
+the tuner's channel list after changing the selection. The guide follows the
+catalog and `/prepare` returns 404 for channels outside the selected feed.
+Channels keep their master numbers.
+
+Disabling the selected feed leaves the catalog and guide empty. Choose
+another feed or **All eligible channels** before deleting the selected feed.
+
 ### Setting the token in compose instead
 
 If you keep configuration in your compose file, set `FC_EXTERNAL_PLAYER_TOKEN` on the
@@ -95,10 +111,8 @@ Use it to check that the URL and token work and which features the server has.
 
 ### `GET /channels`
 
-The channels that play only through FastChannels Player: the same set as the
-`/m3u/fc-player` playlist. That means channels that are enabled, active and marked for
-bridge output, from an enabled source the Player can decrypt. Retired channels are
-left out.
+Enabled, active bridge channels from enabled sources the Player can decrypt,
+subject to the optional feed selection. Retired channels are left out.
 
 ```json
 {
