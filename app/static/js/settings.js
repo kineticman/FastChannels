@@ -652,7 +652,7 @@ function renderAh4cTuners(tuners) {
   const table = document.createElement('table');
   table.className = 'ah4c-tuners-table';
   const head = table.createTHead().insertRow();
-  ['ah4c tuner', 'TUNERx_IP', 'Authorized in FastChannels', 'Android / Fire OS', 'Sleep disabled', 'FC Player', 'Scripts'].forEach((label) => {
+  ['ah4c tuner', 'TUNERx_IP', 'Encoder', 'Authorized in FastChannels', 'Android / Fire OS', 'Sleep disabled', 'FC Player', 'Scripts'].forEach((label) => {
     const th = document.createElement('th');
     th.textContent = label;
     if (label === 'ah4c tuner') th.title = 'Numbered as in ah4c’s logs, which start at 0: TUNER1_IP is tuner #0.';
@@ -692,6 +692,17 @@ function renderAh4cTuners(tuners) {
     envNote.textContent = 'TUNER' + (t.index + 1) + '_IP';
     ipCell.appendChild(envNote);
 
+    // The encoder this stick's HDMI feeds (ENCODERn_URL); a tuner without one
+    // runs its CMDn command instead (a USB capture device, say).
+    const encCell = row.insertCell();
+    encCell.textContent = t.encoder_url || 'No network encoder';
+    if (t.encoder_url) encCell.className = 'mono';
+    const encNote = document.createElement('div');
+    encNote.className = 'ah4c-tuner-note';
+    encNote.textContent = t.encoder_url ? 'ENCODER' + (t.index + 1) + '_URL'
+      : 'ah4c captures this one itself with a command (CMD' + (t.index + 1) + '), e.g. a USB capture device';
+    encCell.appendChild(encNote);
+
     const [text, cls] = badges[t.state] || ['✕ ' + t.state, 'error'];
     addBadge(row.insertCell(), text, cls, t.message);
 
@@ -721,8 +732,15 @@ function renderAh4cTuners(tuners) {
       playerCell.textContent = '—';
     } else if (t.player_installed === true) {
       if (t.update_available) {
-        addBadge(playerCell, '⬆ ' + (t.player_version || 'Installed'), 'warn',
-          `Update available (${t.bundled_version || 'newer build'})`);
+        addBadge(playerCell, '⬆ ' + (t.player_version || 'Installed'), 'warn');
+        // The Update button lives on the device's card in Your devices, not here.
+        const note = document.createElement('div');
+        note.className = 'ah4c-tuner-note';
+        const link = document.createElement('a');
+        link.href = '#settings-section-devices';
+        link.textContent = `Update to ${t.bundled_version || 'the latest'} in Your devices`;
+        note.appendChild(link);
+        playerCell.appendChild(note);
       } else {
         addBadge(playerCell, '✓ ' + (t.player_version || 'Installed'), 'ok');
       }
@@ -733,7 +751,8 @@ function renderAh4cTuners(tuners) {
     }
 
     // Reported by bmitune.sh on each tune — independent of adb reachability, and
-    // only as fresh as the last tune, so an update shows after the next one.
+    // only as fresh as the last tune, so an update shows after the next one. ah4c
+    // runs one script set for all its tuners, so every row shows the same status.
     const scriptsCell = row.insertCell();
     const staleNote = 'Tuning still works, but fixes are missing. Use Update ah4c scripts; this rechecks on the next tune.';
     if (t.scripts_status === 'current') {
@@ -741,7 +760,7 @@ function renderAh4cTuners(tuners) {
     } else if (t.scripts_status === 'outdated' || t.scripts_status === 'unversioned') {
       addBadge(scriptsCell, '⬆ Update recommended', t.scripts_status === 'outdated' ? 'warn' : '', staleNote);
     } else {
-      addBadge(scriptsCell, '? Not used yet', '', 'Shown after this tuner’s first ah4c tune');
+      addBadge(scriptsCell, '? Not used yet', '', 'Shown after ah4c’s first tune');
     }
   });
   box.appendChild(table);
@@ -2747,33 +2766,14 @@ async function saveExternalPlayerToggle() {
   }
 }
 
-async function saveExternalPlayerPlaylistUrl() {
-  const input = document.getElementById('external-player-playlist-url');
-  if (!input) return;
-  await saveSettings({ external_player_playlist_url: input.value.trim() }, 'external-player-status');
-}
-
-async function saveSourceBridge(select) {
-  const sourceId = select?.dataset?.sourceId;
-  if (!sourceId) return;
-  const status = document.getElementById('source-bridge-status-' + sourceId);
-  const previous = select.dataset.saved ?? '';
+async function saveExternalPlayerFeed(select) {
   select.disabled = true;
-  if (status) status.textContent = 'Saving…';
   try {
-    const response = await fetch(`/api/sources/${sourceId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bridge_method: select.value }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    select.dataset.saved = select.value;
-    if (status) { status.textContent = 'Saved'; setTimeout(() => { status.textContent = ''; }, 1200); }
-  } catch (e) {
-    select.value = previous;
-    if (status) { status.textContent = '✕ ' + e.message; setTimeout(() => { status.textContent = ''; }, 4000); }
-    console.error('Failed to save source bridge method:', e);
+    if (await saveSettings({ external_player_feed_slug: select.value || null }, 'external-player-feed-status')) {
+      select.dataset.saved = select.value;
+    } else {
+      select.value = select.dataset.saved;
+    }
   } finally {
     select.disabled = false;
   }

@@ -11,10 +11,10 @@ _CACHE_ROOT = Path(os.environ.get('FASTCHANNELS_XML_CACHE_DIR', '/data/cache/xml
 _GLOBAL_XML_STALE = _CACHE_ROOT / '.xml-stale'
 _LOCK_STALE_SECONDS = 600
 # An artifact nobody has requested for this long is left out of the refresh
-# pass and rebuilt on its next request instead (see artifact_in_use).
+# pass and rebuilt on its next request instead (see artifact_usage).
 ARTIFACT_IDLE_SECONDS = 7 * 86400
-# ...and after this long its file is deleted too; the usage marker stays so the
-# next request still knows it's a returning output, not a new one.
+# ...and after this long it is deleted, usage marker included, so passes stop
+# tracking it until a client requests it again (built on that request).
 ARTIFACT_PURGE_SECONDS = 30 * 86400
 
 
@@ -224,12 +224,16 @@ def sweep_unused_artifacts(live_keys: set[str], *, min_age_seconds: int = 600,
     return removed, freed
 
 
+_gracenote_fetch_logged: dict[str, float] = {}
+
+
 def note_artifact_request(cache_key: str) -> bool:
     """Record that a client just requested this artifact.
 
     The `.used` marker's mtime is the last request time. Returns True when the
-    artifact had gone idle (not requested within ARTIFACT_IDLE_SECONDS), so
-    refresh passes have been skipping it and its file may be out of date.
+    artifact had gone idle (not requested within ARTIFACT_IDLE_SECONDS) or had
+    never been requested, so refresh passes have been skipping it and its file
+    may be missing or out of date.
     """
     _ensure_cache_dir()
     marker = _used_path(cache_key)
@@ -245,13 +249,21 @@ def note_artifact_request(cache_key: str) -> bool:
             last_request = 0
         if now - last_request > 60:
             _touch(requested)
+        # About once a day per playlist (per worker process), so the Logs page
+        # shows who still uses the separate Gracenote playlists being retired (#122).
+        if cache_key.endswith('-gracenote-m3u') and now - _gracenote_fetch_logged.get(cache_key, 0) > 86400:
+            _gracenote_fetch_logged[cache_key] = now
+            import logging
+            logging.getLogger(__name__).info(
+                '[gracenote] separate Gracenote playlist fetched: %s (being retired; '
+                'switch to one mixed playlist)', gracenote_playlist_path(cache_key) or cache_key)
     try:
         age = now - marker.stat().st_mtime
     except FileNotFoundError:
-        # Never recorded: a new output or one from before usage tracking.
-        # Either way artifact_in_use treats it as live, so it's current.
+        # First request of a new output, or of one purged after
+        # ARTIFACT_PURGE_SECONDS: refresh passes haven't been building it.
         _touch(marker)
-        return False
+        return True
     except OSError:
         return False
     # DVRs poll hourly; skip the write when the marker is already this fresh.
@@ -280,6 +292,61 @@ def main_gracenote_playlists_requested(within: float = ARTIFACT_IDLE_SECONDS) ->
     return False
 
 
+# Gracenote-half playlist artifact: the part of its key between the master/feed
+# prefix and '-gracenote-m3u', mapped to its URL below /m3u.
+_GRACENOTE_PLAYLIST_SUFFIXES = {
+    '': '/gracenote',
+    'prismcast': '/prismcast/gracenote',
+    'fc-player': '/fc-player/gracenote',
+    'fc-player-ah4c': '/fc-player/ah4c/gracenote',
+    'fc-player-adbtuner': '/fc-player/adbtuner/gracenote',
+    'capture': '/capture/gracenote',
+    'charon': '/charon/gracenote',
+}
+
+
+def gracenote_playlist_path(cache_key: str) -> str | None:
+    """The URL path of a Gracenote-half playlist artifact, or None.
+    master-prismcast-gracenote-m3u → /m3u/prismcast/gracenote,
+    feed-sports-gracenote-m3u → /feeds/sports/m3u/gracenote."""
+    if not cache_key.endswith('-gracenote-m3u'):
+        return None
+    stem = cache_key[:-len('-gracenote-m3u')]
+    if stem == 'master' or stem.startswith('master-'):
+        part = stem[len('master-'):] if stem != 'master' else ''
+        suffix = _GRACENOTE_PLAYLIST_SUFFIXES.get(part)
+        return f'/m3u{suffix}' if suffix else None
+    if not stem.startswith('feed-'):
+        return None
+    stem = stem[len('feed-'):]
+    # A slug can hold hyphens, so try the longest variant first.
+    for part, suffix in sorted(_GRACENOTE_PLAYLIST_SUFFIXES.items(), key=lambda kv: -len(kv[0])):
+        if part and stem.endswith('-' + part):
+            return f'/feeds/{stem[:-len(part) - 1]}/m3u{suffix}'
+    return f'/feeds/{stem}/m3u/gracenote'
+
+
+def gracenote_playlist_requests(within: float = 30 * 86400) -> list[dict]:
+    """The separate Gracenote playlists a client fetched in the last `within`
+    seconds, newest first: [{'path', 'last_requested_at'}]. Only real client
+    fetches count (the .requested marker)."""
+    if not _CACHE_ROOT.is_dir():
+        return []
+    cutoff = time.time() - within
+    rows = []
+    for path in _CACHE_ROOT.glob('*-gracenote-m3u.requested'):
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if mtime < cutoff:
+            continue
+        key = path.name[:-len('.requested')]
+        rows.append({'path': gracenote_playlist_path(key) or key, 'last_requested_at': mtime})
+    rows.sort(key=lambda r: -r['last_requested_at'])
+    return rows
+
+
 def native_output_activity(active_slugs=None) -> dict:
     """Real last native request and the current seven-day XML refresh window."""
     if not _CACHE_ROOT.is_dir():
@@ -303,30 +370,28 @@ def native_output_activity(active_slugs=None) -> dict:
     }
 
 
-def artifact_in_use(cache_key: str, *, now: float | None = None) -> bool:
-    """Whether a refresh pass should rebuild this artifact.
-
-    An artifact with no usage marker yet (new feed, newly enabled bridge, or
-    an install upgrading to usage tracking) gets one stamped now, so it is
-    built and kept current for a full idle window before it can go idle.
+def artifact_usage(cache_key: str, *, now: float | None = None) -> str:
+    """How a refresh pass should treat this artifact: 'active' (requested in
+    ARTIFACT_IDLE_SECONDS: rebuild it), 'idle' (skip it), or 'unrequested'
+    (no usage marker: a new output nobody has fetched yet, or one purged after
+    ARTIFACT_PURGE_SECONDS; it is built on its first request instead).
     """
     marker = _used_path(cache_key)
     now = time.time() if now is None else now
     try:
-        return now - marker.stat().st_mtime <= ARTIFACT_IDLE_SECONDS
+        age = now - marker.stat().st_mtime
     except FileNotFoundError:
-        _touch(marker)
-        return True
+        return 'unrequested'
     except OSError:
-        return True
+        return 'active'
+    return 'active' if age <= ARTIFACT_IDLE_SECONDS else 'idle'
 
 
 def purge_idle_artifacts(cache_keys, *, now: float | None = None) -> tuple[int, int]:
-    """Delete the files of idle artifacts not requested in ARTIFACT_PURGE_SECONDS.
-
-    The usage marker is kept, so a later request is treated as a returning
-    output (built on request) rather than a new one. Returns
-    `(files_removed, bytes_freed)`.
+    """Delete idle artifacts not requested in ARTIFACT_PURGE_SECONDS: the files
+    and the usage markers. With no marker, refresh passes leave the output out
+    (and out of their skip count) until a client requests it again, which
+    builds it on request. Returns `(outputs_removed, bytes_freed)`.
     """
     now = time.time() if now is None else now
     removed = freed = 0
@@ -343,8 +408,10 @@ def purge_idle_artifacts(cache_keys, *, now: float | None = None) -> tuple[int, 
                 path.unlink()
             except OSError:
                 continue
-            removed += 1
             freed += size
+        _requested_path(key).unlink(missing_ok=True)
+        _used_path(key).unlink(missing_ok=True)
+        removed += 1
     return removed, freed
 
 

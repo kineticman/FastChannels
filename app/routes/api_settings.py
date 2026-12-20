@@ -12,63 +12,14 @@ import re
 from sqlalchemy import func
 from flask import Blueprint, jsonify, request, current_app, Response
 from ..extensions import db
-from ..models import AppSettings, Source, Channel
+from ..models import AppSettings, Source, Channel, Feed
 from .. import fc_player_bridge
 from ..timezone_utils import normalize_timezone_name, write_timezone_cache
 
 from .api_shared import _invalidate_and_refresh_xml
 from .api_dvr import _reconcile_drm_bridge_mode
-from ..url import public_base_url
 
 settings_bp = Blueprint('api_settings', __name__)
-
-
-def _origin_host_port(url: str) -> tuple[str, int | None]:
-    parsed = urlsplit(url)
-    host = (parsed.hostname or '').rstrip('.').lower()
-    scheme = (parsed.scheme or '').lower()
-    port = parsed.port or (443 if scheme == 'https' else 80 if scheme == 'http' else None)
-    return host, port
-
-
-def _is_self_playlist_url(url: str, own_urls: list[str], server_port: int | None = None) -> bool:
-    """Whether url points at FastChannels' own combined bridge playlist.
-
-    Exact canonical origins always match. Loopback addresses match only on the
-    port the server process is listening on, not a public proxy port.
-    """
-    endpoints = ('/channels.m3u8', '/m3u/bridge')
-    base_paths = set()
-    for own in own_urls:
-        if not own:
-            continue
-        try:
-            base_path = urlsplit(own).path.rstrip('/')
-        except ValueError:
-            base_path = ''
-        if base_path and base_path != '/':
-            base_paths.add(base_path)
-    allowed_paths = set(endpoints)
-    for base_path in base_paths:
-        allowed_paths.update(base_path + endpoint for endpoint in endpoints)
-    try:
-        parsed = urlsplit(url)
-        if parsed.path.rstrip('/') not in allowed_paths:
-            return False
-        target = _origin_host_port(url)
-    except ValueError:
-        return False
-    for own in own_urls:
-        if not own:
-            continue
-        try:
-            origin = _origin_host_port(own)
-        except ValueError:
-            continue
-        if origin == target:
-            return True
-    loopbacks = {'127.0.0.1', 'localhost', '::1', '0.0.0.0'}
-    return target[0] in loopbacks and server_port is not None and target[1] == server_port
 
 
 def _normalize_server_url(value: str | None, default_port: int | None = None) -> str | None:
@@ -79,10 +30,7 @@ def _normalize_server_url(value: str | None, default_port: int | None = None) ->
     if '://' not in raw:
         raw = f'http://{raw}'
 
-    try:
-        parsed = urlsplit(raw)
-    except ValueError:
-        return None
+    parsed = urlsplit(raw)
     scheme = parsed.scheme or 'http'
     netloc = parsed.netloc or parsed.path
     path = parsed.path if parsed.netloc else ''
@@ -112,10 +60,7 @@ def _normalize_stream_url(value: str | None) -> str | None:
         return None
     if '://' not in raw:
         raw = f'http://{raw}'
-    try:
-        parsed = urlsplit(raw)
-    except ValueError:
-        return None
+    parsed = urlsplit(raw)
     if parsed.scheme not in {'http', 'https'} or not parsed.netloc:
         return None
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or '/', parsed.query, ''))
@@ -367,42 +312,17 @@ def app_settings():
     row = AppSettings.get()
     if request.method == 'POST':
         data = request.get_json(force=True) or {}
-
-        def _server_url_field(key: str, default_port: int | None = None):
-            raw = data.get(key)
-            if raw is not None and not isinstance(raw, str):
-                return False, None
-            text = (raw or '').strip()
-            if not text:
-                return True, None
-            value = _normalize_server_url(raw, default_port=default_port)
-            if not value or any(c.isspace() for c in text):
-                return False, None
-            return True, value
-
         hardware_capture_was_active = fc_player_bridge.hardware_bridge_active(row)
         prismcast_was_active = row.prismcast_capture_configured()
         charon_was_active = row.charon_capture_configured()
         if 'channels_dvr_url' in data:
-            ok, url = _server_url_field('channels_dvr_url', default_port=8089)
-            if not ok:
-                return jsonify({'error': 'Invalid Channels DVR URL.'}), 422
-            row.channels_dvr_url = url
+            row.channels_dvr_url = _normalize_server_url(data['channels_dvr_url'], default_port=8089)
         if 'public_base_url' in data:
-            ok, url = _server_url_field('public_base_url')
-            if not ok:
-                return jsonify({'error': 'Invalid public base URL.'}), 422
-            row.public_base_url = url
+            row.public_base_url = _normalize_server_url(data['public_base_url'], default_port=None)
         if 'prismcast_url' in data:
-            ok, url = _server_url_field('prismcast_url')
-            if not ok:
-                return jsonify({'error': 'Invalid PrismCast URL.'}), 422
-            row.prismcast_url = url
+            row.prismcast_url = _normalize_server_url(data['prismcast_url'], default_port=None)
         if 'prismcast_inner_url' in data:
-            ok, url = _server_url_field('prismcast_inner_url')
-            if not ok:
-                return jsonify({'error': 'Invalid PrismCast inner URL.'}), 422
-            row.prismcast_inner_url = url
+            row.prismcast_inner_url = _normalize_server_url(data['prismcast_inner_url'], default_port=None)
         if 'prismcast_max_height' in data:
             try:
                 max_height = int(data.get('prismcast_max_height') or 0)
@@ -417,10 +337,7 @@ def app_settings():
             bridge_mode_changed |= new_bridge_enabled != bool(row.bridge_enabled)
             row.bridge_enabled = new_bridge_enabled
         if 'charon_url' in data:
-            ok, url = _server_url_field('charon_url', default_port=48590)
-            if not ok:
-                return jsonify({'error': 'Invalid Charon URL.'}), 422
-            row.charon_url = url
+            row.charon_url = _normalize_server_url(data['charon_url'], default_port=48590)
         if 'charon_enabled' in data:
             row.charon_enabled = bool(data['charon_enabled'])
         if 'prismcast_enabled' in data:
@@ -487,47 +404,24 @@ def app_settings():
         if 'fc_player_ah4c_enabled' in data:
             row.fc_player_bridge_ah4c_enabled = bool(data['fc_player_ah4c_enabled'])
         if 'fc_player_ah4c_url' in data:
-            ok, url = _server_url_field('fc_player_ah4c_url')
-            if not ok:
-                return jsonify({'error': 'Invalid ah4c URL.'}), 422
-            row.fc_player_bridge_ah4c_url = url
+            row.fc_player_bridge_ah4c_url = _normalize_server_url(data['fc_player_ah4c_url'], default_port=None)
         if 'ah4c_capture_fallover' in data:
             row.ah4c_capture_fallover = bool(data['ah4c_capture_fallover'])
+        if 'external_player_feed_slug' in data:
+            slug = data['external_player_feed_slug']
+            if slug is not None and not isinstance(slug, str):
+                return jsonify({'error': 'Feed must be a slug or null.'}), 422
+            if slug and not Feed.query.filter_by(slug=slug, is_enabled=True).first():
+                return jsonify({'error': 'Choose an enabled feed or all eligible channels.'}), 422
+            row.external_player_feed_slug = slug or None
         if 'external_player_enabled' in data:
             row.external_player_enabled = bool(data['external_player_enabled'])
             if row.external_player_enabled and not (row.external_player_token or '').strip():
                 row.external_player_token = fc_player_bridge.new_external_player_token()
-        if 'external_player_playlist_url' in data:
-            raw_playlist_url = data.get('external_player_playlist_url')
-            if raw_playlist_url is not None and not isinstance(raw_playlist_url, str):
-                return jsonify({'error': 'Invalid external tuner playlist URL.'}), 422
-            raw_text = (raw_playlist_url or '').strip()
-            playlist_url = _normalize_stream_url(raw_playlist_url)
-            valid = bool(playlist_url) and not any(c.isspace() for c in raw_text)
-            if valid:
-                try:
-                    parsed = urlsplit(playlist_url)
-                    _ = parsed.port
-                    valid = bool(parsed.hostname)
-                except ValueError:
-                    valid = False
-            if valid:
-                base = public_base_url()
-                try:
-                    server_port = int(request.environ.get('SERVER_PORT') or 0) or None
-                except (TypeError, ValueError):
-                    server_port = None
-                if _is_self_playlist_url(playlist_url, [request.host_url, base], server_port):
-                    return jsonify({'error': 'External tuner playlist URL cannot point at FastChannels itself.'}), 422
-            if raw_text and not valid:
-                return jsonify({'error': 'Invalid external tuner playlist URL.'}), 422
-            row.external_player_playlist_url = playlist_url if valid else None
         if 'adbtuner_enabled' in data:
             row.adbtuner_enabled = bool(data['adbtuner_enabled'])
         if 'adbtuner_url' in data:
-            ok, new_url = _server_url_field('adbtuner_url')
-            if not ok:
-                return jsonify({'error': 'Invalid ADBTuner URL.'}), 422
+            new_url = _normalize_server_url(data['adbtuner_url'], default_port=None)
             if (new_url or '') != (row.adbtuner_url or ''):
                 # A list id belongs to one ADBTuner; Set up makes one on the new one.
                 row.adbtuner_list_id = None
@@ -624,8 +518,8 @@ def _external_player_state(row) -> dict:
     return {
         'external_player_enabled': bool(from_env) or bool(row.external_player_enabled),
         'external_player_token': from_env or (row.external_player_token or ''),
+        'external_player_feed_slug': row.external_player_feed_slug,
         'external_player_token_source': 'env' if from_env else 'db',
-        'external_player_playlist_url': row.external_player_playlist_url or '',
     }
 
 
@@ -927,12 +821,12 @@ def bridge_healthcheck():
             device_status = fc_player_bridge.device_controls_status()
             if not device_status.get('player_installed'):
                 add('warn', 'FastChannels Player version', 'FastChannels Player is not installed on this device.',
-                    'Install it from the FastChannels Player devices card above.')
+                    'Use Install player on this device in Your devices on the Bridge page.')
             elif device_status.get('update_available'):
                 add('warn', 'FastChannels Player version',
                     f"Installed {device_status.get('player_version')}, but {device_status.get('bundled_version')} "
                     'is bundled in this FastChannels image.',
-                    'Click Update on this device in the FastChannels Player devices card above.')
+                    'Use Update on this device in Your devices on the Bridge page.')
             elif device_status.get('bundled_version_code') is None:
                 add('skip', 'FastChannels Player version',
                     f"Installed {device_status.get('player_version')}. "
@@ -1000,7 +894,7 @@ def bridge_healthcheck():
                     add('warn', 'ah4c player versions',
                         f'{len(outdated)}/{len(tuners)} tuner device(s) are running an outdated FastChannels Player build '
                         f"(tuner #{', #'.join(str(t['index']) for t in outdated)}).",
-                        'Reinstall FastChannels Player on those devices, or rebuild this image to bundle the latest release.')
+                        'Use Update on those devices in Your devices on the Bridge page.')
                 elif installed:
                     add('ok', 'ah4c player versions', 'All ah4c tuner devices are running the current bundled FastChannels Player build.')
 

@@ -723,6 +723,8 @@ def delete_feed(feed_id):
     feed = Feed.query.get_or_404(feed_id)
     if feed.slug in SYSTEM_FEED_SLUGS:
         return jsonify({'error': 'Built-in feeds cannot be deleted.'}), 403
+    if AppSettings.get().external_player_feed_slug == feed.slug:
+        return jsonify({'error': 'Change the feed under Bridge > External tuners before deleting it.'}), 409
     slug = feed.slug
     from ..chnum import clear_rows
     clear_rows(feed.id)

@@ -628,7 +628,7 @@ def _humanize_until(dt, now):
 
 
 def _source_status_line(s, *, cfg_status, epg, cfm, retired, mix, now, tz_name, bridge_ready=True, fill=None,
-                        signed_in=None):
+                        signed_in=None, capture_refused=False):
     """The one line under a source: the most important thing about it right
     now, worst first, and a hover title with the detail. state is the dot's
     colour: ok | warn | error | setup | pending | info."""
@@ -654,6 +654,12 @@ def _source_status_line(s, *, cfg_status, epg, cfm, retired, mix, now, tz_name, 
                     'link': ('/admin/settings#settings-section-tve', 'Sign in →')}
         return {'state': 'warn', 'text': 'Not included in your TV plan — no channel here can play',
                 'title': 'Every channel answered "not authorized" for the signed-in account.'}
+    if mix['kind'] == 'drm' and not bridge_ready and capture_refused:
+        return {'state': 'warn',
+                'text': f"Can't play yet: {s.ui_name} refuses Built-in Capture, and no other DRM bridge is set up",
+                'title': f"{s.ui_name}'s license server refuses Linux Chrome, which Built-in Capture runs. "
+                         'Its channels play through FastChannels Player, PrismCast or Charon.',
+                'link': ('/admin/bridge', 'Set up the Bridge →')}
     if mix['kind'] == 'drm' and not bridge_ready:
         return {'state': 'warn', 'text': 'Can\'t play yet: every channel here is DRM and no DRM bridge is set up',
                 'title': 'DRM channels play only through a DRM bridge (FastChannels Player or PrismCast).',
@@ -985,9 +991,12 @@ def sources():
 
     source_mix = _source_channel_mix(sources_list, all_scrapers)
     # Whether a DRM channel on each DRM-carrying source can play right now.
-    from ..drm_bridge import drm_bridge_mode_for
+    from ..drm_bridge import capture_refused_only, drm_bridge_mode_for
     bridge_ready = {s.id: drm_bridge_mode_for(s.name) for s in sources_list
                     if source_mix[s.id]['kind'] != 'clear'}
+    # DRM sources with no bridge only because Built-in Capture is refused (Peacock).
+    capture_refused = {s.id for s in sources_list
+                       if bridge_ready.get(s.id) is False and capture_refused_only(s.name)}
     _tz_name = AppSettings.get().effective_timezone_name()
     _epg_meta = _epg_freshness_meta(sources_list, _now)
     _epg_fill = dict(
@@ -1012,7 +1021,8 @@ def sources():
             s, cfg_status=source_config_status.get(s.id), epg=_epg_meta.get(s.id),
             cfm=channel_fetch_meta.get(s.id), retired=source_retired.get(s.id),
             mix=source_mix[s.id], now=_now, tz_name=_tz_name, bridge_ready=bridge_ready.get(s.id, True),
-            fill=_epg_fill.get(s.id), signed_in=_tve_signed_in.get(s.name))
+            fill=_epg_fill.get(s.id), signed_in=_tve_signed_in.get(s.name),
+            capture_refused=s.id in capture_refused)
         for s in sources_list if s.is_enabled and s.name != 'custom'
     }
 
@@ -1032,6 +1042,7 @@ def sources():
                            source_categories=source_categories,
                            source_mix=source_mix,
                            bridge_ready=bridge_ready,
+                           capture_refused=capture_refused,
                            source_status=source_status,
                            issue_count=sum(1 for st in source_status.values() if st['state'] in ('error', 'warn', 'setup')),
                            source_category_labels=_SOURCE_CATEGORY_LABELS,
@@ -1812,8 +1823,8 @@ def channels_chnum_map():
 def feeds():
     app_settings = AppSettings.get()
     sources    = Source.query.filter_by(is_enabled=True).order_by(func.lower(Source.display_name)).all()
-    # Free Networks' networks are picked in their own panel (fn_networks), by
-    # feed name "free_networks:<key>"; a folded source's old name still means
+    # Free Networks' and Free Events' networks are picked in their own panels
+    # (net_panels), by feed name "<host>:<key>"; a folded source's old name still means
     # its network (app/folded_sources.py). The source order keeps the folded
     # names it always offered.
     order_sources = sources
@@ -1832,9 +1843,9 @@ def feeds():
     def _tally(display, epg_only=False):
         return {'display': display, 'epg_only': bool(epg_only), 'eligible': 0, 'disabled': 0, 'total': 0}
     source_counts = {s.name: _tally(s.display_name or s.name, s.epg_only) for s in sources}
-    net_names = {}
-    if folded_sources.HOST in source_counts:
-        net_names = folded_sources.network_display_names()
+    # host source -> {network key: display name}, for enabled hosts only.
+    net_names = {host: folded_sources.network_display_names(host)
+                 for host in folded_sources.NETWORK_HOSTS if host in source_counts}
     _cnt_rows = db.session.query(
         Source.name, Channel.source_channel_id, Channel.is_active, Channel.is_enabled, Channel.stream_url != None,
         Channel.requires_drm_bridge,
@@ -1843,11 +1854,11 @@ def feeds():
     show_drm = ui_context()['show_drm']
     for name, scid, active, enabled, has_url, bridge in _cnt_rows:
         entries = []
-        net = folded_sources.network_of(name, scid) if net_names else None
+        net = folded_sources.network_of(name, scid) if name in net_names else None
         if net:
-            key = folded_sources.network_feed_name(net)
+            key = folded_sources.network_feed_name(net, name)
             if key not in source_counts:
-                source_counts[key] = _tally(net_names.get(net, net))
+                source_counts[key] = _tally(net_names[name].get(net, net))
             entries.append(source_counts[key])
         if name in source_counts:
             entries.append(source_counts[name])
@@ -1858,27 +1869,34 @@ def feeds():
                     entry['eligible'] += 1
                 else:
                     entry['disabled'] += 1
-    # The networks panel lists networks with channels here, plus any a saved
-    # feed names (under either spelling), so that selection stays visible.
-    # The folded networks are always listed: "free_networks" doesn't cover
-    # them, so a feed holds each by name, and one with no channels today
+    # Each host's networks panel lists networks with channels here, plus any a
+    # saved feed names (under either spelling), so that selection stays visible.
+    # Free Networks' folded networks are always listed: "free_networks" doesn't
+    # cover them, so a feed holds each by name, and one with no channels today
     # must still be saved as ticked or left out for when its channels return.
-    fn_networks = []
-    if net_names:
-        saved = {folded_sources.feed_network(n) for f in feeds
-                 for key in ('sources', 'exclude_sources')
-                 for n in ((f.filters or {}).get(key) or [])} - {None}
-        keys = {folded_sources.feed_network(k) for k, v in source_counts.items()
-                if folded_sources.feed_network(k) and v['total']} | saved | set(folded_sources.FOLDED)
+    saved_picks = {folded_sources.feed_pick(n) for f in feeds
+                   for key in ('sources', 'exclude_sources')
+                   for n in ((f.filters or {}).get(key) or [])} - {None}
+    net_panels = {}
+    for host, names in net_names.items():
+        keys = {k for h, k in (folded_sources.feed_pick(name) or (None, None)
+                               for name, v in source_counts.items() if v['total']) if h == host}
+        keys |= {k for h, k in saved_picks if h == host}
+        if host == folded_sources.HOST:
+            keys |= set(folded_sources.FOLDED)
+        panel = []
         for net in keys:
-            key = folded_sources.network_feed_name(net)
-            source_counts.setdefault(key, _tally(net_names.get(net, net)))
-            fn_networks.append({'key': key, 'net': net, 'display': source_counts[key]['display'],
-                                'eligible': source_counts[key]['eligible']})
-        fn_networks.sort(key=lambda n: n['display'].casefold())
+            key = folded_sources.network_feed_name(net, host)
+            source_counts.setdefault(key, _tally(names.get(net, net)))
+            panel.append({'key': key, 'net': net, 'display': source_counts[key]['display'],
+                          'eligible': source_counts[key]['eligible']})
+        panel.sort(key=lambda n: n['display'].casefold())
+        if panel:
+            net_panels[host] = panel
     # Feed cards show a network pick by its name, under either spelling.
-    source_labels = {k: f"FN · {v['display']}" for k, v in source_counts.items()
-                     if folded_sources.feed_network(k)}
+    _short = {folded_sources.HOST: 'FN', 'free_events': 'FE'}
+    source_labels = {k: f"{_short[pick[0]]} · {v['display']}" for k, v in source_counts.items()
+                     if (pick := folded_sources.feed_pick(k))}
     source_labels.update({k: source_labels.get(folded_sources.network_feed_name(k), k)
                           for k in folded_sources.FOLDED})
     cats = db.session.query(Channel.category)\
@@ -1932,8 +1950,9 @@ def feeds():
     }
     return render_template('admin/feeds.html',
                            feeds=feeds, sources=sources, order_sources=order_sources,
-                           fn_networks=fn_networks, source_labels=source_labels,
+                           net_panels=net_panels, source_labels=source_labels,
                            folded_networks=sorted(folded_sources.FOLDED),
+                           net_hosts=list(folded_sources.NETWORK_HOSTS),
                            categories=categories, languages=languages, countries=countries,
                            sports=sports,
                            base_url=base_url,
@@ -2107,12 +2126,18 @@ def _bridge_coverage(methods: list[dict]) -> dict:
         cls = scrapers.get(name)
         return (getattr(cls, 'display_name', None) or name) if cls else name
 
-    from ..drm_bridge import method_serves_source
+    from .. import capture as _capture
 
     def _cells(name: str, enabled: bool) -> dict:
         cells = {}
         for key in ('prismcast', 'charon', 'capture', 'hdmi', 'ah4c', 'adbtuner', 'external'):
-            if not method_serves_source(key, name):
+            # Built-in capture is PrismCast's approach inside FC, minus the sources
+            # whose license servers refuse Linux Chrome; the Player methods need the
+            # per-source verified list.
+            if (key == 'capture' and name in _capture.INCOMPATIBLE_SOURCES) or (
+                    key != 'capture' and name in _capture.SITE_SOURCES):
+                cells[key] = 'na'
+            elif key in ('hdmi', 'ah4c', 'adbtuner', 'external') and name not in DRM_BRIDGE_TRUSTED_SOURCES:
                 cells[key] = 'na'
             elif not enabled:
                 cells[key] = 'supported'
@@ -2134,11 +2159,9 @@ def _bridge_coverage(methods: list[dict]) -> dict:
                 continue
             base = Channel.query.filter_by(source_id=source.id, is_active=True, is_enabled=True)
             enabled_rows.append({
-                'id': source.id,
                 'name': source.name,
                 'display_name': source.display_name or _label(source.name),
                 'cells': _cells(source.name, True),
-                'bridge_method': source.bridge_method or '',
                 'channel_count': base.count(),
                 'candidate_count': base.filter_by(requires_drm_bridge=True).count(),
             })
@@ -2157,7 +2180,7 @@ def _bridge_coverage(methods: list[dict]) -> dict:
 @admin_bp.route('/settings')
 def settings():
     app_settings = AppSettings.get()
-    from ..xml_cache import native_output_activity
+    from ..xml_cache import gracenote_playlist_requests, native_output_activity
     request_base_url = request.host_url.rstrip('/')
     settings_needs_config = []
     _eff_url, _url_source, _url_needs_config = public_base_url_config(app_settings)
@@ -2211,6 +2234,7 @@ def settings():
                            gracenote_auto_fill=app_settings.gracenote_auto_fill if app_settings.gracenote_auto_fill is not None else True,
                            dvr_epg_auto_refresh=app_settings.dvr_epg_auto_refresh if app_settings.dvr_epg_auto_refresh is not None else True,
                            native_output_enabled=bool(app_settings.native_output_enabled),
+                           gracenote_playlist_requests=gracenote_playlist_requests(),
                            native_output_activity=native_output_activity(
                                f.slug for f in Feed.query.filter_by(is_enabled=True).all()),
                            image_proxy_enabled=app_settings.image_proxy_enabled if app_settings.image_proxy_enabled is not None else True,
@@ -2310,7 +2334,8 @@ def bridge():
         capture_available=_capture_is_active(),
         external_player_enabled=_fc_player_bridge.external_player_configured(app_settings),
         external_player_token=_fc_player_bridge.external_player_token(app_settings),
-        external_player_playlist_url=app_settings.external_player_playlist_url or '',
+        external_player_feed_slug=app_settings.external_player_feed_slug,
+        external_player_feeds=Feed.query.filter_by(is_enabled=True).order_by(Feed.name).all(),
         external_player_token_from_env=bool(_fc_player_bridge.external_player_token_from_env()),
         external_player_env_name=_fc_player_bridge.EXTERNAL_PLAYER_TOKEN_ENV,
         fc_player_configured=bool(

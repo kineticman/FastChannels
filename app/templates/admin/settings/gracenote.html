@@ -44,6 +44,27 @@
       <div style="padding: 0.75rem 0 0.25rem; display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center">
         <button class="btn btn-audit" onclick="openCommunityMap()">Browse Community Map</button>
       </div>
+      <div class="toggle-row" id="gn-split-requests">
+        <div class="toggle-row-text">
+          <div class="toggle-row-label">Separate Gracenote playlists in use</div>
+          <div class="toggle-row-help">The separate <code>/gracenote</code> playlists stop working in FastChannels 6.6.0. These are the ones a client fetched in the last 30 days. Each one still in use needs to move to one mixed playlist.
+            <a href="https://github.com/kineticman/FastChannels/blob/main/docs/gracenote-mixed-guide.md" target="_blank" rel="noopener noreferrer">How to switch</a></div>
+          {% if gracenote_playlist_requests %}
+          <ul style="margin:0.5rem 0 0 1.1rem;font-size:0.82rem;line-height:1.6">
+            {% for row in gracenote_playlist_requests %}
+            <li><code>{{ row.path }}</code>, last fetched <span class="gn-split-fetched" data-timestamp="{{ row.last_requested_at }}"></span></li>
+            {% endfor %}
+          </ul>
+          <script>
+            document.querySelectorAll('.gn-split-fetched').forEach(el => {
+              el.textContent = new Date(Number(el.dataset.timestamp) * 1000).toLocaleString();
+            });
+          </script>
+          {% else %}
+          <div class="toggle-row-help" style="margin-top:0.5rem"><strong>None in the last 30 days.</strong></div>
+          {% endif %}
+        </div>
+      </div>
       <details class="settings-disclosure settings-danger-zone">
         <summary>Disable &amp; clear Gracenote</summary>
         <p>Turn off automatic assignment and clear existing Gracenote IDs. Review the confirmation before applying.</p>

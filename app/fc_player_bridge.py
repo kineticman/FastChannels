@@ -561,6 +561,8 @@ def ah4c_activity() -> dict:
         tuners.append({
             'index': index,
             'address': str(entry.get('Tunerip') or '')[:120],
+            # ENCODERn_URL; blank for a tuner that runs a CMDn command instead.
+            'encoder': str(entry.get('Url') or '')[:200],
             'active': entry.get('Active') is True,
             'readers': readers.get(index, []),
             'powercycle': index < len(power) and power[index] is True,
@@ -685,16 +687,22 @@ def ah4c_tuner_ips() -> list[tuple[int, str]]:
     reports it — a bare host or a host:port, whatever was put in TUNERn_IP.
     Raises FcPlayerNotConfigured if no ah4c URL is set; lets requests/JSON errors
     propagate so the caller can tell the user why it couldn't ask ah4c."""
+    return [(idx, ip) for idx, ip, _url in _ah4c_tuner_entries()]
+
+
+def _ah4c_tuner_entries() -> list[tuple[int, str, str]]:
+    """ah4c_tuner_ips() with each tuner's ENCODERn_URL ("Url"; blank for a tuner
+    that runs a CMDn command instead), so a stick can be shown beside its encoder."""
     resp = requests.get(f'{_ah4c_base_url()}/api/status', timeout=_AH4C_STATUS_TIMEOUT)
     resp.raise_for_status()
     tuners = resp.json().get('Tuners') or []
     seen: set[str] = set()
-    out: list[tuple[int, str]] = []
+    out: list[tuple[int, str, str]] = []
     for idx, entry in enumerate(tuners):
         ip = str((entry or {}).get('Tunerip') or '').strip()
         if ip and ip not in seen:
             seen.add(ip)
-            out.append((idx, ip))
+            out.append((idx, ip, str((entry or {}).get('Url') or '').strip()))
     return out
 
 
@@ -905,7 +913,7 @@ def verify_ah4c_tuners() -> list[dict]:
     FastChannels Player version after confirming installation for the active
     Android user; ah4c can drive a stick that never got the player sideloaded."""
     results: list[dict] = []
-    for idx, ip in ah4c_tuner_ips():
+    for idx, ip, encoder_url in _ah4c_tuner_entries():
         # ah4c stores TUNERn_IP as a bare host or host:port; the container's adb
         # keys are always host:5555 (see prebmitune.sh's own optional-port match).
         address = ip if ':' in ip.rsplit(']', 1)[-1] else f'{ip}:5555'
@@ -913,6 +921,7 @@ def verify_ah4c_tuners() -> list[dict]:
         row = {
             'index': idx,
             'tuner_ip': ip,
+            'encoder_url': encoder_url,
             'adb_address': address,
             'state': state,
             'authorized': state == 'device',
@@ -930,9 +939,12 @@ def verify_ah4c_tuners() -> list[dict]:
         }
         if state == 'device':
             row.update(_device_os_and_sleep(address))
-        from .bridge_devices import ah4c_scripts_status
-        row.update(ah4c_scripts_status(address))
         results.append(row)
+    # One script set serves every tuner: the same status on each row.
+    from .bridge_devices import ah4c_scripts_status
+    scripts = ah4c_scripts_status([r['adb_address'] for r in results])
+    for row in results:
+        row.update(scripts)
     return results
 
 

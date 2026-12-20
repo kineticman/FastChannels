@@ -756,6 +756,12 @@ class StreamDetector:
                 # plain HTTP requests but a real browser can still load them.  Fall
                 # through to Playwright so we still capture the HLS manifest request.
                 if r.status_code in _BLOCKED_STATUS_CODES:
+                    nexstar_candidates = self._extract_nexstar_wordpress_candidates(session, url)
+                    for _c in nexstar_candidates:
+                        self._candidate_resolvers.setdefault(_c, 'nexstar anvato live')
+                        self._candidate_page_urls.setdefault(_c, url)
+                    if nexstar_candidates:
+                        return nexstar_candidates
                     videasy_candidates = self._extract_videasy_provider_candidates(session, url, '')
                     if videasy_candidates:
                         return videasy_candidates
@@ -772,7 +778,12 @@ class StreamDetector:
         # should take precedence over generic m3u8 URLs baked into the page HTML
         # (e.g. related-story clips that are VOD, not the actual live feed).
         _priority_hls: list[str] = []
-        for _c in self._extract_nexstar_anvato_live_candidates(session, url, text):
+        _nexstar = self._extract_nexstar_anvato_live_candidates(session, url, text)
+        if not _nexstar and 'nexstarVideoPluginSettings' in text:
+            # A Nexstar page whose HTML leaves the player out (FOX 8 when the
+            # retry gets past its bot check); the WordPress copy has it.
+            _nexstar = self._extract_nexstar_wordpress_candidates(session, url)
+        for _c in _nexstar:
             if _c not in _priority_hls:
                 _priority_hls.append(_c)
                 self._candidate_resolvers.setdefault(_c, 'nexstar anvato live')
@@ -997,6 +1008,72 @@ class StreamDetector:
         if api_parts.scheme != 'https' or api_parts.hostname != 'tkx.mp.lura.live' or api_parts.path.rstrip('/') != '/rest/v2/mcp/video':
             return []
 
+        def key_for(video_id):
+            override = (provider.get('overrides') or {}).get(video_id) or {}
+            return override.get('anvack') or provider.get('anvack')
+
+        return self._resolve_nexstar_live_players(session, url, page_text, api_base, key_for)
+
+    def _extract_nexstar_wordpress_candidates(
+        self,
+        session: requests.Session,
+        url: str,
+    ) -> list[str]:
+        """Find a Nexstar live player when the station's page itself is blocked.
+
+        Nexstar station sites answer scripts with a bot-check page (403), but
+        their WordPress API still returns the page body, player markup
+        included. The live page's slug is the last part of its path
+        (kxan.com/live-stream/, ktla.com/on-air/live-streaming/).
+        """
+        parts = urlsplit(url)
+        segments = [s for s in parts.path.split('/') if s]
+        if parts.scheme != 'https' or not parts.hostname or not segments:
+            return []
+        slug = segments[-1]
+        if not re.fullmatch(r'[a-z0-9-]+', slug):
+            return []
+        try:
+            response = session.get(
+                f'https://{parts.hostname}/wp-json/wp/v2/pages',
+                params={'slug': slug, '_fields': 'link,content'},
+                timeout=self.TIMEOUT,
+            )
+            if not response.ok:
+                return []
+            pages = response.json()
+        except (ValueError, requests.RequestException) as exc:
+            logger.debug('[detector] Nexstar WordPress lookup failed: %s', exc)
+            return []
+        if not isinstance(pages, list):
+            return []
+        pages = [p for p in pages if isinstance(p, dict)]
+        if not pages:
+            return []
+        # Pages under different parents can share a slug (KRQE has
+        # /live-stream/ and /contact/live-stream/): take the one at this path.
+        wanted = parts.path.rstrip('/')
+        page = next((p for p in pages
+                     if urlsplit(str(p.get('link') or '')).path.rstrip('/') == wanted), pages[0])
+        content = page.get('content')
+        rendered = content.get('rendered') if isinstance(content, dict) else None
+        if not isinstance(rendered, str) or 'data-nexstar-video=' not in rendered:
+            return []
+        from .free_networks._common import ANVATO_ACCESS_KEY
+        return self._resolve_nexstar_live_players(
+            session, url, rendered, 'https://tkx.mp.lura.live/rest/v2/mcp/video',
+            lambda _video_id: ANVATO_ACCESS_KEY,
+        )
+
+    def _resolve_nexstar_live_players(
+        self,
+        session: requests.Session,
+        url: str,
+        page_text: str,
+        api_base: str,
+        key_for,
+    ) -> list[str]:
+        """Return Lura HLS URLs for the live Anvato players in page_text."""
         candidates: list[str] = []
         for match in re.finditer(r'data-nexstar-video="([^"]+)"', page_text):
             try:
@@ -1009,8 +1086,7 @@ class StreamDetector:
             video_id = player.get('id') or attributes.get('id') or ''
             if not isinstance(video_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', video_id):
                 continue
-            override = (provider.get('overrides') or {}).get(video_id) or {}
-            api_key = override.get('anvack') or provider.get('anvack')
+            api_key = key_for(video_id)
             if not isinstance(api_key, str) or not re.fullmatch(r'[A-Za-z0-9]+', api_key):
                 continue
             try:

@@ -201,10 +201,10 @@
     {% endif %}
     {% if split_feeds or main_gracenote_in_use %}
     <div style="background:color-mix(in srgb, var(--warning-bg) 70%, var(--surface));border:1px solid var(--warning-border);border-radius:8px;padding:0.85rem 1.25rem;margin:0 0 1rem;color:var(--warning-soft)">
-      <strong>⚠ Separate Gracenote playlists are going away in a future version.</strong>
+      <strong>⚠ Separate Gracenote playlists stop working in FastChannels 6.6.0.</strong>
       {% if split_feeds %}
       Still using them: {% for f in split_feeds %}<a href="/admin/feeds#card-{{ f.id }}" style="color:inherit;text-decoration:underline">{{ f.name }}</a>{{ ', ' if not loop.last }}{% endfor %}.
-      On the Feeds page, click <strong>Switch to one mixed playlist</strong> on each, then click Add to Channels DVR again.
+      On the Feeds page, click <strong>Switch to one mixed playlist</strong> on each, then click Add to Channels DVR in each section you use.
       {% endif %}
       {% if main_gracenote_in_use %}
       Channels DVR is still fetching <code>/m3u/gracenote</code> or another main <code>/gracenote</code> playlist. Replace that pair of sources with one mixed playlist.

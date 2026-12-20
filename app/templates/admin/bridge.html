@@ -171,10 +171,6 @@
           </a>
           {% endfor %}
           {% if loop.last %}
-          <a href="#settings-section-sources" class="bridge-nav-plain">
-            <span>Which bridge each source uses</span>
-            <small>Per-source bridge choice</small>
-          </a>
           <a href="#settings-section-devices" class="bridge-nav-plain">
             <span>Your devices</span>
             <small>{{ 'Fire TV and Android TV' if any_player_method else 'Used by HDMI, ah4c and ADBTuner' }}</small>
@@ -188,10 +184,7 @@
             {% for group_label, keys in method_groups %}
             <optgroup label="{{ group_label }}">
               {% for key in keys %}<option value="settings-section-{{ key }}">{{ panel[key].title }} ({{ status_text[status(methods_by_key[key])]|lower }})</option>{% endfor %}
-              {% if loop.last %}
-              <option value="settings-section-sources">Which bridge each source uses</option>
-              <option value="settings-section-devices">Your devices</option>
-              {% endif %}
+              {% if loop.last %}<option value="settings-section-devices">Your devices</option>{% endif %}
             </optgroup>
             {% endfor %}
           </select>
@@ -271,35 +264,6 @@
           {% endif %}
         </section>
         {% endfor %}
-
-        <section class="settings-section bridge-panel" id="settings-section-sources" aria-labelledby="bridge-title-sources">
-          <div class="bridge-panel-head">
-            <div class="bridge-panel-title">
-              <h2 id="bridge-title-sources" tabindex="-1">Which bridge each source uses</h2>
-              <p>Auto sends a source's DRM channels to every bridge method that is on. Pick one to keep that source on that bridge only. In the one bridge playlist at <code>/channels.m3u8</code>, Auto channels use the first ready method: External tuner (when its playlist has the channel), ah4c, ADBTuner, HDMI Capture, Built-in Capture, PrismCast, then Charon.</p>
-            </div>
-          </div>
-          {% if bridge_coverage.enabled %}
-          <div class="fields-grid" style="max-width:760px">
-            {% for row in bridge_coverage.enabled %}
-            <div class="field field-full" style="display:flex;gap:0.75rem;align-items:center;justify-content:space-between">
-              <label for="source-bridge-{{ row.id }}" style="flex:1">{{ row.display_name }}</label>
-              <select id="source-bridge-{{ row.id }}" data-source-id="{{ row.id }}" data-saved="{{ row.bridge_method }}" onchange="saveSourceBridge(this)">
-                <option value="" {% if not row.bridge_method %}selected{% endif %}>Auto (all enabled methods)</option>
-                {% for m in bridge_methods %}
-                {% if row.cells[m.key] != 'na' or row.bridge_method == m.key %}
-                <option value="{{ m.key }}" {% if row.bridge_method == m.key %}selected{% endif %}>{{ m.label }}</option>
-                {% endif %}
-                {% endfor %}
-              </select>
-              <span class="save-status" id="source-bridge-status-{{ row.id }}" aria-live="polite"></span>
-            </div>
-            {% endfor %}
-          </div>
-          {% else %}
-          <p class="help">No DRM-capable sources are on yet. Turn one on in <a href="/admin/sources">Sources</a>.</p>
-          {% endif %}
-        </section>
 
         <section class="settings-section bridge-panel" id="settings-section-devices" aria-labelledby="bridge-title-devices">
           <div class="bridge-panel-head">

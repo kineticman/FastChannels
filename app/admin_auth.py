@@ -47,7 +47,6 @@ _PUBLIC_PREFIXES = (
 )
 _PUBLIC_PATHS = frozenset({
     '/favicon.ico',
-    '/channels.m3u8',  # one combined bridge playlist; the /m3u/bridge alias is under /m3u
     # /watch's idle-stop ping (templates/watch.html) — the page is public, so its
     # heartbeat has to be too.
     '/api/fc-player/heartbeat',

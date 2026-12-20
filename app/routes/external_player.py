@@ -24,7 +24,7 @@ from flask import Blueprint, Response, jsonify, request, stream_with_context
 
 from .. import fc_player_bridge
 from ..drm_bridge import DRM_BRIDGE_TRUSTED_SOURCES
-from ..models import Channel, Source
+from ..models import AppSettings, Channel, Feed, Source
 
 logger = logging.getLogger(__name__)
 
@@ -57,17 +57,34 @@ def _is_retired(channel) -> bool:
     return _channel_is_retired(channel)
 
 
+def _catalog_query():
+    """Apply the same feed membership to discovery, XMLTV and direct prepare calls."""
+    from ..generators.m3u import _build_channel_query, _drm_bridge_query_filters, feed_to_query_filters
+
+    slug = AppSettings.get().external_player_feed_slug
+    filters = {}
+    if slug:
+        feed = Feed.query.filter_by(slug=slug, is_enabled=True).first()
+        if feed is None:
+            # Never broaden a disabled or missing feed to the entire catalog.
+            return Channel.query.join(Source).filter(False)
+        filters = _drm_bridge_query_filters(feed_to_query_filters(feed.filters or {}))
+
+    query = _build_channel_query(filters, activity='drm_bridge').filter(
+        Source.name.in_(DRM_BRIDGE_TRUSTED_SOURCES))
+    if limit := filters.get('max_channels'):
+        # Limit before looking up one channel, otherwise prepare could bypass the cap.
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc)
+        ids = (query.with_entities(Channel.id)
+               .filter(Channel.retire_at.is_(None) | (Channel.retire_at > now))
+               .order_by(Channel.id).limit(limit))
+        query = query.filter(Channel.id.in_(ids))
+    return query
+
+
 def _catalog_channels() -> list:
-    """The channels the FastChannels Player bridge playlist carries
-    (generate_fc_player_m3u, without its Gracenote split): bridge-only, enabled,
-    active, from an enabled source the Player can decrypt."""
-    from ..generators.m3u import _build_channel_query
-    from ..drm_bridge import source_uses_bridge
-    return [
-        ch for ch in _build_channel_query({}, activity='drm_bridge').all()
-        if ch.source and ch.source.name in DRM_BRIDGE_TRUSTED_SOURCES and not _is_retired(ch)
-        and source_uses_bridge(ch.source, 'external')
-    ]
+    return [ch for ch in _catalog_query().all() if not _is_retired(ch)]
 
 
 @external_player_bp.get('/capabilities')
@@ -94,23 +111,8 @@ def channels():
 
 def _catalog_channel(source_name: str, channel_id: str):
     """One catalog channel, or None. Same rules as _catalog_channels, for one row."""
-    from ..generators.m3u import bridge_only_clause
-    if source_name not in DRM_BRIDGE_TRUSTED_SOURCES:
-        return None
-    from ..drm_bridge import source_uses_bridge
-    channel = (Channel.query.join(Source)
-               .filter(Source.name == source_name,
-                       Channel.source_channel_id == channel_id,
-                       Source.is_enabled == True,
-                       Source.epg_only == False,
-                       Channel.is_enabled == True,
-                       Channel.is_active == True,
-                       Channel.stream_url != None,
-                       bridge_only_clause())
-               .first())
-    if channel is not None and not source_uses_bridge(channel.source, 'external'):
-        return None
-    return channel
+    return _catalog_query().filter(Source.name == source_name,
+                                   Channel.source_channel_id == channel_id).first()
 
 
 @external_player_bp.post('/prepare')

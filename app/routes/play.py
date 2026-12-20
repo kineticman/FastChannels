@@ -643,7 +643,11 @@ def _bein_playlist(channel_id: str, variant: str | None):
     try:
         master_url = scraper.resolve(channel.stream_url)
     except Exception as e:  # noqa: BLE001
-        logger.warning('[bein-proxy] resolve failed for %s: %s', channel.source_channel_id, type(e).__name__)
+        # Requests exceptions can carry a signed URL; log only their type.
+        detail = type(e).__name__
+        if not isinstance(e, _requests.RequestException):
+            detail = f'{detail}: {_error_header(str(e))}'
+        logger.warning('[bein-proxy] resolve failed for %s: %s', channel.source_channel_id, detail)
         return _unavailable_response(str(e))
     finally:
         for pending, persist in ((scraper._pending_config_updates, persist_source_config_updates),
@@ -2160,10 +2164,54 @@ def hbomax_dash(channel_id: str):
     """HBO Max channels and events under a .mpd name for FastChannels Player, like
     versant_tve_dash/paramount_dash: on the .m3u8 URL the Player parsed the
     Bolt DASH manifest as HLS (ERROR_CODE_PARSING_MANIFEST_MALFORMED, Fire TV
-    2026-11-17). The manifest's BaseURLs are absolute and CORS is open, so this
-    is the ordinary resolve + 302."""
+    2026-11-17).
+
+    Served, not a 302 (hbomax_manifest_response), so its WebVTT captions can be
+    fixed (app/dash_text.py). A refresh comes back with the session URL as ?s=
+    (the manifest's <Location>) and fetches that session again: resolve()
+    starts a new HBO playback session on every call. When HBO refuses the
+    session, this tunes again."""
     from urllib.parse import unquote as _unquote
-    return play('hbomax', _unquote(channel_id))
+    raw_id = _unquote(channel_id)
+    session_url = request.args.get('s') or ''
+    if session_url:
+        if (not hmac.compare_digest(request.args.get('sig') or '', _hbomax_sig(session_url))
+                or not (urlsplit(session_url).hostname or '').endswith('.max.com')):
+            abort(403)
+        try:
+            r = _requests.get(session_url, timeout=10)
+        except Exception as e:
+            logger.warning('[hbomax] manifest refresh failed for %s: %s', raw_id, e)
+            r = None
+        if r is not None and r.status_code == 200:
+            return hbomax_manifest_response(r, raw_id)
+        logger.info('[hbomax] session refused on refresh (HTTP %s) for %s; tuning again',
+                    getattr(r, 'status_code', '-'), raw_id)
+    return play('hbomax', raw_id)
+
+
+def _hbomax_sig(url: str) -> str:
+    key = (current_app.secret_key or 'fastchannels').encode()
+    return hmac.new(key, b'hbomax|' + url.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def hbomax_manifest_response(r, channel_id: str):
+    """HBO Max's manifest (the fetched response r) served from our URL: segment
+    URLs absolute, standalone WebVTT timing fixed, and a <Location> that brings
+    refreshes back to hbomax_dash with this session."""
+    import html as _html
+    from urllib.parse import quote as _quote
+    from .. import dash_text
+    upstream = str(r.url)
+    text = dash_text.absolutize_segment_urls(r.text, upstream)
+    text = dash_text.fix_segmented_webvtt(text, upstream, request.host_url)
+    here = (f'{request.host_url.rstrip("/")}/play/hbomax/{_quote(channel_id, safe="")}/dash.mpd'
+            f'?s={_quote(upstream, safe="")}&sig={_hbomax_sig(upstream)}')
+    location = f'<Location>{_html.escape(here, quote=False)}</Location>'
+    text = re.sub(r'<Location>[^<]*</Location>', '', text)
+    text = text.replace('<Period', location + '<Period', 1)
+    return Response(text, mimetype='application/dash+xml',
+                    headers={'Cache-Control': 'no-cache', 'Access-Control-Allow-Origin': '*'})
 
 
 @play_bp.route('/play/vix/<channel_id>/dash.mpd')
@@ -2343,6 +2391,46 @@ def cnn_tve_dash(channel_id: str):
     return play('cnn_tve', _unquote(channel_id))
 
 
+@play_bp.route('/play/dash-text/init/<int:timescale>.mp4')
+def dash_text_init(timescale: int):
+    """The init segment of the fragmented MP4 WebVTT track that
+    dash_text.fix_segmented_webvtt() puts in a manifest."""
+    from .. import dash_text
+    if not 0 < timescale <= 10_000_000:
+        abort(404)
+    return Response(dash_text.wvtt_init_segment(timescale), mimetype='video/mp4',
+                    headers={'Access-Control-Allow-Origin': '*', 'Cache-Control': 'max-age=86400'})
+
+
+@play_bp.route('/play/dash-text/<sig>/<int:timescale>/<prefix_b64>/<filename>')
+def dash_text_segment(sig: str, timescale: int, prefix_b64: str, filename: str):
+    """One packager WebVTT segment repackaged as a fragmented MP4 WebVTT media
+    segment (app/dash_text.py). ?t= is the segment's start (the template's
+    $Time$). Signed: it fetches only what a manifest of ours named."""
+    from .. import dash_text
+    url = dash_text.segment_source(sig, timescale, prefix_b64, filename)
+    try:
+        start = int(request.args.get('t', ''))
+    except ValueError:
+        start = -1
+    if not url or start < 0:
+        abort(403)
+    # Host and file only: the path between them is the CDN's token.
+    where = f'{urlsplit(url).hostname} {filename}'
+    try:
+        r = _requests.get(url, timeout=(5, 15))
+    except Exception as e:
+        logger.warning('[dash-text] fetch failed for %s: %s', where, e)
+        abort(502)
+    if r.status_code != 200:
+        logger.warning('[dash-text] HTTP %s for %s', r.status_code, where)
+        abort(502 if r.status_code >= 500 else r.status_code)
+    r.encoding = 'utf-8'
+    seq = int(re.search(r'(\d+)\.vtt$', filename).group(1)) if re.search(r'(\d+)\.vtt$', filename) else 0
+    return Response(dash_text.vtt_to_wvtt_segment(r.text, start, timescale, seq), mimetype='video/mp4',
+                    headers={'Access-Control-Allow-Origin': '*', 'Cache-Control': 'max-age=60'})
+
+
 def _renew_cnn_stream(scraper, channel) -> str:
     """A new CNN stream session after the CDN refused the cached URL."""
     scraper.forget_stream(channel.stream_url)
@@ -2371,8 +2459,7 @@ def cnn_manifest_response(manifest_url: str, renew=None):
     (resolve()) for as long as the CDN serves it; when it refuses it (4xx),
     renew() starts one new session and that manifest is served instead.
     """
-    from urllib.parse import urljoin as _urljoin
-    from xml.sax.saxutils import escape as _xml_escape, unescape as _xml_unescape
+    from .. import dash_text
     try:
         r = _requests.get(manifest_url, timeout=10)
         if renew is not None and 400 <= r.status_code < 500:
@@ -2382,29 +2469,9 @@ def cnn_manifest_response(manifest_url: str, renew=None):
     except Exception as e:
         logger.warning('[cnn-tve] manifest fetch failed: %s', e)
         return _unavailable_response()
-    manifest_text = r.text
-    head, _, _ = manifest_text.partition('<Period')
-    # Server-inserted ad periods carry their own <BaseURL> (another CDN), and
-    # their relative paths resolve against it, so they're left alone. Only
-    # periods without one are made absolute. Skipping the whole manifest when
-    # any BaseURL appeared broke every content period from the first ad break
-    # on, for the hour the ads stayed in the window: segment 404s from us and
-    # FC Player giving up (2026-11-13).
-    if not re.search(r'<BaseURL\b', head):
-        upstream = str(r.url)
-
-        def _abs(m):
-            path = _xml_unescape(m.group(2))
-            if re.match(r'https?://', path):
-                return m.group(0)
-            return f'{m.group(1)}="{_xml_escape(_urljoin(upstream, path), {chr(34): "&quot;"})}"'
-
-        def _period(m):
-            if re.search(r'<BaseURL\b', m.group(0)):
-                return m.group(0)
-            return re.sub(r'\b(media|initialization)="([^"]*)"', _abs, m.group(0))
-
-        manifest_text = re.sub(r'<Period\b.*?</Period>', _period, manifest_text, flags=re.S)
+    upstream = str(r.url)
+    manifest_text = dash_text.absolutize_segment_urls(r.text, upstream)
+    manifest_text = dash_text.fix_segmented_webvtt(manifest_text, upstream, request.host_url)
     return Response(
         manifest_text,
         mimetype='application/dash+xml',
@@ -3576,16 +3643,20 @@ def play(source_name: str, channel_id: str):
     # Custom channels log full detail (incl. cache/resolver) via _log_custom_play_path.
     # CNN's dash.mpd is refetched through here every 4s for as long as it plays
     # (cnn_manifest_response); the tune itself is logged by the bridge trigger or the
-    # watch page, and a new CNN stream session by cnn_tve.resolve().
-    _quiet = source_name == 'custom' or (source_name == 'cnn_tve' and request.path.endswith('/dash.mpd'))
-    if not _quiet and request.path.endswith('/dash.mpd'):
-        _quiet = not _new_dash_tune(source_name, channel_id, client_ip)
+    # watch page, and a new CNN stream session by cnn_tve.resolve(). A dash.mpd
+    # refresh (the same client within 30 s) logs nothing at all, like the routes
+    # in _UNLOGGED_DASH_ENDPOINTS.
+    _dash_refresh = (request.path.endswith('/dash.mpd')
+                     and not _new_dash_tune(source_name, channel_id, client_ip))
+    _quiet = (source_name == 'custom' or _dash_refresh
+              or (source_name == 'cnn_tve' and request.path.endswith('/dash.mpd')))
     _log_play_req = logger.debug if _quiet else logger.info
-    _log_play_req(
-        '[play] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s%s',
-        getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name,
-        '' if _quiet else log_numbers(channel),
-    )
+    if not _dash_refresh:
+        _log_play_req(
+            '[play] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s%s',
+            getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name,
+            '' if _quiet else log_numbers(channel),
+        )
 
     if source_name == 'samsung':
         from urllib.parse import quote as _quote
@@ -4013,12 +4084,13 @@ def play(source_name: str, channel_id: str):
 
         threading.Thread(target=_bg_check, daemon=True).start()
 
-    logger.debug(
-        '[play] redirect request_id=%s ip=%s source=%s channel_id=%s channel_name=%s → %s',
-        getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name,
-        # A playlist URL can carry its key in the path.
-        _redact_url(resolved_url) if source_name == 'custom' or is_playlist_source(source_name) else resolved_url[:80],
-    )
+    if not _dash_refresh:
+        logger.debug(
+            '[play] redirect request_id=%s ip=%s source=%s channel_id=%s channel_name=%s → %s',
+            getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name,
+            # A playlist URL can carry its key in the path.
+            _redact_url(resolved_url) if source_name == 'custom' or is_playlist_source(source_name) else resolved_url[:80],
+        )
     if source_name == 'custom':
         _log_custom_play_path(
             client_ip=client_ip,
@@ -4030,6 +4102,14 @@ def play(source_name: str, channel_id: str):
         )
     if source_name == 'cnn_tve':
         return cnn_manifest_response(resolved_url, renew=lambda: _renew_cnn_stream(scraper, channel))
+    if source_name == 'hbomax' and request.path.endswith('/dash.mpd'):
+        try:
+            r = _requests.get(resolved_url, timeout=10)
+            r.raise_for_status()
+        except Exception as e:
+            logger.warning('[hbomax] manifest fetch failed: %s', e)
+            return _unavailable_response()
+        return hbomax_manifest_response(r, channel_id)
     if _is_hudl_master(resolved_url):
         return hudl_master_response(resolved_url)
     # Plex ad-break segment URLs have no extension, which ends the stream in
@@ -4084,11 +4164,6 @@ def play_fc_player_bridge(source_name: str, channel_id: str):
         channel.requires_drm_bridge or (source_name == 'paramount' and channel_is_drm_event(channel)))
     if not needs_bridge:
         return play(source_name, channel_id)
-
-    from ..drm_bridge import source_uses_player_bridge
-    if not source_uses_player_bridge(channel.source):
-        return Response('This channel is assigned to another bridge method in FastChannels.\n',
-                        status=409, mimetype='text/plain')
 
     from .. import fc_player_bridge
     from ..models import AppSettings
@@ -4154,109 +4229,45 @@ def play_fc_player_bridge(source_name: str, channel_id: str):
     return Response('', status=204)
 
 
-def _channel_needs_bridge(channel) -> bool:
-    """Whether a normal tune of this channel must go through a DRM bridge."""
-    from ..generators.m3u import _needs_prismcast_bridge
-    if _needs_prismcast_bridge(channel):
-        return True
-    if channel.source and channel.source.name == 'paramount':
-        from ..scrapers.paramount import channel_is_drm_event
-        return bool(channel_is_drm_event(channel))
-    return False
-
-
 def _drm_event_handoff(channel):
     """Send a tune of a Widevine match, listed with the normal channels, to
     whichever bridge is set up. Decided now because the format isn't known when
     the playlist is built."""
     from .. import capture, fc_player_bridge
-    from ..drm_bridge import PLAYER_METHODS, source_bridge_method, source_uses_bridge
     from ..generators.m3u import _ah4c_play_url
     from ..models import AppSettings
 
     settings = AppSettings.get()
     source_name = channel.source.name
     capturable = (settings.bridge_enabled and capture.is_active()
-                  and source_uses_bridge(channel.source, 'capture')
                   and source_name not in capture.INCOMPATIBLE_SOURCES
                   and channel.id not in capture.restricted_channel_ids())
     capture_url = f'/play/capture/{channel.id}.m3u8'
-
-    def _player_target(method: str):
-        if method == 'ah4c' and fc_player_bridge.ah4c_bridge_active(settings):
-            ah4c_url = (settings.effective_fc_player_bridge_ah4c_url() or '').strip().rstrip('/')
-            target = _ah4c_play_url(channel, ah4c_url)
-            if settings.ah4c_capture_fallover and capturable:
-                from ..ah4c_routing import claim_tuner
-                if not claim_tuner(ah4c_url, f'{source_name}:{channel.source_channel_id}'):
-                    target = capture_url
-            return target
-        if method == 'adbtuner' and fc_player_bridge.adbtuner_bridge_active(settings):
-            # ADBTuner's source list carries every match (with_drm_matches), and it
-            # re-reads that list when asked for a key it doesn't know yet.
-            from ..adbtuner import stream_url as _adbtuner_stream_url
-            from ..generators.m3u import _tvg_id
-            return _adbtuner_stream_url(settings.effective_adbtuner_url(), settings.adbtuner_list_id,
-                                        _tvg_id(channel))
-        if method == 'hdmi' and fc_player_bridge.hdmi_bridge_active(settings):
-            return f'/play/fc-player/{source_name}/{_url_quote(channel.source_channel_id, safe="")}.m3u8'
-        return None
-
-    def _capture_target():
-        return capture_url if capturable else None
-
-    def _prismcast_target():
-        if settings.bridge_enabled and settings.prismcast_capture_configured():
-            return f'/play/prismcast/{channel.id}.ts'
-        return None
-
-    def _charon_target():
-        if not (settings.bridge_enabled and settings.charon_capture_configured()):
-            return None
-        if not _channel_needs_bridge(channel):
-            return None
-        from ..generators.m3u import _prismcast_capturable
-        if not _prismcast_capturable(channel):
-            return None
-        from ..capture import SITE_SOURCES
-        if channel.source and channel.source.name in SITE_SOURCES:
-            return None
-        return f'/play/charon/{channel.id}.ts'
-
-    chosen = source_bridge_method(channel.source)
     target = None
-    if chosen:
-        if chosen in PLAYER_METHODS:
-            target = _player_target(chosen)
-        elif chosen == 'capture':
-            target = _capture_target()
-        elif chosen == 'prismcast':
-            target = _prismcast_target()
-        elif chosen == 'charon':
-            target = _charon_target()
-    else:
-        for method in ('ah4c', 'adbtuner', 'hdmi', 'capture', 'prismcast', 'charon'):
-            target = (_player_target(method) if method in PLAYER_METHODS
-                      else _capture_target() if method == 'capture'
-                      else _charon_target() if method == 'charon' else _prismcast_target())
-            if target:
-                break
+    if fc_player_bridge.ah4c_bridge_active(settings):
+        ah4c_url = (settings.effective_fc_player_bridge_ah4c_url() or '').strip().rstrip('/')
+        target = _ah4c_play_url(channel, ah4c_url)
+        if settings.ah4c_capture_fallover and capturable:
+            from ..ah4c_routing import claim_tuner
+            if not claim_tuner(ah4c_url, f'{source_name}:{channel.source_channel_id}'):
+                target = capture_url
+    elif fc_player_bridge.adbtuner_bridge_active(settings):
+        # ADBTuner's source list carries every match (with_drm_matches), and it
+        # re-reads that list when asked for a key it doesn't know yet.
+        from ..adbtuner import stream_url as _adbtuner_stream_url
+        from ..generators.m3u import _tvg_id
+        target = _adbtuner_stream_url(settings.effective_adbtuner_url(), settings.adbtuner_list_id,
+                                      _tvg_id(channel))
+    elif fc_player_bridge.hdmi_bridge_active(settings):
+        target = f'/play/fc-player/{source_name}/{_url_quote(channel.source_channel_id, safe="")}.m3u8'
+    elif capturable:
+        target = capture_url
+    elif settings.bridge_enabled and settings.prismcast_capture_configured():
+        target = f'/play/prismcast/{channel.id}.ts'
     if not target:
-        if chosen == 'external':
-            logger.warning('[play] %s/%s is Widevine and its source is assigned to external tuners, '
-                           'which cannot start a tune-time match', source_name, channel.source_channel_id)
-            message = ('This Widevine match cannot be played through the External tuner. '
-                       'Assign this source to a bridge method that FastChannels can redirect, '
-                       'or start it from the External tuner.')
-        elif chosen:
-            logger.warning('[play] %s/%s is Widevine and its source is assigned to %s, which is off or cannot play it',
-                           source_name, channel.source_channel_id, chosen)
-            message = (f'This Widevine match is assigned to the {chosen} bridge method, '
-                       'which is switched off or cannot play it.')
-        else:
-            logger.warning('[play] %s/%s is Widevine and no bridge is set up',
-                           source_name, channel.source_channel_id)
-            message = 'This match is Widevine-protected and needs a DRM bridge (Settings > Bridge).'
+        logger.warning('[play] %s/%s is Widevine and no bridge is set up',
+                       source_name, channel.source_channel_id)
+        message = 'This match is Widevine-protected and needs a DRM bridge (Settings > Bridge).'
         return Response(message + '\n', status=503, mimetype='text/plain',
                         headers={'X-FastChannels-Error': message})
     logger.info('[play] %s/%s is Widevine -> %s', source_name, channel.source_channel_id, target.split('?')[0])
@@ -4266,10 +4277,8 @@ def _drm_event_handoff(channel):
 def _capture_can_take(channel, source_name: str) -> bool:
     """Whether Built-in Capture is on and able to play this bridge channel."""
     from .. import capture
-    from ..drm_bridge import source_uses_bridge
     from ..generators.m3u import _prismcast_capturable
     return (capture.is_active()
-            and source_uses_bridge(channel.source, 'capture')
             and source_name not in capture.INCOMPATIBLE_SOURCES
             and channel.id not in capture.restricted_channel_ids()
             and _prismcast_capturable(channel))
@@ -4307,11 +4316,6 @@ def play_auto(source_name: str, channel_id: str):
     needs_bridge = bool(channel.requires_drm_bridge) and source_name in _DRM_BRIDGE_TRUSTED_SOURCES
     if not needs_bridge:
         return play(source_name, channel_id)
-
-    from ..drm_bridge import source_uses_bridge
-    if not source_uses_bridge(channel.source, 'ah4c'):
-        return Response('This channel is assigned to another bridge method in FastChannels.\n',
-                        status=409, mimetype='text/plain')
 
     from .. import fc_player_bridge
     from ..generators.m3u import _ah4c_play_url
@@ -4360,13 +4364,9 @@ def play_auto_capture(source_name: str, channel_id: str):
         return _gone_response()
 
     from .. import capture
-    from ..drm_bridge import source_uses_bridge
     from ..generators.m3u import _needs_prismcast_bridge, _prismcast_capturable
     if not (_needs_prismcast_bridge(channel) and _prismcast_capturable(channel)):
         return play(source_name, channel_id)
-    if not source_uses_bridge(channel.source, 'capture'):
-        return Response('This channel is assigned to another bridge method in FastChannels.\n',
-                        status=409, mimetype='text/plain')
     if source_name in capture.INCOMPATIBLE_SOURCES or channel.id in capture.restricted_channel_ids():
         return Response('This channel needs a bridge, and its provider refuses Built-in Capture.\n',
                         status=422, mimetype='text/plain')
@@ -4432,11 +4432,7 @@ def prismcast_bridge_ts(channel_id):
     """
     from ..models import AppSettings
     from ..generators.m3u import _prismcast_bridge_url
-    from ..drm_bridge import source_uses_bridge
     channel = channel_for_keyed_id(channel_id)
-    if _channel_needs_bridge(channel) and not source_uses_bridge(channel.source, 'prismcast'):
-        return Response('This channel is assigned to another bridge method in FastChannels.\n',
-                        status=409, mimetype='text/plain')
     settings = AppSettings.get()
     prismcast_url = (settings.effective_prismcast_url() or '').strip().rstrip('/')
     if not settings.prismcast_capture_configured():

@@ -44,70 +44,21 @@ DRM_BRIDGE_TRUSTED_SOURCES = frozenset({
 })
 
 
-# Bridge methods a source can be assigned to. A NULL/empty assignment (Auto)
-# keeps the old behaviour: every enabled method that can serve the source carries
-# its DRM channels. An explicit choice sends the source's DRM channels only to
-# that method's playlists and external-tuner API.
-BRIDGE_METHOD_KEYS = ('charon', 'external', 'prismcast', 'capture', 'hdmi', 'ah4c', 'adbtuner')
-
-
-def source_bridge_method(source) -> str:
-    """This source's chosen bridge method key, or '' for Auto (all enabled methods)."""
-    if source is None:
-        return ''
-    value = (getattr(source, 'bridge_method', '') or '').strip().lower()
-    return value if value in BRIDGE_METHOD_KEYS else ''
-
-
-PLAYER_METHODS = frozenset({'hdmi', 'ah4c', 'adbtuner'})
-
-
-def source_uses_player_bridge(source) -> bool:
-    """Whether the shared FastChannels Player callback route may play `source`."""
-    chosen = source_bridge_method(source)
-    return not chosen or chosen in PLAYER_METHODS
-
-
-def source_uses_bridge(source, method: str | None) -> bool:
-    """Whether DRM channels of `source` belong in `method`'s output.
-
-    Auto (no choice) belongs in every method; an explicit method only in that
-    method. method=None disables the check.
-    """
-    if method is None:
-        return True
-    chosen = source_bridge_method(source)
-    if not chosen:
-        return True
-    return chosen == method
-
-
-def method_serves_source(method: str, source_name: str | None) -> bool:
-    """Whether `method` can serve DRM channels from `source_name` at all.
-
-    Matches the Bridge page's coverage table: capture handles Linux-Chrome
-    sources except the incompatible ones; every other method refuses the
-    Capture-only sign-in sites; Player/external methods cover only the verified
-    trusted sources; browser methods cover every DRM-capable source.
-    """
-    if method not in BRIDGE_METHOD_KEYS or not source_name:
-        return False
-    from . import capture
-    if method != 'capture' and source_name in capture.SITE_SOURCES:
-        return False
-    if method == 'capture':
-        return source_name not in capture.INCOMPATIBLE_SOURCES
-    if method in ('hdmi', 'ah4c', 'adbtuner', 'external'):
-        return source_name in DRM_BRIDGE_TRUSTED_SOURCES
-    from .scrapers import registry
-    return source_name in registry.drm_capable_source_names()
-
-
 def _builtin_capture_serves(source_name: str) -> bool:
     """Built-in capture add-on (app/capture) installed and on, and this source's
     license server accepts Linux Chrome."""
     from . import capture
     return capture.is_active() and source_name not in capture.INCOMPATIBLE_SOURCES
+
+
+def capture_refused_only(source_name: str) -> bool:
+    """For a source drm_bridge_mode_for() said no to: Built-in Capture is set up and
+    would have served it, but the source refuses Linux Chrome (Peacock). Lets the
+    admin say that instead of "no DRM bridge is set up", which reads as false to a
+    user whose Capture plays every other DRM source."""
+    from . import capture
+    return (bool(AppSettings.get().bridge_enabled) and capture.is_active()
+            and source_name in capture.INCOMPATIBLE_SOURCES)
 
 
 def drm_bridge_mode_for(source_name: str) -> bool:

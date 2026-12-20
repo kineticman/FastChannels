@@ -76,28 +76,3 @@ shows which sources each method covers on your server.
 
 Turn on Built-in Capture, add one DRM source, run its Stream Audit and play a
 channel. If the picture and your server's load are fine, you're done.
-
-## One bridge choice per source
-
-The Bridge page has a **Which bridge each source uses** section under the method
-cards. Each DRM-capable source is **Auto** by default: every enabled method that
-serves it carries its DRM channels. Pick one method, such as **Charon** or
-**External tuners (APITuner)**, to keep that source's DRM channels on that method
-only. The other methods' playlists and direct play routes leave them out (the
-three Player methods share one callback route, so it accepts any Player method). If
-the chosen method is switched off or not configured, those channels stay out
-of the outputs until it is set up; Auto is the setting that lets another
-enabled method carry them. The Bridge page only offers methods that can serve
-that source, and the source update API rejects other methods.
-
-FastChannels also serves one combined bridge playlist at `/channels.m3u8` (also
-`/m3u/bridge`) that follows these choices. Charon entries point at FC's Charon play
-route, External tuner entries use the URLs from the playlist URL saved on the
-External tuners card, and the other methods use their own play routes. Without that
-playlist URL, a source assigned to External tuner is left out of `/channels.m3u8`
-(the External tuner API still works). An Auto
-channel gets one URL: the first ready method in this order — External tuner (when
-its playlist has the channel), ah4c, ADBTuner, HDMI Capture, Built-in Capture,
-PrismCast, then Charon. Tune-time event matches use the same order without the
-External tuner. Add that one URL to Channels DVR or another player instead of
-adding a playlist per bridge.

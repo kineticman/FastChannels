@@ -43,6 +43,22 @@ back on doesn't break a configured tuner.
 
 While it's off, the API answers every request with `503`.
 
+### Limit external tuners to a feed
+
+On **Bridge → External tuners**, **Channel feed** defaults to **All eligible
+channels**. Choose an enabled feed to apply its filters to every external
+tuner using this server. The selection also applies when the token comes
+from the environment.
+
+For example, create a Peacock-only feed for Charon and a second feed that
+excludes Peacock. Select the second feed under **External tuners**. Refresh
+the tuner's channel list after changing the selection. The guide follows the
+catalog and `/prepare` returns 404 for channels outside the selected feed.
+Channels keep their master numbers.
+
+Disabling the selected feed leaves the catalog and guide empty. Choose
+another feed or **All eligible channels** before deleting the selected feed.
+
 ### Setting the token in compose instead
 
 If you keep configuration in your compose file, set `FC_EXTERNAL_PLAYER_TOKEN` on the
@@ -95,10 +111,8 @@ Use it to check that the URL and token work and which features the server has.
 
 ### `GET /channels`
 
-The channels that play only through FastChannels Player: enabled, active channels
-marked for bridge output, from an enabled source the Player can decrypt, whose
-source is Auto or assigned to External tuner on the Bridge page. Retired channels
-are left out.
+Enabled, active bridge channels from enabled sources the Player can decrypt,
+subject to the optional feed selection. Retired channels are left out.
 
 ```json
 {
@@ -278,23 +292,3 @@ v1 stays compatible: fields may be added to responses, but none are renamed, rem
 or change type, and the paths and status codes stay the same. Ignore fields you don't
 recognize. An incompatible change would get a new path (`/api/external-player/v2`), and
 `/capabilities` lists what a server supports.
-
-## Per-source bridge choice
-
-The Bridge page has a **Which bridge each source uses** section. For each
-DRM-capable source you can keep **Auto** (the default: every enabled method that
-serves it carries its DRM channels) or pick one method, for example Charon or
-External tuner (APITuner). A picked method is the only one whose playlists and
-external-tuner API include that source's DRM channels.
-
-FastChannels serves one bridge playlist at `/channels.m3u8`. Each channel uses
-its selected method's stream URL. If that method is unavailable or an external
-tuner has no matching stream, the playlist omits the channel. Auto can fall
-back to the next available method.
-
-Set the tuner's M3U URL on the External tuners panel. For reliable matching,
-publish the catalog's `tvg_id` as `tvg-id`, or use `source:channel_id` as
-`channel-id`. FastChannels also recognizes the stable IDs APITuner 0.1.36
-generates on import, even after a rename or renumber. A bare `channel-id`
-must be unique across local bridge channels and identify a single external
-stream. The last fallback requires both the original number and name.

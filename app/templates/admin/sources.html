@@ -1063,6 +1063,8 @@
       padding-top: 0.75rem; margin-top: 0.5rem; border-top: 1px solid var(--border);
     }
     .catalog-status { font-size: 0.78rem; font-weight: 500; color: var(--text-soft); min-width: 0; }
+    .catalog-location { flex: 1; width: auto; min-width: 0; margin-top: 0; }
+    .catalog-location[hidden] { display: none; }
 
     /* EPG-only toggle */
     .epg-only-wrap { margin-top: 0.5rem; }
@@ -1247,6 +1249,7 @@
               data-fc-player="{{ 'true' if mix.get('fc_player') else 'false' }}"
               data-advanced="{{ 'true' if advanced_sources.get(source.name) else 'false' }}"
               {% if mix.get('kind') in ('drm', 'some') and not bridge_ready.get(source.id) %}data-bridge-missing="true"{% endif %}
+              {% if source.id in capture_refused %}data-capture-refused="true"{% endif %}
               {% if status and status.state in ('error', 'warn', 'setup') %}data-issue="true"{% endif %}
               {% if is_custom %}data-custom="true"{% endif %}
               {% if is_custom or is_playlist %}data-keeps-channels="true"{% endif %}>
@@ -1258,7 +1261,9 @@
                   {% if ui.show_drm and mix.get('kind') in ('drm', 'some') %}
                     {% set _via = 'Built-in Capture' if mix.capture_only else 'FastChannels Player' if mix.fc_player else 'PrismCast (not yet tested with FastChannels Player)' %}
                     {% set _only = ' · Built-in Capture only' if mix.capture_only else '' if mix.fc_player else ' · PrismCast only' %}
-                    {% set _ready = ' A DRM bridge is set up.' if bridge_ready.get(source.id) else ' No DRM bridge is set up yet.' %}
+                    {% set _ready = ' A DRM bridge is set up.' if bridge_ready.get(source.id)
+                                    else ' ' ~ source.ui_name ~ ' refuses Built-in Capture (Linux Chrome), and no other DRM bridge is set up.' if source.id in capture_refused
+                                    else ' No DRM bridge is set up yet.' %}
                     {% if mix.kind == 'drm' %}
                     <span class="config-badge drm" title="DRM: these channels play only through {{ _via }}.{{ _ready }}">DRM{{ _only }}</span>
                     {% else %}
@@ -1689,6 +1694,8 @@
       </div>
       <div class="catalog-foot">
         <span class="catalog-status" id="catalog-status"></span>
+        <input type="text" class="catalog-search catalog-location" id="catalog-location" hidden
+               oninput="updateCatalogAddBtn()" onkeydown="if (event.key === 'Enter' && !document.getElementById('catalog-add-btn').disabled) addCatalogSelected()">
         <div style="display:flex;gap:.75rem;flex-shrink:0;">
           <button class="btn btn-cancel btn-sm" onclick="closeChannelCatalog()">Cancel</button>
           <button class="btn btn-run btn-sm" id="catalog-add-btn" onclick="addCatalogSelected()" disabled>Add Selected</button>
@@ -8167,8 +8174,11 @@
       if (!enabled || row.dataset.bridgeMissing !== 'true') { box.hidden = true; return; }
       const all = row.dataset.playback === 'drm';
       const via = row.dataset.fcPlayer === 'true' ? 'FastChannels Player (or PrismCast)' : 'PrismCast';
+      const name = row.querySelector('.source-name')?.textContent || 'This service';
       box.innerHTML = `<span class="drm-heads-up-icon" aria-hidden="true">!</span>
-        <span>${all
+        <span>${row.dataset.captureRefused === 'true'
+          ? `${name} refuses Built-in Capture (its license server won't accept Linux Chrome), so its DRM channels won't play until another DRM bridge is set up. They play through ${via} or Charon.`
+          : all
           ? `Every channel here is DRM, so none will play until a DRM bridge is set up. They play through ${via}.`
           : `Some channels here are DRM and won't play until a DRM bridge is set up; the rest work now. DRM ones play through ${via}.`}
           <a href="/admin/bridge">Set up the Bridge →</a></span>
@@ -8861,6 +8871,7 @@
       'Free Streams': 'Single free channels from networks and their own sites. Player-page links are resolved to the live stream each time they play.',
       'YouTube Live': '24/7 news and live channels on YouTube, resolved to the live stream each time they play.',
       'Community TV': 'Public, education and government access channels streamed by their local operators. No guide data, and some only broadcast part of the day.',
+      'Local News': 'Nexstar stations’ live streams from their own sites, resolved each time they play. Local newscasts live; between them most carry Nexstar’s shared programming. No guide data.',
     };
 
     async function openChannelCatalog() {
@@ -8870,6 +8881,7 @@
       _catalogQuery = '';
       _catalogSection = 'All';
       _catalogSelected.clear();
+      document.getElementById('catalog-location').value = '';
       updateCatalogAddBtn();
       document.getElementById('catalog-body').innerHTML = '<div class="catalog-empty">Loading…</div>';
       try {
@@ -8998,10 +9010,23 @@
       body.scrollTop = top;
     }
 
+    function _catalogLocationHint() {
+      // A selected channel that needs a place (ask_location) shows the field.
+      const ch = [..._catalogSelected].map(url => _catalogByUrl[url]).find(c => c && c.ask_location);
+      return ch ? `${ch.name}: ${ch.ask_location}` : '';
+    }
+
     function updateCatalogAddBtn() {
       const n = _catalogSelected.size;
       const btn = document.getElementById('catalog-add-btn');
-      btn.disabled = n === 0;
+      const loc = document.getElementById('catalog-location');
+      const hint = _catalogLocationHint();
+      if (loc.hidden !== !hint) {
+        loc.hidden = !hint;
+        if (hint) loc.focus();
+      }
+      loc.placeholder = hint;
+      btn.disabled = n === 0 || (!!hint && !loc.value.trim());
       btn.textContent = n > 0 ? `Add ${n} Channel${n > 1 ? 's' : ''}` : 'Add Selected';
     }
 
@@ -9015,9 +9040,10 @@
       status.textContent = 'Adding…';
       status.style.color = 'var(--text-soft)';
 
+      const place = document.getElementById('catalog-location').value.trim().replace(/\s+/g, ' ');
       const payload = chosen.map(ch => ({
-        name: ch.name,
-        stream_url: ch.stream_url,
+        name: ch.ask_location ? `${ch.name} (${place})` : ch.name,
+        stream_url: ch.ask_location ? ch.stream_url.replace('{location}', encodeURIComponent(place)) : ch.stream_url,
         logo_url: ch.logo_url || null,
         category: ch.category || null,
         language: ch.language || 'en',

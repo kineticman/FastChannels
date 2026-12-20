@@ -93,17 +93,25 @@ def note_ah4c_scripts_version(address: str, version: str) -> None:
             pass
 
 
-def ah4c_scripts_status(address: str) -> dict:
-    """{'scripts_version', 'scripts_current_version', 'scripts_status'} for one tuner.
-    Status is 'current'; 'outdated' (reports an older version); 'unversioned'
-    (reports none: a set from before versioning, which is what ah4c images that
-    predate UPSTREAM_COMMIT ship, so it's informational rather than a warning);
-    or 'unknown' (no ah4c tune recorded yet)."""
+def ah4c_scripts_status(addresses: list[str]) -> dict:
+    """{'scripts_version', 'scripts_current_version', 'scripts_status'} for ah4c's
+    script set, given its tuners' addresses. ah4c runs one set (STREAMER_APP) for
+    every tuner, so this is what its most recent recorded tune reported, whichever
+    stick that was. Each stick's own record was used before, and a stick last tuned
+    before a scripts update said "Update recommended" while it ran the same new set
+    as the others (2026-12-18). Status is 'current'; 'outdated' (reports an older
+    version); 'unversioned' (reports none: a set from before versioning); or
+    'unknown' (no ah4c tune recorded yet)."""
     from .ah4c_export import scripts_version
     current = scripts_version()
-    address = normalize_address(address) or address
+    wanted = [normalize_address(a) or a for a in addresses]
     try:
-        row = BridgeDevice.query.filter_by(address=address).first()
+        # Only ah4c tunes set ah4c_scripts_version (ADBTuner and HDMI Capture tunes
+        # leave it alone), so a row without one has no ah4c tune to go by.
+        row = (BridgeDevice.query
+               .filter(BridgeDevice.address.in_(wanted), BridgeDevice.ah4c_scripts_version.isnot(None))
+               .order_by(BridgeDevice.last_tuned_at.desc().nullslast())
+               .first()) if wanted else None
     except Exception:
         row = None
     reported = row.ah4c_scripts_version if row else None

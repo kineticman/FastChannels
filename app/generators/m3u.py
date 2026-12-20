@@ -1,7 +1,5 @@
-import json
 import logging
 import re
-import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import quote as _url_quote
@@ -14,7 +12,7 @@ from ..channel_tags import (event_filter_clause, event_sport_clause, event_chann
                             EVENT_SCHEDULE_MISSING_REASON)
 from ..url import proxy_logo_url
 from ..scrapers import registry as _scraper_registry
-from ..drm_bridge import DRM_BRIDGE_TRUSTED_SOURCES, source_uses_bridge
+from ..drm_bridge import DRM_BRIDGE_TRUSTED_SOURCES
 from .. import folded_sources
 
 log = logging.getLogger(__name__)
@@ -364,7 +362,6 @@ def _build_channel_query(filters: dict, *, activity: str = 'active'):
             Source.name,
             Source.display_name,
             Source.chnum_start,
-            Source.bridge_method,
         ),
     ).filter(
         *activity_predicates,
@@ -1169,8 +1166,7 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
                             feed_chnum_start: int = None, namespace_start: int = None,
                             feed_id: int = None, gracenote: bool | None = False,
                             ah4c_base_url: str = None, adbtuner_base_url: str = None,
-                            adbtuner_list_id: int = None, with_drm_matches: bool = False,
-                            bridge_method: str | None = None) -> str:
+                            adbtuner_list_id: int = None, with_drm_matches: bool = False) -> str:
     """
     FastChannels Player (app/fc_player/) DRM-bridge playlist.
 
@@ -1212,8 +1208,6 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
     adbtuner_base_url = (adbtuner_base_url or '').rstrip('/') or None
     if adbtuner_base_url and not adbtuner_list_id:
         raise ValueError('adbtuner_base_url needs adbtuner_list_id')
-    if bridge_method is None:
-        bridge_method = 'adbtuner' if adbtuner_base_url else ('ah4c' if ah4c_base_url else 'hdmi')
 
     _s = AppSettings.get()
     _image_proxy = _s.image_proxy_enabled if _s.image_proxy_enabled is not None else True
@@ -1231,8 +1225,6 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
     for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
         if ch.id in _seen or (ch.source.name if ch.source else None) not in DRM_BRIDGE_TRUSTED_SOURCES:
             continue
-        if not source_uses_bridge(ch.source, bridge_method):
-            continue
         if gracenote and not _parse_gracenote_id(ch):
             continue
         if gracenote is False and _has_gracenote_claim(ch):
@@ -1242,8 +1234,7 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
         channels.append(ch)
         _seen.add(ch.id)
     if with_drm_matches:
-        channels.extend(ch for ch in _paramount_match_channels()
-                        if ch.id not in _seen and source_uses_bridge(ch.source, bridge_method))
+        channels.extend(ch for ch in _paramount_match_channels() if ch.id not in _seen)
 
     chnum_map, warnings = _resolve_chnum_map(
         channels,
@@ -1312,7 +1303,7 @@ def _paramount_match_channels() -> list:
             .all())
 
 
-def _fc_player_bridge_channels(filters: dict, bridge_method: str = 'ah4c') -> list:
+def _fc_player_bridge_channels(filters: dict) -> list:
     """A feed's FastChannels Player bridge channels, both guide types: the
     requires_drm_bridge channels from DRM_BRIDGE_TRUSTED_SOURCES, minus any
     with a gracenote_id that is set but malformed (same rule as the mixed
@@ -1320,8 +1311,6 @@ def _fc_player_bridge_channels(filters: dict, bridge_method: str = 'ah4c') -> li
     channels, seen = [], set()
     for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
         if ch.id in seen or (ch.source.name if ch.source else None) not in DRM_BRIDGE_TRUSTED_SOURCES:
-            continue
-        if not source_uses_bridge(ch.source, bridge_method):
             continue
         if _has_gracenote_claim(ch) and not _parse_gracenote_id(ch):
             continue
@@ -1340,8 +1329,6 @@ def _capture_bridge_channels(filters: dict) -> list:
     channels, seen = [], set()
     for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
         if ch.id in seen or not _prismcast_capturable(ch) or ch.id in restricted:
-            continue
-        if not source_uses_bridge(ch.source, 'capture'):
             continue
         if ch.source and ch.source.name in capture.INCOMPATIBLE_SOURCES:
             continue
@@ -1368,8 +1355,7 @@ def generate_capture_m3u(filters: dict = None, base_url: str = None, *,
         filters, base_url=base_url, prismcast_url='', gracenote=gracenote,
         bridge_url_for=lambda ch: _capture_play_url(ch, base, ext),
         exclude_sources=capture.INCOMPATIBLE_SOURCES,
-        exclude_channel_ids=capture.restricted_channel_ids(),
-        bridge_method='capture', **number_kwargs)
+        exclude_channel_ids=capture.restricted_channel_ids(), **number_kwargs)
 
 
 def _charon_bridge_channels(filters: dict) -> list:
@@ -1381,8 +1367,6 @@ def _charon_bridge_channels(filters: dict) -> list:
     channels, seen = [], set()
     for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
         if ch.id in seen or not _prismcast_capturable(ch):
-            continue
-        if not source_uses_bridge(ch.source, 'charon'):
             continue
         if ch.source and ch.source.name in SITE_SOURCES:
             continue
@@ -1404,12 +1388,12 @@ def generate_charon_m3u(filters: dict = None, base_url: str = None, *,
     return generate_prismcast_m3u(
         filters, base_url=base_url, prismcast_url='', gracenote=gracenote,
         bridge_url_for=lambda ch: _charon_play_url(ch, base),
-        exclude_sources=SITE_SOURCES, bridge_method='charon', **number_kwargs)
+        exclude_sources=SITE_SOURCES, **number_kwargs)
 
 
 _COMBINED_BRIDGES = {
     # via: (bridge channel selector, per-channel play URL)
-    'ah4c': (lambda f: _fc_player_bridge_channels(f, bridge_method='ah4c'), _auto_play_url),
+    'ah4c': (_fc_player_bridge_channels, _auto_play_url),
     'capture': (_capture_bridge_channels, _auto_capture_play_url),
     'charon': (_charon_bridge_channels, _auto_charon_play_url),
 }
@@ -1836,202 +1820,12 @@ def _prismcast_bridge_ts_url(ch, base_url: str) -> str:
     return f'{base_url}/play/prismcast/{ch.id}.ts{_channel_key_query(ch)}'
 
 
-def _apituner_channel_id(ch) -> str:
-    """Match APITuner 0.1.36's merge_catalog in apituner/fastchannels.py.
-
-    Both M3U IDs use this UUID, even when the user renames or renumbers the
-    channel. The default JSON spacing and escaping are part of the UUID input.
-    """
-    key = json.dumps((ch.source.name, ch.source_channel_id))
-    return uuid.uuid5(uuid.NAMESPACE_URL, 'apituner:fastchannels:' + key).hex
-
-
-def _unique_raw_streams(channels, external_entries: dict | None) -> dict[str, str]:
-    """A bare channel-id must identify one stream and one local bridge channel."""
-    raw = (external_entries or {}).get('raw_channel_id') or {}
-    if not raw or not any(ch.source_channel_id in raw for ch in channels):
-        return {}
-    # Check the full catalog even for a ?source= request. Otherwise filtering
-    # out one provider could send its stream to another with the same ID.
-    ids = (_build_channel_query({}, activity='drm_bridge')
-           .with_entities(Channel.source_channel_id).order_by(None)
-           .group_by(Channel.source_channel_id).having(func.count() == 1))
-    unique = {}
-    for (channel_id,) in ids:
-        streams = set(raw.get(channel_id, ()))
-        if len(streams) == 1:
-            unique[channel_id] = streams.pop()
-    return unique
-
-
-def _external_playlist_url(ch, external_entries: dict | None, raw_streams: dict[str, str]) -> str:
-    """The external tuner playlist's stream URL for this channel, or ''."""
-    if not external_entries:
-        return ''
-    by_num_name = external_entries.get('by_num_name') or {}
-    by_tvg_id = external_entries.get('by_tvg_id') or {}
-    by_channel_id = external_entries.get('by_channel_id') or {}
-    num = str(ch.number) if getattr(ch, 'number', None) is not None else ''
-    name = ch.name or ''
-    url = by_tvg_id.get(_tvg_id(ch)) or ''
-    if not url and ch.source and ch.source_channel_id:
-        url = (by_channel_id.get(f'{ch.source.name}:{ch.source_channel_id}')
-               or by_channel_id.get(f'{ch.source.name}.{ch.source_channel_id}')
-               or by_channel_id.get(_apituner_channel_id(ch))
-               or raw_streams.get(ch.source_channel_id))
-    if not url:
-        url = by_num_name.get((num, name)) or ''
-    return url
-
-
-def generate_bridge_m3u(filters: dict = None, base_url: str = None,
-                        external_entries: dict | None = None,
-                        feed_chnum_start: int = None, namespace_start: int = None,
-                        feed_id: int = None) -> str:
-    """One bridge playlist for every bridge method.
-
-    Each DRM channel's entry follows its source's bridge_method choice: Auto uses
-    an external tuner entry when one exists, else the first enabled native method
-    that can play the channel; an explicit method sends the channel only to that
-    method's URL. This is the playlist a consumer like coax can read instead of
-    caring which bridge each source uses.
-    """
-    from .. import capture as _capture
-    from .. import fc_player_bridge as _fcpb
-    from ..drm_bridge import PLAYER_METHODS, method_serves_source, source_bridge_method
-
-    filters = filters or {}
-    base = (base_url or '').rstrip('/')
-    _s = AppSettings.get()
-    _image_proxy = _s.image_proxy_enabled if _s.image_proxy_enabled is not None else True
-    ah4c_url = (_s.effective_fc_player_bridge_ah4c_url() or '').strip().rstrip('/')
-    adbtuner_url = (_s.effective_adbtuner_url() or '').strip().rstrip('/')
-    adbtuner_list_id = _s.adbtuner_list_id
-    capture_ext = 'ts' if _capture.read_config().get('stream_format') == 'ts' else 'm3u8'
-    methods_ready = {
-        'charon': bool(_s.charon_capture_configured()),
-        'external': bool(_fcpb.external_player_configured(_s)),
-        'prismcast': bool(_s.prismcast_capture_configured()),
-        'capture': bool(_capture.is_active()),
-        'hdmi': bool(_fcpb.hdmi_bridge_active(_s)),
-        'ah4c': bool(_fcpb.ah4c_bridge_active(_s)),
-        'adbtuner': bool(_fcpb.adbtuner_bridge_active(_s)),
-    }
-    restricted_ids = _capture.restricted_channel_ids()
-    candidates = _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all()
-    raw_streams = _unique_raw_streams(candidates, external_entries)
-
-    def _eligible(ch, method: str) -> bool:
-        source = ch.source
-        source_name = source.name if source else ''
-        if not methods_ready.get(method) or not method_serves_source(method, source_name):
-            return False
-        if method in ('charon', 'prismcast'):
-            return _prismcast_capturable(ch)
-        if method == 'capture':
-            return _prismcast_capturable(ch) and ch.id not in restricted_ids
-        return method == 'external' or method in PLAYER_METHODS
-
-    def _url_for(ch) -> str:
-        chosen = source_bridge_method(ch.source)
-        order = ([chosen] if chosen else
-                 ['external', 'ah4c', 'adbtuner', 'hdmi', 'capture', 'prismcast', 'charon'])
-        for method in order:
-            if not _eligible(ch, method):
-                continue
-            if method == 'external':
-                if url := _external_playlist_url(ch, external_entries, raw_streams):
-                    return url
-                continue
-            if method == 'charon':
-                return _charon_play_url(ch, base)
-            if method == 'capture':
-                return _capture_play_url(ch, base, capture_ext)
-            if method == 'prismcast':
-                return _prismcast_bridge_ts_url(ch, base)
-            if method == 'ah4c':
-                return _ah4c_play_url(ch, ah4c_url)
-            if method == 'adbtuner':
-                from ..adbtuner import stream_url as _adbtuner_stream_url
-                return _adbtuner_stream_url(adbtuner_url, adbtuner_list_id, _tvg_id(ch))
-            if method == 'hdmi':
-                return _fc_player_play_url(ch, base)
-        return ''
-
-    channels = []
-    seen = set()
-    for ch in candidates:
-        if ch.id in seen:
-            continue
-        if not _needs_prismcast_bridge(ch) and not (ch.source and ch.source.name in DRM_BRIDGE_TRUSTED_SOURCES):
-            continue
-        if _has_gracenote_claim(ch) and not _parse_gracenote_id(ch):
-            continue
-        url = _url_for(ch)
-        if not url:
-            continue
-        channels.append((ch, url))
-        seen.add(ch.id)
-
-    chnum_map, warnings = _resolve_chnum_map(
-        [ch for ch, _url in channels],
-        feed_chnum_start=feed_chnum_start,
-        namespace_start=namespace_start,
-        feed_id=feed_id if feed_chnum_start is not None else None,
-        bridge=True,
-    )
-    if feed_chnum_start is None and namespace_start is None:
-        for w in warnings:
-            log.warning('chnum overlap (bridge): %s', w)
-    else:
-        channels.sort(key=lambda item: (chnum_sort_key(chnum_map.get(item[0].id)),
-                                        (item[0].name or '').lower()))
-
-    multi_country_map = _source_multi_country_map([ch for ch, _url in channels])
-    lines = ['#EXTM3U']
-    for ch, url in channels:
-        tvg_id = _tvg_id(ch)
-        display_name = _channel_display_name(ch, multi_country_map)
-        gracenote_id = _parse_gracenote_id(ch)
-        guide_attr = (f'tvc-guide-stationid="{gracenote_id}"'
-                      if gracenote_id else f'tvg-id="{tvg_id}"')
-        attrs = [
-            f'channel-id="{tvg_id}"',
-            guide_attr,
-            f'tvg-name="{_esc(display_name)}"',
-            f'group-title="{_esc(ch.category or ch.source.display_name)}"',
-        ]
-        if ch.logo_url:
-            attrs.append(f'tvg-logo="{proxy_logo_url(ch.logo_url, base, image_proxy_enabled=_image_proxy) or ch.logo_url}"')
-        chnum = chnum_map.get(ch.id)
-        if chnum:
-            attrs.append(f'tvg-chno="{chnum}"')
-            attrs.append(f'channel-number="{chnum}"')
-        if ch.description:
-            attrs.append(f'tvg-description="{_esc(ch.description)}"')
-            attrs.append(f'tvc-guide-description="{_esc(ch.description)}"')
-        if ch.stream_info:
-            vcodec, acodec = _tvc_stream_codecs(ch.stream_info)
-            if vcodec:
-                attrs.append(f'tvc-stream-vcodec="{vcodec}"')
-            if acodec:
-                attrs.append(f'tvc-stream-acodec="{acodec}"')
-        guide_cat = _tvc_guide_category(ch)
-        if guide_cat:
-            attrs.append(f'tvc-guide-categories="{guide_cat}"')
-        _append_experimental_stream_attrs(attrs, _s)
-        lines.append(f'#EXTINF:-1 {" ".join(attrs)},{_sanitize(display_name)}')
-        lines.append(url)
-    return '\n'.join(lines)
-
-
 def generate_prismcast_m3u(filters: dict = None, base_url: str = None, *,
                            prismcast_url: str, inner_base_url: str = None,
                            feed_chnum_start: int = None, namespace_start: int = None,
                            feed_id: int = None, gracenote: bool | None = False, ts: bool = False,
                            bridge_url_for=None, exclude_sources: frozenset = frozenset(),
-                           exclude_channel_ids: frozenset = frozenset(),
-                           bridge_method: str | None = 'prismcast') -> str:
+                           exclude_channel_ids: frozenset = frozenset()) -> str:
     """
     Bridge-only PrismCast playlist: exactly the DRM channels a normal client can't
     play (browser/EME required), wrapped through PrismCast's `/play?url=` endpoint
@@ -2094,8 +1888,6 @@ def generate_prismcast_m3u(filters: dict = None, base_url: str = None, *,
     _seen = set()
     for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
         if ch.id in _seen or not _prismcast_capturable(ch):
-            continue
-        if not source_uses_bridge(ch.source, bridge_method):
             continue
         if exclude_sources and ch.source and ch.source.name in exclude_sources:
             continue
