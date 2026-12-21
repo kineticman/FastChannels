@@ -1100,6 +1100,18 @@ def _playlist_card(source) -> dict:
     }
 
 
+def _no_epg_ids(page_channels) -> set:
+    """Enabled, active channels on this page with nothing in the guide from
+    now on: the same rule as the EPG Coverage filter's "No EPG"."""
+    ids = [ch.id for ch in page_channels if ch.is_enabled and ch.is_active]
+    if not ids:
+        return set()
+    now = datetime.now(timezone.utc)
+    listed = {cid for (cid,) in db.session.query(Program.channel_id)
+              .filter(Program.channel_id.in_(ids), Program.end_time > now).distinct()}
+    return set(ids) - listed
+
+
 def _guide_chips(page_channels) -> dict:
     """{channel id: chip} for channels on this page that take their listings
     from one of their playlist's additional guides (app/guide_match.py)."""
@@ -1487,6 +1499,7 @@ def channels():
                            gracenote_mode_filter=gracenote_mode_filter,
                            guide_filter=guide_filter,
                            guide_chips=_guide_chips(channels.items),
+                           no_epg_ids=_no_epg_ids(channels.items),
                            language_filter=language_filter, languages=languages,
                            en_count=en_count, non_en_count=non_en_count,
                            country_filter=country_filter, countries=countries,
