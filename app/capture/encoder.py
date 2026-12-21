@@ -17,10 +17,11 @@ import time
 from collections import deque
 from types import SimpleNamespace
 
-from . import (GPU_BITRATE_FACTOR, HOME_DIR, QUALITY_PRESETS, WSL_MESA_MIN_MAJOR, WSL_VAAPI_ENV,
+from . import (GPU_BITRATE_FACTOR, HOME_DIR, QUALITY_PRESETS, WSL_ADAPTER_VAR, WSL_MESA_MIN_MAJOR,
                deb_arch, docker_desktop_vm, gpu_choices, gpu_signs, no_gpu_reason, nvidia_env,
                nvidia_lib_paths, nvidia_libs, nvidia_present, read_gpu_last_good,
-               render_node, write_gpu_last_good, wsl_gpu, wsl_libs_present)
+               render_node, write_gpu_last_good, wsl_gpu, wsl_libs_present,
+               wsl_vaapi_env)
 from . import installer
 from .proc import RUN_DIR, _base_env
 
@@ -313,13 +314,13 @@ def _detect_wsl_vaapi(uid: int, gid: int, device: str) -> tuple[dict | None, str
     err = ''
     for upload in ('gpu', 'cpu'):
         args = _session_test_args({'kind': 'vaapi', 'device': device, 'upload': upload})
-        ok, err = _try_encoder(uid, gid, gids, args, extra_env=WSL_VAAPI_ENV)
+        ok, err = _try_encoder(uid, gid, gids, args, extra_env=wsl_vaapi_env())
         if ok:
             driver = _driver_name(err)
             logger.info('[capture] GPU encoding on Windows GPU via D3D12 (%s, %s colour conversion)',
                         driver or 'Mesa d3d12', upload.upper())
             return {'kind': 'vaapi', 'device': device, 'gid': gids[0], 'gids': gids,
-                    'low_power': False, 'upload': upload, 'env': dict(WSL_VAAPI_ENV),
+                    'low_power': False, 'upload': upload, 'env': wsl_vaapi_env(),
                     'driver': driver or 'Mesa D3D12', 'reason': ''}, ''
     logger.warning('[capture] D3D12 VA-API encode test failed on %s: %s', device, _last_line(err))
     return None, f'Windows GPU encode test failed: {_last_line(err)}'
@@ -652,7 +653,7 @@ def _vainfo_report(uid: int, gid: int, node: str | None, on_wsl: bool) -> tuple[
         return None
     try:
         proc = subprocess.run(['vainfo', '--display', 'drm', '--device', node],
-                              env={**_base_env(HOME_DIR), **(WSL_VAAPI_ENV if on_wsl else {})},
+                              env={**_base_env(HOME_DIR), **(wsl_vaapi_env() if on_wsl else {})},
                               user=uid, group=gid, extra_groups=sorted({os.stat(node).st_gid}),
                               capture_output=True, text=True, timeout=20)
     except Exception as e:
@@ -795,6 +796,12 @@ def diagnose_gpu(uid: int, gid: int, pool) -> dict:
         facts.append(_fact('/dev/dxg', 'ok' if on_wsl else 'fail', _node_info('/dev/dxg')))
         facts.append(_fact('/usr/lib/wsl', 'ok' if wsl_libs_present() else 'fail',
                            'D3D12 libraries mounted' if wsl_libs_present() else 'libd3d12.so not found: mount /usr/lib/wsl:/usr/lib/wsl:ro'))
+        if on_wsl:
+            adapter = wsl_vaapi_env().get(WSL_ADAPTER_VAR)
+            facts.append(_fact('GPU choice', 'info',
+                               f'{WSL_ADAPTER_VAR}={adapter} (the vainfo line shows the GPU it matched)' if adapter
+                               else 'the first GPU Windows lists (see the vainfo line); '
+                                    f'set {WSL_ADAPTER_VAR} to pick another'))
     info = gpu_info()
     facts += _nvidia_facts(nv, on_wsl)
     facts.append(_fact('GPU seen', 'ok' if info.get('vendor') else 'info',

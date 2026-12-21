@@ -183,11 +183,22 @@ def render_node() -> str | None:
 WSL_LIB_DIR = '/usr/lib/wsl/lib'
 WSL_VAAPI_ENV = {'GALLIUM_DRIVER': 'd3d12', 'LIBVA_DRIVER_NAME': 'd3d12', 'LD_LIBRARY_PATH': WSL_LIB_DIR}
 WSL_MESA_MIN_MAJOR = 26
+# /dev/dxg hands the container every GPU Windows has, and Mesa's d3d12 driver uses
+# the first one Windows lists. Mesa picks a different one when this variable names
+# it (a substring of the adapter name, e.g. "Intel" or "AMD"). FFmpeg runs with a
+# fixed environment, so a value set in compose is passed through here on purpose.
+WSL_ADAPTER_VAR = 'MESA_D3D12_DEFAULT_ADAPTER_NAME'
 
 
 def wsl_gpu() -> bool:
     """The container was given the Windows GPU bridge (/dev/dxg)."""
     return os.path.exists('/dev/dxg')
+
+
+def wsl_vaapi_env() -> dict:
+    """WSL_VAAPI_ENV plus the user's GPU choice, if compose sets one."""
+    adapter = (os.environ.get(WSL_ADAPTER_VAR) or '').strip()
+    return {**WSL_VAAPI_ENV, WSL_ADAPTER_VAR: adapter} if adapter else dict(WSL_VAAPI_ENV)
 
 
 def wsl_libs_present() -> bool:
