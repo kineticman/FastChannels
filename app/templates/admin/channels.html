@@ -1916,10 +1916,10 @@
                   {% if gn_mode == 'off' %}disabled{% endif %}
                 >
                 {% set chip = guide_chips.get(ch.id) %}
-                <button class="gs-open-btn{% if chip %} xg-on{% if chip.missing %} xg-missing{% endif %}{% endif %}" id="gs-btn-{{ ch.id }}" type="button"
+                <button class="gs-open-btn{% if chip %} xg-on{% if chip.missing %} xg-missing{% endif %}{% endif %}" id="gs-btn-{{ ch.id }}" type="button" data-own-id="{{ ch.guide_key or '' }}"
                         {% if chip %}data-tab="xml"{% endif %}
                         onclick="openGracenoteSuggestModal({{ ch.id }}, {onApplied: channelsGnOnApplied, tab: this.dataset.tab})"
-                        title="{% if chip and chip.missing %}Listings: {{ chip.label }} had nothing for id {{ chip.id }} at the last import, so this channel shows placeholder blocks. Click to pick another.{% elif chip %}Listings from {{ chip.label }}: {{ chip.name }} (id {{ chip.id }}). Click to change.{% elif ch.source.name.startswith('m3u_') %}Find this channel's guide: Gracenote, or one of its playlist's additional XMLTV guides{% else %}Search and rank Gracenote suggestions{% endif %}">{% if chip %}{% if chip.missing %}XML!{% else %}XML{% endif %}{% else %}🔍{% endif %}</button>
+                        title="{% if chip %}{% set _where %}{% if chip.main %}channel {{ chip.name }} (id {{ chip.id }}) in the playlist's own guide, {{ chip.label }}, instead of {% if chip.own_id %}its tvg-id {{ chip.own_id }}{% else %}a name match{% endif %}{% else %}{{ chip.label }}: {{ chip.name }} (id {{ chip.id }}), instead of the playlist's own guide{% endif %}{% endset %}{% if chip.missing %}Guide picked by you: {{ _where }}. That guide had nothing for id {{ chip.id }} at the last import, so this channel shows placeholder blocks. Click to pick another or undo.{% else %}Guide picked by you: listings come from {{ _where }}. Click to change or undo.{% endif %}{% elif ch.source.name.startswith('m3u_') %}Find this channel's guide: a Gracenote station, or a channel from one of its playlist's XMLTV guides{% else %}Search and rank Gracenote suggestions{% endif %}">{% if chip %}{% if chip.missing %}XML!{% else %}XML{% endif %}{% else %}🔍{% endif %}</button>
                 <span class="gn-status" id="gn-status-{{ ch.id }}"></span>
               </div>
             </td>
@@ -2250,11 +2250,17 @@
       if (current) {
         btn.dataset.tab = 'xml';
         btn.textContent = current.found === false ? 'XML!' : 'XML';
-        btn.title = `Listings from ${current.guide_label}: ${current.name} (id ${current.id}). Click to change.`;
+        const own = btn.dataset.ownId;
+        const where = current.main
+          ? `channel ${current.name} (id ${current.id}) in the playlist's own guide, ${current.guide_label}, instead of ${own ? `its tvg-id ${own}` : 'a name match'}`
+          : `${current.guide_label}: ${current.name} (id ${current.id}), instead of the playlist's own guide`;
+        btn.title = current.found === false
+          ? `Guide picked by you: ${where}. That guide had nothing for id ${current.id} at the last import, so this channel shows placeholder blocks. Click to pick another or undo.`
+          : `Guide picked by you: listings come from ${where}. Click to change or undo.`;
       } else {
         delete btn.dataset.tab;
         btn.textContent = '🔍';
-        btn.title = "Find this channel's guide: Gracenote, or one of its playlist's additional XMLTV guides";
+        btn.title = "Find this channel's guide: a Gracenote station, or a channel from one of its playlist's XMLTV guides";
       }
     }
 

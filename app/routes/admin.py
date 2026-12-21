@@ -1114,6 +1114,8 @@ def _guide_chips(page_channels) -> dict:
         guide = next((g for g in guides if g['index'] == ch.guide_extra), None)
         entry = find_channel(guides, ch.guide_extra, ch.guide_extra_id)
         chips[ch.id] = {
+            'main': ch.guide_extra == 0,
+            'own_id': ch.guide_key or '',
             'label': guide['label'] if guide else ('playlist guide' if ch.guide_extra == 0
                                                    else f'guide {ch.guide_extra}'),
             'name': (entry or {}).get('name') or ch.guide_extra_id,
