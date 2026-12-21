@@ -379,9 +379,16 @@ def normalize_category(raw: str | None) -> str | None:
     if key in _CANONICAL_LOWER:
         return _CANONICAL_LOWER[key]
 
-    # 3. Unknown — discard rather than let garbage through
-    logger.debug("normalize_category: unrecognized value %r (raw: %r)", cleaned, raw)
+    # 3. Unknown — discard rather than let garbage through. Log each value once
+    # per process: scrapes and the boot backfill call this for every channel,
+    # so the same few values otherwise repeat thousands of times.
+    if cleaned not in _LOGGED_UNKNOWN and len(_LOGGED_UNKNOWN) < 5000:
+        _LOGGED_UNKNOWN.add(cleaned)
+        logger.debug("normalize_category: unrecognized value %r (raw: %r)", cleaned, raw)
     return None
+
+
+_LOGGED_UNKNOWN: set[str] = set()
 
 
 # ---------------------------------------------------------------------------
