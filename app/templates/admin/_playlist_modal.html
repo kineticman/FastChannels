@@ -332,7 +332,7 @@
       row.querySelector('.pl-linear-count').style.display = select.value === 'linear' ? '' : 'none';
       const group = row.querySelector('input[type="checkbox"]').dataset.group;
       if (select.value === 'event') {
-        _plGroupLifecycle[group] = {type: 'event', delete_after_misses: Number(row.querySelector('.pl-event-limit').value) || 3};
+        _plGroupLifecycle[group] = {type: 'event', delete_after_misses: Number(row.querySelector('.pl-event-limit').value) || 1};
       } else {
         const limit = Number(row.querySelector('.pl-linear-limit').value);
         if (limit > 0) _plGroupLifecycle[group] = {type: 'linear', disable_after_misses: limit};
@@ -421,7 +421,7 @@
         const policyKey = Object.keys(_plGroupLifecycle).find(name => name.toLocaleLowerCase() === g.name.toLocaleLowerCase());
         const policy = _plGroupLifecycle[policyKey] || {};
         const isEvent = policy.type === 'event';
-        const limit = Number(policy.delete_after_misses) || 3;
+        const limit = Number(policy.delete_after_misses) || 1;
         const linearLimit = Number(policy.disable_after_misses) || 0;
         return `<div class="pl-group-row">
           <label><input type="checkbox" data-idx="${i}" ${(!want || want.has(g.name.toLocaleLowerCase())) ? 'checked' : ''} onchange="_plOnGroupsChanged()">
