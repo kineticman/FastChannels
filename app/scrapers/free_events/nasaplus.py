@@ -8,8 +8,10 @@ Akamai, and usually the same event on NASA's YouTube channel:
   /wp-json/wp/v2/scheduled_video → meta {video-url, youtube-url,
                                          first_aired_date, end_aired_date}
 
-The HLS URL answers 404 ("Stream not found") until coverage starts, so a
-tune first checks it; while it is down the YouTube copy is tried, and
+The HLS URL answers 404 ("Stream not found") until coverage starts, and
+once it ends NASA keeps serving the recording (#EXT-X-ENDLIST on the media
+playlists) at the same URL, so "up" means a live playlist. A tune first
+checks that; while it is down the YouTube copy is tried, and
 otherwise the tune answers "not started". An event's YouTube copy is named
 in Event.same_as so the NASA YouTube network doesn't list it twice.
 """
@@ -19,6 +21,7 @@ import html
 import logging
 import re
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urljoin
 
 from ._common import UA, Event, EventNetwork, EventNotUp
 from .youtube import resolve_video, youtube_id_from_url as youtube_id
@@ -58,9 +61,26 @@ class NASAPlus(EventNetwork):
         return r.json()
 
     def _stream_up(self, scraper, url: str) -> bool:
+        """True while the HLS URL is live: a playlist with no #EXT-X-ENDLIST.
+
+        The master never carries ENDLIST, so drill into its first variant.
+        """
         try:
             r = scraper.session.get(url, timeout=10, headers={'User-Agent': UA})
-            return r.status_code == 200 and '#EXTM3U' in r.text[:200]
+            text = r.text
+            if r.status_code != 200 or '#EXTM3U' not in text[:200]:
+                return False
+            if '#EXT-X-STREAM-INF' in text:
+                variant = next((ln.strip() for ln in text.splitlines()
+                                if ln.strip() and not ln.startswith('#')), None)
+                if not variant:
+                    return False
+                rv = scraper.session.get(urljoin(r.url, variant), timeout=10,
+                                         headers={'User-Agent': UA})
+                if rv.status_code != 200:
+                    return False
+                text = rv.text
+            return '#EXT-X-ENDLIST' not in text
         except Exception:
             return False
 
