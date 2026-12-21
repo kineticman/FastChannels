@@ -6,16 +6,10 @@
       display: flex; flex-direction: column; box-shadow: 0 24px 60px rgba(0,0,0,.35);
     }
     #playlist-modal .pl-head {
-      display: flex; align-items: center; gap: .85rem; padding: 1.1rem 1.4rem 1rem;
-      border-bottom: 1px solid var(--border); flex: none;
-      background: linear-gradient(180deg, color-mix(in srgb, var(--accent-bg) 55%, var(--surface)), var(--surface));
+      display: flex; align-items: flex-start; gap: .85rem; padding: 1.15rem 1.5rem 1rem;
+      border-bottom: 1px solid var(--border); flex: none; background: var(--surface);
     }
-    #playlist-modal .pl-head-icon {
-      width: 2.4rem; height: 2.4rem; border-radius: 10px; flex: none; display: grid; place-items: center;
-      background: var(--accent-bg); color: var(--accent-soft); border: 1px solid var(--accent-border);
-    }
-    #playlist-modal .pl-head-icon svg { width: 1.25rem; height: 1.25rem; }
-    #playlist-modal .pl-head h2 { font-size: 1.08rem; font-weight: 700; margin: 0; color: var(--text); }
+    #playlist-modal .pl-head h2 { font-size: 1.12rem; font-weight: 700; margin: 0; color: var(--text); }
     #playlist-modal .pl-sub { font-size: .8rem; color: var(--text-soft); margin-top: .15rem; }
     #playlist-modal .pl-x {
       margin-left: auto; background: none; border: 1px solid transparent; color: var(--text-muted);
@@ -23,25 +17,23 @@
     }
     #playlist-modal .pl-x:hover { color: var(--text); border-color: var(--border); background: var(--bg); }
     #playlist-modal .pl-body, #playlist-modal .pl-groups { scrollbar-width: thin; scrollbar-color: var(--border-strong, var(--border)) transparent; }
-    #playlist-modal .pl-body { flex: 1; overflow-y: auto; padding: 1.1rem 1.4rem 1.3rem; display: flex; flex-direction: column; gap: .9rem; }
+    #playlist-modal .pl-body { flex: 1; overflow-y: auto; padding: 0 1.5rem; background: var(--surface); }
     #playlist-modal .pl-foot {
-      flex: none; display: flex; align-items: center; gap: .6rem; padding: .85rem 1.4rem;
+      flex: none; display: flex; align-items: center; gap: .6rem; padding: .85rem 1.5rem;
       border-top: 1px solid var(--border); background: var(--surface);
     }
     #playlist-modal .pl-foot .pl-status { flex: 1; margin: 0; }
     #playlist-modal .pl-foot .btn { padding: .5rem 1.1rem; font-size: .84rem; font-weight: 600; }
 
-    /* Cards */
-    #playlist-modal .pl-card { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 1rem 1.1rem 1.05rem; }
-    #playlist-modal .pl-card-head { display: flex; align-items: center; gap: .65rem; margin-bottom: .9rem; }
-    #playlist-modal .pl-card-icon {
-      width: 1.75rem; height: 1.75rem; border-radius: 8px; display: grid; place-items: center; flex: none;
-      background: var(--surface); border: 1px solid var(--border); color: var(--accent-soft);
+    /* Sections: flat, one rule between them, every heading in the same place */
+    #playlist-modal .pl-sec { padding: 1.3rem 0 1.4rem; }
+    #playlist-modal .pl-sec + .pl-sec { border-top: 1px solid var(--border); }
+    #playlist-modal .pl-sec-head { display: flex; align-items: center; gap: .75rem; min-height: 2rem; margin-bottom: .75rem; }
+    #playlist-modal .pl-sec-head h3 {
+      margin: 0; font-size: .74rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-soft);
     }
-    #playlist-modal .pl-card-icon svg { width: 1rem; height: 1rem; }
-    #playlist-modal .pl-card-head h3 { font-size: .92rem; font-weight: 700; margin: 0; color: var(--text); }
-    #playlist-modal .pl-card-head p { font-size: .76rem; color: var(--text-muted); margin: .05rem 0 0; }
-    #playlist-modal .pl-card-head .pl-card-aside { margin-left: auto; }
+    #playlist-modal .pl-sec-head > button { margin-left: auto; }
+    #playlist-modal .pl-sub-sec { margin-top: 1.3rem; padding-top: 1.2rem; border-top: 1px dashed var(--border); }
 
     /* Fields */
     #playlist-modal .pl-field { margin-bottom: .85rem; }
@@ -50,7 +42,7 @@
     #playlist-modal .pl-label .pl-opt { font-weight: 400; color: var(--text-muted); font-size: .74rem; }
     #playlist-modal .pl-req { color: var(--danger); }
     #playlist-modal .pl-input {
-      width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
       padding: .55rem .75rem; color: var(--text); font-size: .85rem; outline: none; box-sizing: border-box;
       transition: border-color .15s, box-shadow .15s;
     }
@@ -78,19 +70,18 @@
     }
     #playlist-modal .pl-icon-btn {
       flex: none; width: 1.9rem; height: 1.9rem; border-radius: 7px; border: 1px solid var(--border);
-      background: var(--surface); color: var(--text-muted); cursor: pointer; font-size: 1rem; line-height: 1;
+      background: var(--bg); color: var(--text-muted); cursor: pointer; font-size: 1rem; line-height: 1;
     }
     #playlist-modal .pl-icon-btn:hover { color: var(--danger); border-color: var(--danger-border-soft, var(--danger)); }
     #playlist-modal .pl-add-btn {
-      width: 100%; background: none; border: 1px dashed var(--border); border-radius: 8px; color: var(--accent-soft);
-      padding: .45rem; font-size: .8rem; cursor: pointer;
+      background: none; border: none; color: var(--accent-soft);
+      padding: .15rem 0; font-size: .8rem; font-weight: 600; cursor: pointer;
     }
-    #playlist-modal .pl-add-btn:hover { border-color: var(--accent-soft); background: color-mix(in srgb, var(--accent-bg) 45%, transparent); }
+    #playlist-modal .pl-add-btn:hover { text-decoration: underline; }
 
     /* Switch */
     #playlist-modal .pl-switch-row {
-      display: flex; align-items: center; gap: 1rem; padding: .7rem .8rem; border-radius: 10px; cursor: pointer;
-      background: var(--surface); border: 1px solid var(--border); margin-top: .9rem;
+      display: flex; align-items: center; gap: 1rem; cursor: pointer; margin-top: 1.1rem;
     }
     #playlist-modal .pl-switch-row strong { font-size: .83rem; color: var(--text); font-weight: 600; display: block; }
     #playlist-modal .pl-switch-row .pl-help { margin-top: .1rem; }
@@ -109,10 +100,9 @@
     #playlist-modal .pl-switch input:focus-visible + i { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-strong) 30%, transparent); }
 
     /* Check bar */
-    #playlist-modal .pl-checkbar { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; }
     #playlist-modal .pl-check-btn {
-      display: inline-flex; align-items: center; gap: .45rem; padding: .5rem 1rem; border-radius: 8px; cursor: pointer;
-      background: var(--accent-bg); color: var(--accent-soft); border: 1px solid var(--accent-border); font-size: .83rem; font-weight: 600;
+      display: inline-flex; align-items: center; gap: .4rem; padding: .35rem .8rem; border-radius: 7px; cursor: pointer;
+      background: var(--accent-bg); color: var(--accent-soft); border: 1px solid var(--accent-border); font-size: .78rem; font-weight: 600;
     }
     #playlist-modal .pl-check-btn:hover:not(:disabled) { background: var(--accent-strong); color: #fff; border-color: var(--accent-strong); }
     #playlist-modal .pl-check-btn:disabled { opacity: .55; cursor: progress; }
@@ -120,19 +110,19 @@
     #playlist-modal .pl-check-btn.pl-busy svg { animation: pl-spin .9s linear infinite; }
     #playlist-modal .pl-check-btn.pl-attn { background: var(--accent-strong); color: #fff; border-color: var(--accent-strong); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-strong) 25%, transparent); }
     @keyframes pl-spin { to { transform: rotate(360deg); } }
-    #playlist-modal .pl-check-note { font-size: .78rem; color: var(--text-muted); flex: 1; min-width: 12rem; }
+    #playlist-modal .pl-check-note { font-size: .76rem; color: var(--text-muted); margin: -.35rem 0 .9rem; }
     #playlist-modal .pl-check-note.error { color: var(--danger); }
 
     /* Summary tiles */
-    #playlist-modal .pl-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: .6rem; }
-    #playlist-modal .pl-tile { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: .7rem .8rem; min-width: 0; }
+    #playlist-modal .pl-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); border: 1px solid var(--border); border-radius: 10px; background: var(--bg); overflow: hidden; }
+    #playlist-modal .pl-tile { padding: .65rem .85rem; min-width: 0; box-shadow: -1px 0 0 var(--border); }
     #playlist-modal .pl-tile-k { font-size: .68rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    #playlist-modal .pl-tile-v { font-size: 1.35rem; font-weight: 700; color: var(--text); margin-top: .15rem; font-variant-numeric: tabular-nums; }
+    #playlist-modal .pl-tile-v { font-size: 1.2rem; font-weight: 700; color: var(--text); margin-top: .15rem; font-variant-numeric: tabular-nums; }
     #playlist-modal .pl-tile-v small { font-size: .8rem; font-weight: 500; color: var(--text-muted); }
     #playlist-modal .pl-tile-s { font-size: .72rem; color: var(--text-soft); margin-top: .1rem; line-height: 1.35; }
-    #playlist-modal .pl-tile.warn { border-color: var(--warning-bg-2); }
+    #playlist-modal .pl-tile.warn { background: color-mix(in srgb, var(--warning-bg) 35%, transparent); }
     #playlist-modal .pl-tile.warn .pl-tile-v { color: var(--warning-soft); }
-    #playlist-modal .pl-meter { height: 4px; border-radius: 999px; background: var(--surface); margin-top: .4rem; overflow: hidden; }
+    #playlist-modal .pl-meter { height: 4px; border-radius: 999px; background: var(--surface-4, var(--border)); margin-top: .4rem; overflow: hidden; }
     #playlist-modal .pl-meter i { display: block; height: 100%; border-radius: inherit; background: var(--success); }
     #playlist-modal .pl-meter.mid i { background: var(--warning); }
     #playlist-modal .pl-meter.low i { background: var(--danger); }
@@ -142,15 +132,16 @@
     #playlist-modal .pl-note.info { background: color-mix(in srgb, var(--accent-bg) 50%, var(--bg)); border-color: var(--accent-border); color: var(--accent-soft); }
 
     /* Groups */
-    #playlist-modal .pl-group-tools { display: flex; align-items: center; gap: .6rem; margin-bottom: .55rem; flex-wrap: wrap; }
+    #playlist-modal .pl-group-tools { display: flex; align-items: center; gap: .6rem; margin: 1rem 0 .55rem; flex-wrap: wrap; }
+    #playlist-modal .pl-group-tools .pl-sel-links { margin-left: auto; }
     #playlist-modal .pl-group-filter { flex: 1; min-width: 10rem; padding: .4rem .65rem; font-size: .8rem; }
     #playlist-modal .pl-group-tools .pl-sel-links { font-size: .76rem; color: var(--text-muted); white-space: nowrap; }
-    #playlist-modal .pl-groups { max-height: 360px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+    #playlist-modal .pl-groups { max-height: 360px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
     #playlist-modal .pl-group-head, #playlist-modal .pl-group-row {
       display: grid; grid-template-columns: minmax(0, 1fr) 4.2rem 8rem 10.4rem; align-items: center; gap: .7rem; padding: .5rem .75rem;
     }
     #playlist-modal .pl-group-head {
-      position: sticky; top: 0; z-index: 1; background: var(--surface-2, var(--surface)); border-bottom: 1px solid var(--border);
+      position: sticky; top: 0; z-index: 1; background: var(--bg); border-bottom: 1px solid var(--border);
       font-size: .66rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: .05em; padding-top: .4rem; padding-bottom: .4rem;
     }
     #playlist-modal .pl-group-row { border-left: 3px solid transparent; transition: background .12s; }
@@ -172,7 +163,7 @@
     #playlist-modal .pl-group-row.pl-removed .pl-miss-cell { opacity: .4; pointer-events: none; }
     #playlist-modal .pl-col-num { text-align: right; font-variant-numeric: tabular-nums; }
     #playlist-modal .pl-groups .pl-count { color: var(--text-soft); font-size: .78rem; }
-    #playlist-modal .pl-seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; width: 100%; }
+    #playlist-modal .pl-seg { display: inline-flex; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 2px; width: 100%; }
     #playlist-modal .pl-seg button {
       flex: 1; background: none; border: none; border-radius: 6px; padding: .25rem .3rem; font-size: .74rem; font-weight: 600;
       color: var(--text-muted); cursor: pointer;
@@ -182,15 +173,17 @@
     #playlist-modal .pl-seg button.on[data-type="event"] { background: var(--purple-bg, var(--accent-bg)); color: var(--purple-soft, var(--accent-soft)); }
     #playlist-modal .pl-miss { display: flex; align-items: center; gap: .35rem; font-size: .74rem; color: var(--text-soft); white-space: nowrap; }
     #playlist-modal .pl-event-limit, #playlist-modal .pl-linear-limit {
-      width: 2.9rem; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: .25rem .3rem; font-size: .78rem; text-align: center;
+      width: 2.9rem; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: .25rem .3rem; font-size: .78rem; text-align: center;
     }
     #playlist-modal .pl-miss .pl-never { color: var(--text-muted); font-style: italic; }
-    #playlist-modal .pl-group-foot { display: flex; justify-content: space-between; gap: .6rem; margin-top: .5rem; flex-wrap: wrap; }
+    #playlist-modal .pl-group-foot { display: flex; justify-content: space-between; align-items: baseline; gap: .6rem; margin-top: .5rem; flex-wrap: wrap; }
     #playlist-modal #pl-selected-count { margin: 0; font-size: .78rem; color: var(--text-soft); }
     #playlist-modal #pl-selected-count.pl-warn { color: var(--warning-soft); }
-    #playlist-modal .pl-legend { margin-top: .6rem; font-size: .76rem; color: var(--text-soft); }
-    #playlist-modal .pl-legend summary { cursor: pointer; color: var(--accent-soft); width: fit-content; }
-    #playlist-modal .pl-legend-body { display: grid; grid-template-columns: auto 1fr; gap: .35rem .7rem; margin-top: .5rem; padding: .7rem .8rem; background: var(--surface); border-radius: 8px; line-height: 1.45; }
+    #playlist-modal .pl-legend { font-size: .76rem; color: var(--text-soft); }
+    #playlist-modal .pl-legend summary { cursor: pointer; color: var(--accent-soft); width: fit-content; margin-left: auto; list-style: none; }
+    #playlist-modal .pl-legend summary::-webkit-details-marker { display: none; }
+    #playlist-modal .pl-legend[open] { flex-basis: 100%; }
+    #playlist-modal .pl-legend-body { display: grid; grid-template-columns: auto 1fr; gap: .35rem .7rem; margin-top: .5rem; padding: .7rem .8rem; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; line-height: 1.45; }
     #playlist-modal .pl-legend-body b { color: var(--text); }
     #playlist-modal .pl-legend-body .full { grid-column: 1 / -1; color: var(--text-muted); }
 
@@ -198,14 +191,14 @@
     #playlist-modal .pl-choice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
     #playlist-modal .pl-choice {
       display: flex; gap: .55rem; align-items: flex-start; padding: .7rem .8rem; border-radius: 10px; cursor: pointer;
-      border: 1px solid var(--border); background: var(--surface); font-size: .82rem; color: var(--text);
+      border: 1px solid var(--border); background: var(--bg); font-size: .82rem; color: var(--text);
     }
-    #playlist-modal .pl-choice:has(input:checked) { border-color: var(--accent-strong); background: color-mix(in srgb, var(--accent-bg) 55%, var(--surface)); }
+    #playlist-modal .pl-choice:has(input:checked) { border-color: var(--accent-strong); background: color-mix(in srgb, var(--accent-bg) 55%, var(--bg)); }
     #playlist-modal .pl-choice input { margin-top: .15rem; accent-color: var(--accent-strong); }
     #playlist-modal .pl-choice strong { display: block; font-weight: 600; }
 
     @media (max-width: 620px) {
-      #playlist-modal .pl-body { padding: .9rem; }
+      #playlist-modal .pl-body { padding: 0 .95rem; }
       #playlist-modal .pl-head, #playlist-modal .pl-foot { padding-left: .9rem; padding-right: .9rem; }
       #playlist-modal .pl-group-head { display: none; }
       #playlist-modal .pl-group-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: .45rem; }
@@ -218,9 +211,6 @@
   <div class="modal-overlay" id="playlist-modal" onclick="closePlaylistModal(event)">
     <div class="modal-box pl-box" role="dialog" aria-modal="true" aria-labelledby="pl-title">
       <header class="pl-head">
-        <div class="pl-head-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h11M4 12h11M4 18h7"/><path d="M17 15.5v-9l4 2"/><circle cx="15.5" cy="17.5" r="2"/></svg>
-        </div>
         <div>
           <h2 id="pl-title">Add playlist</h2>
           <div class="pl-sub" id="pl-sub">Import channels from an M3U playlist, with XMLTV guides for their listings.</div>
@@ -229,11 +219,8 @@
       </header>
 
       <div class="pl-body">
-        <section class="pl-card">
-          <div class="pl-card-head">
-            <span class="pl-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg></span>
-            <div><h3>Playlist</h3><p>What it's called and where its channels come from</p></div>
-          </div>
+        <section class="pl-sec">
+          <div class="pl-sec-head"><h3>Playlist</h3></div>
           <div class="pl-field">
             <label class="pl-label" for="pl-name">Name <span class="pl-req">*</span></label>
             <input id="pl-name" class="pl-input" type="text" maxlength="100" placeholder="e.g. AU/NZ Freeview" autocomplete="off">
@@ -245,11 +232,8 @@
           </div>
         </section>
 
-        <section class="pl-card">
-          <div class="pl-card-head">
-            <span class="pl-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="16" rx="2"/><path d="M8 2.5v4M16 2.5v4M3 10h18M7.5 14h3M13.5 14h3M7.5 17.5h3"/></svg></span>
-            <div><h3>Guides</h3><p>Where the channels' listings come from</p></div>
-          </div>
+        <section class="pl-sec">
+          <div class="pl-sec-head"><h3>Guides</h3></div>
           <div class="pl-field">
             <label class="pl-label" for="pl-epg">Main guide <span class="pl-opt">XMLTV · optional</span></label>
             <input id="pl-epg" class="pl-input pl-url" type="text" placeholder="https://example.com/epg.xml.gz" oninput="_plInvalidatePreview()" autocomplete="off" spellcheck="false">
@@ -258,8 +242,8 @@
           <div class="pl-field">
             <label class="pl-label">Additional guides <span class="pl-opt">up to 3 · optional</span></label>
             <div id="pl-extra-guides"></div>
-            <button type="button" class="pl-add-btn" id="pl-add-extra" onclick="_plAddExtraGuide('', true)">＋ Add a guide for channels the main guide covers poorly</button>
-            <div class="pl-help">These aren't matched on their own. After the next import, pick a channel's match on the Channels page: 🔍 → <strong>XMLTV guides</strong>, one at a time or all at once.</div>
+            <button type="button" class="pl-add-btn" id="pl-add-extra" onclick="_plAddExtraGuide('', true)">＋ Add a guide</button>
+            <div class="pl-help">For channels the main guide covers poorly. They aren't matched on their own: after the next import, pick a channel's match on the Channels page (🔍 → <strong>XMLTV guides</strong>), one at a time or all at once.</div>
           </div>
           <label class="pl-switch-row" for="pl-fill-missing-epg">
             <span><strong>Fill missing guide data</strong><span class="pl-help">Repeating guide blocks for channels with no programmes. Off leaves their guide empty.</span></span>
@@ -267,57 +251,50 @@
           </label>
         </section>
 
-        <div class="pl-checkbar">
-          <button class="pl-check-btn" id="pl-check-btn" type="button" onclick="checkPlaylist()">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
-            <span>Check playlist</span>
-          </button>
-          <span class="pl-check-note" id="pl-check-note">Reads the playlist and its guides, so you can pick which groups to import.</span>
-        </div>
+        <section class="pl-sec">
+          <div class="pl-sec-head">
+            <h3>Groups</h3>
+            <button class="pl-check-btn" id="pl-check-btn" type="button" onclick="checkPlaylist()">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
+              <span>Check playlist</span>
+            </button>
+          </div>
+          <div class="pl-check-note" id="pl-check-note">Reads the playlist and its guides, so you can pick which groups to import.</div>
 
-        <div id="pl-result" style="display:none">
-          <div class="pl-facts" id="pl-facts"></div>
-
-          <section class="pl-card" style="margin-top:.9rem">
-            <div class="pl-card-head">
-              <span class="pl-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg></span>
-              <div><h3>Groups</h3><p>Which groups to import, and what happens when a channel disappears</p></div>
-            </div>
+          <div id="pl-result" style="display:none">
+            <div class="pl-facts" id="pl-facts"></div>
             <div class="pl-group-tools">
               <input id="pl-group-filter" class="pl-input pl-group-filter" type="search" placeholder="Filter groups…" oninput="_plFilterGroups()" autocomplete="off" style="display:none">
               <span class="pl-sel-links">Select <button type="button" class="pl-link" onclick="_plSetAllGroups(true)">all</button> · <button type="button" class="pl-link" onclick="_plSetAllGroups(false)">none</button></span>
             </div>
             <div class="pl-groups" id="pl-groups"></div>
-            <div class="pl-group-foot"><div class="pl-help" id="pl-selected-count"></div></div>
-            <details class="pl-legend">
-              <summary>How Linear and Event groups work</summary>
-              <div class="pl-legend-body">
-                <b>Linear</b><span>Round-the-clock channels. One missing from the set number of imports in a row is disabled (0 = never), and stays disabled if it comes back.</span>
-                <b>Event</b><span>One-off games and shows. Hidden after one missed import, deleted after the set number. They get a game listing in the guide.</span>
-                <span class="full">Pinned channels are exempt, imports that look partial are ignored, and a group's rule is kept while it's temporarily missing from the playlist.</span>
+            <div class="pl-group-foot">
+              <div class="pl-help" id="pl-selected-count"></div>
+              <details class="pl-legend">
+                <summary>How Linear and Event work</summary>
+                <div class="pl-legend-body">
+                  <b>Linear</b><span>Round-the-clock channels. One missing from the set number of imports in a row is disabled (0 = never), and stays disabled if it comes back.</span>
+                  <b>Event</b><span>One-off games and shows. Hidden after one missed import, deleted after the set number. They get a game listing in the guide.</span>
+                  <span class="full">Pinned channels are exempt, imports that look partial are ignored, and a group's rule is kept while it's temporarily missing from the playlist.</span>
+                </div>
+              </details>
+            </div>
+
+            <div class="pl-sub-sec" id="pl-enter-field">
+              <label class="pl-label">When imported <span class="pl-opt">channels the playlist adds later always go to review</span></label>
+              <div class="pl-choice-grid">
+                <label class="pl-choice"><input type="radio" name="pl-enter" value="enable">
+                  <span><strong>Enable all channels now</strong><span class="pl-help">They go straight into your feeds.</span></span></label>
+                <label class="pl-choice"><input type="radio" name="pl-enter" value="review">
+                  <span><strong>Send to review</strong><span class="pl-help">Held out of feeds until you approve them in Channels → Needs review.</span></span></label>
               </div>
-            </details>
-          </section>
-
-          <section class="pl-card" style="margin-top:.9rem" id="pl-enter-field">
-            <div class="pl-card-head">
-              <span class="pl-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
-              <div><h3>When imported</h3><p>Channels the playlist adds later always go to review</p></div>
             </div>
-            <div class="pl-choice-grid">
-              <label class="pl-choice"><input type="radio" name="pl-enter" value="enable">
-                <span><strong>Enable all channels now</strong><span class="pl-help">They go straight into your feeds.</span></span></label>
-              <label class="pl-choice"><input type="radio" name="pl-enter" value="review">
-                <span><strong>Send to review</strong><span class="pl-help">Held out of feeds until you approve them in Channels → Needs review.</span></span></label>
-            </div>
-          </section>
-        </div>
-
-        <section class="pl-card">
-          <div class="pl-card-head">
-            <span class="pl-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></span>
-            <div><h3>Defaults</h3><p>For channels that don't declare <code>tvg-language</code> or <code>tvg-country</code></p></div>
           </div>
+        </section>
+
+        <section class="pl-sec">
+          <div class="pl-sec-head"><h3>Defaults</h3></div>
+          <div class="pl-help" style="margin:-.35rem 0 .7rem">For channels that don't declare <code>tvg-language</code> or <code>tvg-country</code>.</div>
           <div class="pl-row">
             <div><label class="pl-label" for="pl-lang">Language <span class="pl-opt">e.g. en</span></label>
               <input id="pl-lang" class="pl-input" type="text" maxlength="3" value="en" autocomplete="off"></div>
