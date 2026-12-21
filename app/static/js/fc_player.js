@@ -562,8 +562,16 @@
       const active = tracks.find((t) => t.active);
       if (tracks.some(isEnglish)) tracks = tracks.filter(isEnglish);
       else if (active) tracks = tracks.filter((t) => t.language === active.language);
-      const score = (t) => [t.height || 0, Math.round((t.frameRate || 0) * 100), t.bandwidth || 0];
-      const better = (a, b) => { const x = score(a), y = score(b); for (let i = 0; i < 3; i++) { if (x[i] !== y[i]) return x[i] > y[i]; } return false; };
+      // A master playlist without RESOLUTION/FRAME-RATE (Pluto) leaves them unknown
+      // until a variant plays, and then only for that one: ranking by height would
+      // keep the first-listed (lowest) rung forever (issue #127). Rank by bitrate then.
+      const sized = tracks.every((t) => t.height);
+      // Audio description ties its Original twin on bitrate: never prefer it.
+      const plain = (t) => ((t.audioRoles || []).some((r) => /describes-video|description/i.test(r)) ? 0 : 1);
+      const score = (t) => (sized
+        ? [plain(t), t.height, Math.round((t.frameRate || 0) * 100), t.bandwidth || 0]
+        : [plain(t), 0, 0, t.bandwidth || 0]);
+      const better = (a, b) => { const x = score(a), y = score(b); for (let i = 0; i < 4; i++) { if (x[i] !== y[i]) return x[i] > y[i]; } return false; };
       const best = tracks.reduce((a, b) => (better(b, a) ? b : a));
       if (!active || active.id !== best.id) player.selectVariantTrack(best, true);
     } catch (e) {

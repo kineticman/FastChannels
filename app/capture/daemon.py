@@ -768,8 +768,11 @@ class Session:
         out['reloads'] = self.reloads
         if self.state != 'live' or 'capture_fps' not in out or 'decoded_fps' not in out:
             return out
+        # A source frame rate the page can't see (a master with no FRAME-RATE, like
+        # Pluto's) is not the capture rate: a 30 fps stream would read as choppy at
+        # 60. Then only dropped frames say Chrome is falling behind.
         src_fps = (out['source'] or {}).get('fps') or 0
-        expect_decode = min(src_fps or target, target)
+        expect_decode = min(src_fps, target) if src_fps else 0
         if not out['advancing'] or time.monotonic() - self._last_reload_at < 30:
             out['health'], out['why'] = 'buffering', 'video paused or reloading'
         elif out['capture_fps'] < 0.9 * target:
