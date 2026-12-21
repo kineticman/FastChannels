@@ -849,22 +849,16 @@
       position: relative;
     }
     .gn-event-note { color: var(--text-dim); font-size: 0.75rem; font-style: italic; cursor: help; white-space: nowrap; }
-    /* A playlist channel taking its listings from an additional XMLTV guide. */
-    .xg-chip {
-      display: inline-flex; align-items: center; gap: 0.3rem; max-width: 190px; margin-top: 0.3rem;
-      background: color-mix(in srgb, var(--success-bg) 65%, var(--surface)); border: 1px solid var(--success-bg-2);
-      color: var(--success-soft); border-radius: 999px; padding: 0.1rem 0.5rem; font-size: 0.68rem; font-weight: 600;
-      cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.5;
+    /* The search button, when the channel takes its listings from one of its
+       playlist's additional XMLTV guides: same size, says XML instead. */
+    .gs-open-btn.xg-on {
+      font-size: 0.6rem; font-weight: 800; letter-spacing: 0.04em; padding: 0.24rem 0.3rem;
+      color: var(--teal-soft, var(--accent-soft)); border-color: color-mix(in srgb, var(--teal-soft, var(--accent-soft)) 55%, var(--border));
+      background: color-mix(in srgb, var(--teal-soft, var(--accent-soft)) 10%, transparent);
     }
-    .xg-chip:hover { filter: brightness(1.15); }
-    .xg-chip .xg-chip-host { color: var(--text-muted); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
-    .xg-chip .xg-chip-tag {
-      font-size: 0.58rem; font-weight: 800; letter-spacing: 0.04em; padding: 0 0.28rem; border-radius: 3px;
-      background: var(--success-bg-2); color: var(--success-soft); flex-shrink: 0;
-    }
-    .xg-chip.missing .xg-chip-tag { background: var(--warning-bg-2); color: var(--warning-soft); }
-    .xg-chip.missing {
-      background: color-mix(in srgb, var(--warning-bg) 65%, var(--surface)); border-color: var(--warning-bg-2); color: var(--warning-soft);
+    .gs-open-btn.xg-on:hover { color: #fff; background: var(--teal, var(--accent-bg)); border-color: var(--teal, var(--accent-soft)); }
+    .gs-open-btn.xg-on.xg-missing {
+      color: var(--warning-soft); border-color: var(--warning-bg-2); background: color-mix(in srgb, var(--warning-bg) 60%, transparent);
     }
 
     .gn-mode-btn {
@@ -1928,10 +1922,13 @@
                   title="Type a Gracenote station ID and press Enter to save."
                   {% if gn_mode == 'off' %}disabled{% endif %}
                 >
-                <button class="gs-open-btn" type="button" onclick="openGracenoteSuggestModal({{ ch.id }}, {onApplied: channelsGnOnApplied})" title="{% if ch.source.name.startswith('m3u_') %}Find this channel's guide: Gracenote, or one of its playlist's additional XMLTV guides{% else %}Search and rank Gracenote suggestions{% endif %}">🔍</button>
+                {% set chip = guide_chips.get(ch.id) %}
+                <button class="gs-open-btn{% if chip %} xg-on{% if chip.missing %} xg-missing{% endif %}{% endif %}" id="gs-btn-{{ ch.id }}" type="button"
+                        {% if chip %}data-tab="xml"{% endif %}
+                        onclick="openGracenoteSuggestModal({{ ch.id }}, {onApplied: channelsGnOnApplied, tab: this.dataset.tab})"
+                        title="{% if chip and chip.missing %}Listings: {{ chip.label }} had nothing for id {{ chip.id }} at the last import, so this channel shows placeholder blocks. Click to pick another.{% elif chip %}Listings from {{ chip.label }}: {{ chip.name }} (id {{ chip.id }}). Click to change.{% elif ch.source.name.startswith('m3u_') %}Find this channel's guide: Gracenote, or one of its playlist's additional XMLTV guides{% else %}Search and rank Gracenote suggestions{% endif %}">{% if chip %}{% if chip.missing %}XML!{% else %}XML{% endif %}{% else %}🔍{% endif %}</button>
                 <span class="gn-status" id="gn-status-{{ ch.id }}"></span>
               </div>
-              <div id="xg-chip-{{ ch.id }}">{% set chip = guide_chips.get(ch.id) %}{% if chip %}<button type="button" class="xg-chip{% if chip.missing %} missing{% endif %}" onclick="openGracenoteSuggestModal({{ ch.id }}, {onApplied: channelsGnOnApplied, tab: 'xml'})" title="{% if chip.missing %}{{ chip.label }} had no listings for id {{ chip.id }} at the last import: this channel shows placeholder blocks. Click to pick another.{% else %}Listings from {{ chip.label }}, channel {{ chip.name }} (id {{ chip.id }}). Click to change.{% endif %}"><span class="xg-chip-tag">{% if chip.missing %}⚠ XML{% else %}XML{% endif %}</span>{{ chip.name }} <span class="xg-chip-host">· {{ chip.label }}</span></button>{% endif %}</div>
               {% endif %}
             </td>
 
@@ -2251,25 +2248,22 @@
     }
 
     // The guide picker (gracenote_suggest.js) calls this when a channel's
-    // listings move to or from an additional XMLTV guide.
+    // listings move to or from an additional XMLTV guide: the row's search
+    // button shows XML while one is in use.
     function channelsGuideOnApplied(channelId, current) {
-      const slot = document.getElementById(`xg-chip-${channelId}`);
-      if (!slot) return;
-      slot.textContent = '';
-      if (!current) return;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'xg-chip' + (current.found === false ? ' missing' : '');
-      btn.title = `Listings from ${current.guide_label}, channel ${current.name} (id ${current.id}). Click to change.`;
-      btn.addEventListener('click', () => openGracenoteSuggestModal(channelId, {onApplied: channelsGnOnApplied, tab: 'xml'}));
-      const host = document.createElement('span');
-      host.className = 'xg-chip-host';
-      host.textContent = `· ${current.guide_label}`;
-      const tag = document.createElement('span');
-      tag.className = 'xg-chip-tag';
-      tag.textContent = current.found === false ? '⚠ XML' : 'XML';
-      btn.append(tag, `${current.name} `, host);
-      slot.appendChild(btn);
+      const btn = document.getElementById(`gs-btn-${channelId}`);
+      if (!btn) return;
+      btn.classList.toggle('xg-on', !!current);
+      btn.classList.toggle('xg-missing', !!current && current.found === false);
+      if (current) {
+        btn.dataset.tab = 'xml';
+        btn.textContent = current.found === false ? 'XML!' : 'XML';
+        btn.title = `Listings from ${current.guide_label}: ${current.name} (id ${current.id}). Click to change.`;
+      } else {
+        delete btn.dataset.tab;
+        btn.textContent = '🔍';
+        btn.title = "Find this channel's guide: Gracenote, or one of its playlist's additional XMLTV guides";
+      }
     }
 
     function channelsGnOnApplied(channelId, stationId) {
