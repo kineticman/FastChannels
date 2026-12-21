@@ -678,6 +678,8 @@ def fc_player_capture_streams():
 @settings_bp.route('/settings/bridge/live-test-channels', methods=['GET'])
 def bridge_live_test_channels():
     """Bridge-ready channels that are safe candidates for an explicit live test."""
+    if not fc_player_bridge.hdmi_bridge_active(AppSettings.get()):
+        return jsonify({'error': 'Enable Bridge mode, Single-port HDMI Capture, a device IP, and a fixed capture stream first.'}), 409
     rows = (Channel.query.join(Source)
             .filter(Channel.is_active.is_(True), Channel.is_enabled.is_(True),
                     Channel.requires_drm_bridge.is_(True), Source.is_enabled.is_(True))

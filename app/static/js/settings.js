@@ -2956,9 +2956,6 @@ async function runBridgeHealthcheck() {
       const state = check.status || 'info';
       html += `<div class="bridge-healthcheck-row"><span class="bridge-healthcheck-icon ${_bridgeHealthcheckEsc(state)}">${icon[state] || '?'}</span><div><div class="bridge-healthcheck-name">${_bridgeHealthcheckEsc(check.name)}</div><div class="bridge-healthcheck-detail">${_bridgeHealthcheckEsc(check.detail)}</div>${check.fix ? `<div class="bridge-healthcheck-fix">Next step: ${_bridgeHealthcheckEsc(check.fix)}</div>` : ''}</div></div>`;
     }
-    const readyForLiveTest = checks.some(check => check.name === 'FastChannels Player device' && check.status === 'ok')
-      && checks.some(check => check.name === 'Single-port HDMI Capture payload' && check.status === 'ok');
-    html += `<div class="bridge-live-test-next ${readyForLiveTest ? '' : 'not-ready'}"><div><strong>Final confirmation: Live bridge test</strong><div class="help">${readyForLiveTest ? 'Tune one real bridge channel and verify the Player → Single-port HDMI Capture path. This interrupts the configured device.' : 'Available after the FastChannels Player device and Single-port HDMI Capture payload checks pass.'}</div></div><button class="btn btn-secondary" id="bridge-live-test-open" onclick="openBridgeLiveTest()" ${readyForLiveTest ? '' : 'disabled'}>Live bridge test…</button></div>`;
     results.innerHTML = html;
     if (copy && _lastBridgeHealthcheckReport) { copy.disabled = false; copy.hidden = false; }
   } catch (error) {
@@ -2979,7 +2976,7 @@ async function openBridgeLiveTest() {
   const button = document.getElementById('bridge-live-test-open');
   const picker = document.getElementById('bridge-live-test-picker');
   if (!picker) return;
-  const original = button?.textContent || 'Live bridge test…';
+  const original = button?.textContent || 'Choose a channel…';
   if (button) {
     button.disabled = true;
     button.textContent = 'Loading channels…';

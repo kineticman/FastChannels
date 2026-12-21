@@ -68,6 +68,12 @@
         <div id="capture-diag-result" class="bridge-capture-picker" hidden></div>
       </details>
       <details class="help" style="margin-top:0.65rem">
+        <summary style="cursor:pointer">Live bridge test</summary>
+        <div style="margin-top:0.65rem">Tunes one real bridge channel on the device, then checks that the capture stream carries it. This interrupts whatever is playing on the device.</div>
+        <div class="field-actions"><button class="btn btn-secondary" id="bridge-live-test-open" onclick="openBridgeLiveTest()">Choose a channel…</button></div>
+        <div id="bridge-live-test-picker" class="bridge-live-test-picker" hidden></div>
+      </details>
+      <details class="help" style="margin-top:0.65rem">
         <summary style="cursor:pointer">Need to paste it manually instead?</summary>
         In Channels DVR, open <strong>Manage → Export → Copy M3U</strong>, open that URL, then copy the non-comment <code>/stream.mpg</code> line directly below your capture channel's <code>#EXTINF</code> entry. Paste it above and save.
       </details>
