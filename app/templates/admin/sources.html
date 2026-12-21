@@ -551,6 +551,25 @@
     }
     .cleanup-note { font-size: 0.76rem; color: var(--warning-soft); line-height: 1.4; min-height: 2.2rem; margin: 0.5rem 0; }
     .delete-inactive-row { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.75rem; }
+    .delete-inactive-row .pl-delete { margin-left: auto; display: inline-flex; align-items: center; gap: 0.5rem; }
+    /* A custom playlist's panel opens with what the playlist is, and the way to change it. */
+    .pl-card { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px;
+      background: var(--surface); padding: 0.85rem 1rem 0.9rem; margin-bottom: 1.1rem; }
+    .pl-card-head { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; flex-wrap: wrap; }
+    .pl-card-what { display: flex; flex-direction: column; min-width: 0; }
+    .pl-card-kicker { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-soft); }
+    .pl-card-host { font-size: 1.02rem; font-weight: 650; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pl-card-edit { padding: 0.45rem 0.95rem; font-size: 0.84rem; font-weight: 600; white-space: nowrap; }
+    .pl-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr)); gap: 0.55rem 1.2rem;
+      margin: 0.75rem 0 0; padding-top: 0.7rem; border-top: 1px solid var(--border); cursor: pointer; }
+    .pl-facts > div { min-width: 0; }
+    .pl-facts dt { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 0.15rem; }
+    .pl-facts dd { margin: 0; font-size: 0.84rem; color: var(--text); line-height: 1.45; }
+    .pl-facts dd .sub { color: var(--text-soft); font-size: 0.78rem; }
+    .pl-facts dd .dim { color: var(--text-muted); font-style: italic; }
+    .pl-facts:hover dd { color: var(--text); }
+    .pl-chip { display: inline-block; margin-left: 0.3rem; padding: 0 0.45rem; border: 1px solid var(--border); border-radius: 999px;
+      font-size: 0.74rem; color: var(--text-soft); }
     .btn-delete-inactive { background: none; border: none; padding: 0; font-size: 0.74rem; color: var(--text-muted); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
     .btn-delete-inactive:hover { color: var(--danger); }
     .delete-inactive-status { font-size: 0.74rem; font-weight: 500; }
@@ -1445,6 +1464,38 @@
                   {% set cron_offset = '0' %}
                   {% set cron_template = '*/6 * * *' %}
                 {% endif %}
+                {% if is_playlist %}
+                {% set pc = playlist_cards.get(source.id, {}) %}
+                <div class="pl-card">
+                  <div class="pl-card-head">
+                    <div class="pl-card-what">
+                      <span class="pl-card-kicker">Playlist</span>
+                      <span class="pl-card-host">{{ pc.playlist or 'No playlist URL' }}</span>
+                    </div>
+                    <button class="btn btn-run pl-card-edit" type="button" onclick="openPlaylistModal({{ source.id }})"
+                            title="Change the playlist or guide URLs, additional guides, which groups are imported, event and linear groups, and defaults">✎ Edit playlist</button>
+                  </div>
+                  <dl class="pl-facts" onclick="openPlaylistModal({{ source.id }})" title="Edit playlist">
+                    <div><dt>Channels</dt><dd>
+                      {% if pc.channels is not none %}{{ pc.channels }} in the playlist{% else %}<span class="dim">not imported yet</span>{% endif %}
+                      {% if pc.groups %}<div class="sub">{% if pc.groups_on == pc.groups %}All {{ pc.groups }} groups imported{% else %}{{ pc.groups_on }} of {{ pc.groups }} groups imported{% endif %}</div>{% endif %}
+                    </dd></div>
+                    <div><dt>Guide</dt><dd>
+                      {% if pc.guide %}{{ pc.guide }}{% else %}<span class="dim">none</span>{% endif %}
+                      {% for x in pc.extras %}<span class="pl-chip">+ {{ x }}</span>{% endfor %}
+                    </dd></div>
+                    <div><dt>Event groups</dt><dd>
+                      {% if pc.event_groups %}
+                        {% if pc.events_now is not none %}{{ pc.events_now }} in it now<span class="sub"> · {{ pc.event_groups }} set up</span>{% else %}{{ pc.event_groups }} event group{{ '' if pc.event_groups == 1 else 's' }}{% endif %}
+                        {% if pc.event_limits | length == 1 %}<div class="sub">Games removed after {{ pc.event_limits[0] }} missed import{{ '' if pc.event_limits[0] == 1 else 's' }}</div>
+                        {% elif pc.event_limits %}<div class="sub">Games removed after {{ pc.event_limits[0] }}–{{ pc.event_limits[-1] }} missed imports</div>{% endif %}
+                      {% else %}<span class="dim">none: every group is linear</span>{% endif %}
+                    </dd></div>
+                    <div><dt>Defaults</dt><dd>{{ pc.language }} · {{ pc.country }}<div class="sub">Placeholder programmes {{ 'on' if pc.placeholders else 'off' }}</div></dd></div>
+                  </dl>
+                </div>
+                {% endif %}
+
                 <div class="interval-control" id="schedule-control-{{ source.id }}"
                      data-interval-help="Recommended {{ interval_meta.recommended }} min · allowed {{ interval_meta.min }}–{{ interval_meta.max }} min.">
                   <label>Scrape schedule</label>
@@ -1517,18 +1568,15 @@
                 <div class="delete-inactive-row">
                   <button class="btn-delete-inactive" type="button" onclick="deleteInactiveChannels({{ source.id }})">Delete Inactive</button>
                   <span class="delete-inactive-status" id="delete-status-{{ source.id }}"></span>
+                  {% if is_playlist %}
+                  <span class="pl-delete">
+                    <button class="btn-delete-inactive" type="button"
+                            title="Turning the playlist off (the switch above) pauses it and keeps its channels. Delete removes it and its channels for good."
+                            onclick='deletePlaylist({{ source.id }}, {{ source.display_name | tojson }})'>Delete playlist</button>
+                    <span class="save-status" id="playlist-status-{{ source.id }}"></span>
+                  </span>
+                  {% endif %}
                 </div>
-
-                {% if is_playlist %}
-                <div class="interval-control">
-                  <label>Playlist</label>
-                  <button class="btn btn-cancel btn-sm" type="button" onclick="openPlaylistModal({{ source.id }})">Edit playlist…</button>
-                  <button class="btn-delete-inactive" type="button"
-                          onclick='deletePlaylist({{ source.id }}, {{ source.display_name | tojson }})'>Delete playlist</button>
-                  <span class="save-status" id="playlist-status-{{ source.id }}"></span>
-                  <div class="help">Edit changes the playlist or guide URL, the groups imported, default language and country, and whether channels without guide data get placeholder programmes. Turning the playlist off (the Enabled switch) pauses it and keeps its channels; Delete removes it and its channels for good.</div>
-                </div>
-                {% endif %}
 
                 <div class="source-config hidden" id="source-config-{{ source.id }}"></div>
               </div>

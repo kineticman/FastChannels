@@ -1028,7 +1028,9 @@ def sources():
 
     from ..scrapers.category_utils import CANONICAL_CATEGORIES
     _app_settings = AppSettings.get()
+    playlist_cards = {s.id: _playlist_card(s) for s in sources_list if s.name.startswith('m3u_')}
     return render_template('admin/sources.html',
+                           playlist_cards=playlist_cards,
                            sources=sources_list,
                            hidden_source_count=hidden_source_count,
                            advanced_sources={name: cls.is_advanced() for name, cls in all_scrapers.items()},
@@ -1058,6 +1060,44 @@ def sources():
                            canonical_categories=CANONICAL_CATEGORIES,
                            category_counts=category_counts,
                            category_on_counts=category_on_counts)
+
+
+def _playlist_card(source) -> dict:
+    """What a custom playlist's panel on the Sources page says about it, from
+    its config and its last import: hosts only, never a URL (playlist URLs
+    carry keys)."""
+    from ..config_store import load_source_cache
+    from ..guide_match import guide_label
+    from ..scrapers.playlist import SNAPSHOT_CACHE_KEY
+    cfg = source.config or {}
+    try:
+        snap = load_source_cache(source.id).get(SNAPSHOT_CACHE_KEY) or {}
+    except Exception:  # noqa: BLE001 — a summary must never break the page
+        snap = {}
+    groups = [g.get('name') for g in snap.get('groups') or [] if isinstance(g, dict)]
+    include = [g for g in cfg.get('groups_include') or [] if isinstance(g, str)]
+    lifecycle = cfg.get('group_lifecycle') if isinstance(cfg.get('group_lifecycle'), dict) else {}
+    events = {name.casefold(): p for name, p in lifecycle.items()
+              if isinstance(name, str) and isinstance(p, dict) and p.get('type') == 'event'}
+    limits = sorted({p.get('delete_after_misses') for p in events.values()
+                     if isinstance(p.get('delete_after_misses'), int)})
+    # Event groups come and go with their fixtures: how many are in the
+    # playlist now, and how many have a rule saved for when they're back.
+    events_now = sum(1 for g in groups if isinstance(g, str) and g.casefold() in events)
+    return {
+        'playlist': guide_label(cfg.get('m3u_url') or '') or None,
+        'guide': guide_label(cfg.get('epg_url') or '') or None,
+        'extras': [guide_label(u) for u in cfg.get('extra_epg_urls') or [] if isinstance(u, str) and u.strip()],
+        'channels': snap.get('channel_count'),
+        'groups': len(groups),
+        'groups_on': len(include) if include else len(groups),
+        'event_groups': len(events),
+        'events_now': events_now if groups else None,
+        'event_limits': limits,
+        'placeholders': bool(cfg.get('fill_missing_epg', True)),
+        'language': (cfg.get('default_language') or 'en'),
+        'country': (cfg.get('default_country') or 'US'),
+    }
 
 
 def _guide_chips(page_channels) -> dict:
