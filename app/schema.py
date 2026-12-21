@@ -809,6 +809,12 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
                 conn.execute(text("ALTER TABLE channels ADD COLUMN guide_title TEXT"))
             if "guide_art" not in ch_cols:
                 conn.execute(text("ALTER TABLE channels ADD COLUMN guide_art TEXT"))
+            # A playlist channel pointed at one of its playlist's additional
+            # guides (app/scrapers/playlist.py), and that guide's channel id.
+            if "guide_extra" not in ch_cols:
+                conn.execute(text("ALTER TABLE channels ADD COLUMN guide_extra INTEGER"))
+            if "guide_extra_id" not in ch_cols:
+                conn.execute(text("ALTER TABLE channels ADD COLUMN guide_extra_id TEXT"))
             if "scrape_pinned" not in ch_cols:
                 conn.execute(text(
                     "ALTER TABLE channels ADD COLUMN scrape_pinned BOOLEAN NOT NULL DEFAULT 0"

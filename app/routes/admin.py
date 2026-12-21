@@ -1060,6 +1060,28 @@ def sources():
                            category_on_counts=category_on_counts)
 
 
+def _guide_chips(page_channels) -> dict:
+    """{channel id: chip} for channels on this page that take their listings
+    from one of their playlist's additional guides (app/guide_match.py)."""
+    from ..guide_match import extra_guides, find_channel
+    chips, guides_by_source = {}, {}
+    for ch in page_channels:
+        if not ch.guide_extra:
+            continue
+        if ch.source_id not in guides_by_source:
+            guides_by_source[ch.source_id] = extra_guides(ch.source)
+        guides = guides_by_source[ch.source_id]
+        guide = next((g for g in guides if g['index'] == ch.guide_extra), None)
+        entry = find_channel(guides, ch.guide_extra, ch.guide_extra_id)
+        chips[ch.id] = {
+            'label': guide['label'] if guide else f'guide {ch.guide_extra}',
+            'name': (entry or {}).get('name') or ch.guide_extra_id,
+            'id': ch.guide_extra_id,
+            'missing': bool(guide and guide['channels'] is not None and not (entry and entry.get('programmes'))),
+        }
+    return chips
+
+
 @admin_bp.route('/channels')
 def channels():
     page             = request.args.get('page', 1, type=int)
@@ -1076,6 +1098,7 @@ def channels():
         drm_filter = ''
     gracenote_filter = request.args.get('gracenote', '')
     gracenote_mode_filter = request.args.get('gracenote_mode', '')
+    guide_filter     = request.args.get('guide', '')
     language_filter  = request.args.get('language', '')
     country_filter   = request.args.get('country', '')
     sport_filter     = request.args.get('sport', '')
@@ -1175,6 +1198,9 @@ def channels():
                 Channel.gracenote_id != '',
             ),
         )))
+
+    if guide_filter == 'extra':
+        q = q.filter(Channel.guide_extra != None)
 
     if source_filter:
         q = q.filter(Source.name == source_filter)
@@ -1395,6 +1421,7 @@ def channels():
         'enabled': enabled_filter, 'review': review_filter, 'presence': presence_filter, 'chnum': chnum_filter, 'drm': drm_filter,
         'language': language_filter, 'country': country_filter, 'sport': sport_filter,
         'gracenote': gracenote_filter, 'gracenote_mode': gracenote_mode_filter,
+        'guide': guide_filter,
         'category': category_filter, 'duplicates': duplicates_filter,
         'new': new_filter,
         'epg': epg_filter,
@@ -1415,6 +1442,8 @@ def channels():
                            presence_filter=presence_filter,
                            gracenote_filter=gracenote_filter,
                            gracenote_mode_filter=gracenote_mode_filter,
+                           guide_filter=guide_filter,
+                           guide_chips=_guide_chips(channels.items),
                            language_filter=language_filter, languages=languages,
                            en_count=en_count, non_en_count=non_en_count,
                            country_filter=country_filter, countries=countries,

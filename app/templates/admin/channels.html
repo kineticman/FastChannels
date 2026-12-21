@@ -848,6 +848,24 @@
       gap: 0.25rem;
       position: relative;
     }
+    .gn-event-note { color: var(--text-dim); font-size: 0.75rem; font-style: italic; cursor: help; white-space: nowrap; }
+    /* A playlist channel taking its listings from an additional XMLTV guide. */
+    .xg-chip {
+      display: inline-flex; align-items: center; gap: 0.3rem; max-width: 190px; margin-top: 0.3rem;
+      background: color-mix(in srgb, var(--success-bg) 65%, var(--surface)); border: 1px solid var(--success-bg-2);
+      color: var(--success-soft); border-radius: 999px; padding: 0.1rem 0.5rem; font-size: 0.68rem; font-weight: 600;
+      cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.5;
+    }
+    .xg-chip:hover { filter: brightness(1.15); }
+    .xg-chip .xg-chip-host { color: var(--text-muted); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
+    .xg-chip .xg-chip-tag {
+      font-size: 0.58rem; font-weight: 800; letter-spacing: 0.04em; padding: 0 0.28rem; border-radius: 3px;
+      background: var(--success-bg-2); color: var(--success-soft); flex-shrink: 0;
+    }
+    .xg-chip.missing .xg-chip-tag { background: var(--warning-bg-2); color: var(--warning-soft); }
+    .xg-chip.missing {
+      background: color-mix(in srgb, var(--warning-bg) 65%, var(--surface)); border-color: var(--warning-bg-2); color: var(--warning-soft);
+    }
 
     .gn-mode-btn {
       width: 20px; flex-shrink: 0;
@@ -1372,6 +1390,7 @@
       chnum:      {{ chnum_filter     | tojson }},
       gracenote:  {{ gracenote_filter | tojson }},
       gracenote_mode: {{ gracenote_mode_filter | tojson }},
+      guide:          {{ guide_filter          | tojson }},
       new:            {{ new_filter            | tojson }},
       epg:            {{ epg_filter            | tojson }},
       featured:       {{ featured_filter       | tojson }},
@@ -1420,8 +1439,8 @@
           <button type="button" class="btn-resolve-dupes" onclick="openResolveDupesModal()">⚡ Resolve Dupes</button>
         </div>
       </div>
-      {% set _adv_count = (1 if feed_filter else 0) + (1 if category_filter else 0) + (1 if enabled_filter else 0) + (1 if presence_filter else 0) + (1 if chnum_filter else 0) + (1 if drm_filter else 0) + (1 if language_filter else 0) + (1 if country_filter else 0) + (1 if sport_filter else 0) + (1 if gracenote_filter else 0) + (1 if gracenote_mode_filter else 0) + (1 if duplicates_filter else 0) + (1 if new_filter else 0) + (1 if epg_filter else 0) + (1 if resolution_filter else 0) + (1 if featured_filter else 0) + (1 if event_filter in ('0', '1') else 0) %}
-      <details class="toolbar-advanced" id="toolbar-advanced" {% if feed_filter or category_filter or enabled_filter or presence_filter or chnum_filter or drm_filter or language_filter or country_filter or sport_filter or gracenote_filter or gracenote_mode_filter or duplicates_filter or new_filter or epg_filter or resolution_filter or featured_filter or event_filter in ('0', '1') %}open{% endif %}>
+      {% set _adv_count = (1 if feed_filter else 0) + (1 if category_filter else 0) + (1 if enabled_filter else 0) + (1 if presence_filter else 0) + (1 if chnum_filter else 0) + (1 if drm_filter else 0) + (1 if language_filter else 0) + (1 if country_filter else 0) + (1 if sport_filter else 0) + (1 if gracenote_filter else 0) + (1 if gracenote_mode_filter else 0) + (1 if guide_filter else 0) + (1 if duplicates_filter else 0) + (1 if new_filter else 0) + (1 if epg_filter else 0) + (1 if resolution_filter else 0) + (1 if featured_filter else 0) + (1 if event_filter in ('0', '1') else 0) %}
+      <details class="toolbar-advanced" id="toolbar-advanced" {% if feed_filter or category_filter or enabled_filter or presence_filter or chnum_filter or drm_filter or language_filter or country_filter or sport_filter or gracenote_filter or gracenote_mode_filter or guide_filter or duplicates_filter or new_filter or epg_filter or resolution_filter or featured_filter or event_filter in ('0', '1') %}open{% endif %}>
         <summary>More filters{% if _adv_count %} <span class="filter-adv-badge">{{ _adv_count }}</span>{% endif %}</summary>
         <div class="toolbar-secondary">
           <div class="filter-group">
@@ -1556,6 +1575,13 @@
             </select>
           </div>
           <div class="filter-group">
+            <label class="filter-label" for="guide-filter">Guide source</label>
+            <select id="guide-filter" name="guide">
+              <option value="">Any guide</option>
+              <option value="extra" {% if guide_filter == 'extra' %}selected{% endif %}>Additional XMLTV guide</option>
+            </select>
+          </div>
+          <div class="filter-group">
             <label class="filter-label" for="duplicates-filter">Duplicates</label>
             <select id="duplicates-filter" name="duplicates">
               <option value="">Normal list</option>
@@ -1669,6 +1695,9 @@
       {% if gracenote_mode_filter %}
       <span class="filter-chip"><strong>Gracenote Mode</strong>{{ gracenote_mode_filter|title }}</span>
       {% endif %}
+      {% if guide_filter == 'extra' %}
+      <span class="filter-chip"><strong>Guide source</strong>Additional XMLTV guide</span>
+      {% endif %}
       {% if duplicates_filter == '1' %}
       <span class="filter-chip"><strong>Duplicates</strong>Duplicates only</span>
       {% elif duplicates_filter == 'unique' %}
@@ -1686,7 +1715,7 @@
       {% if event_filter in ('0', '1') %}
       <span class="filter-chip"><strong>Events</strong>{{ 'Events only' if event_filter == '1' else 'Non-event channels' }}</span>
       {% endif %}
-      {% if not (search or source_filter or feed_filter or category_filter or enabled_filter or review_filter or presence_filter or chnum_filter or drm_filter or language_filter or country_filter or sport_filter or gracenote_filter or gracenote_mode_filter or duplicates_filter in ('1', 'unique') or new_filter in ('1','3','7','14') or epg_filter or featured_filter or event_filter in ('0', '1')) %}
+      {% if not (search or source_filter or feed_filter or category_filter or enabled_filter or review_filter or presence_filter or chnum_filter or drm_filter or language_filter or country_filter or sport_filter or gracenote_filter or gracenote_mode_filter or guide_filter or duplicates_filter in ('1', 'unique') or new_filter in ('1','3','7','14') or epg_filter or featured_filter or event_filter in ('0', '1')) %}
       <span class="filter-chip"><strong>View</strong>All channels</span>
       {% endif %}
       <button type="button" class="btn-hide-disabled{% if enabled_filter == '1' %} active{% endif %}" onclick="toggleHideDisabled()">{% if enabled_filter == '1' %}◉ Hiding disabled{% else %}○ Hide disabled{% endif %}</button>
@@ -1868,6 +1897,12 @@
             {# ── Gracenote ID cell ── #}
             <td class="gn-cell">
               {% set gn_mode = ch.gracenote_mode or ('manual' if ch.gracenote_locked and ch.gracenote_id else 'auto') %}
+              {# An event channel's listing is its game, built from the event itself;
+                 a Gracenote station would replace it with the network's schedule.
+                 Controls stay only where an ID is already set, so it can be cleared. #}
+              {% if is_event_channel(ch) and not ch.gracenote_id and not ch.guide_extra %}
+              <span class="gn-event-note" title="Event channels take their guide entry from the event itself: the game, its sport and league, live from start to finish. They don't use a Gracenote station or an additional guide.">Game listing</span>
+              {% else %}
               <div class="gn-wrap">
                 <select class="gn-mode" id="gn-mode-{{ ch.id }}" data-channel-id="{{ ch.id }}" data-original-mode="{{ gn_mode }}" onchange="gnModeChanged(this)" style="display:none">
                   <option value="auto" {% if gn_mode == 'auto' %}selected{% endif %}>Auto</option>
@@ -1893,9 +1928,11 @@
                   title="Type a Gracenote station ID and press Enter to save."
                   {% if gn_mode == 'off' %}disabled{% endif %}
                 >
-                <button class="gs-open-btn" type="button" onclick="openGracenoteSuggestModal({{ ch.id }}, {onApplied: channelsGnOnApplied})" title="Search and rank Gracenote suggestions">🔍</button>
+                <button class="gs-open-btn" type="button" onclick="openGracenoteSuggestModal({{ ch.id }}, {onApplied: channelsGnOnApplied})" title="{% if ch.source.name.startswith('m3u_') %}Find this channel's guide: Gracenote, or one of its playlist's additional XMLTV guides{% else %}Search and rank Gracenote suggestions{% endif %}">🔍</button>
                 <span class="gn-status" id="gn-status-{{ ch.id }}"></span>
               </div>
+              <div id="xg-chip-{{ ch.id }}">{% set chip = guide_chips.get(ch.id) %}{% if chip %}<button type="button" class="xg-chip{% if chip.missing %} missing{% endif %}" onclick="openGracenoteSuggestModal({{ ch.id }}, {onApplied: channelsGnOnApplied, tab: 'xml'})" title="{% if chip.missing %}{{ chip.label }} had no listings for id {{ chip.id }} at the last import: this channel shows placeholder blocks. Click to pick another.{% else %}Listings from {{ chip.label }}, channel {{ chip.name }} (id {{ chip.id }}). Click to change.{% endif %}"><span class="xg-chip-tag">{% if chip.missing %}⚠ XML{% else %}XML{% endif %}</span>{{ chip.name }} <span class="xg-chip-host">· {{ chip.label }}</span></button>{% endif %}</div>
+              {% endif %}
             </td>
 
             <td id="inspect-cell-{{ ch.id }}" class="actions-col">
@@ -2211,6 +2248,28 @@
           ${program.category ? `<div style="margin-top:0.5rem;font-size:0.75rem;color:var(--text-dim)">${program.category.split(';').map(c => escapeHtml(c.trim())).join(' · ')}</div>` : ''}
         </div>
       `;
+    }
+
+    // The guide picker (gracenote_suggest.js) calls this when a channel's
+    // listings move to or from an additional XMLTV guide.
+    function channelsGuideOnApplied(channelId, current) {
+      const slot = document.getElementById(`xg-chip-${channelId}`);
+      if (!slot) return;
+      slot.textContent = '';
+      if (!current) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'xg-chip' + (current.found === false ? ' missing' : '');
+      btn.title = `Listings from ${current.guide_label}, channel ${current.name} (id ${current.id}). Click to change.`;
+      btn.addEventListener('click', () => openGracenoteSuggestModal(channelId, {onApplied: channelsGnOnApplied, tab: 'xml'}));
+      const host = document.createElement('span');
+      host.className = 'xg-chip-host';
+      host.textContent = `· ${current.guide_label}`;
+      const tag = document.createElement('span');
+      tag.className = 'xg-chip-tag';
+      tag.textContent = current.found === false ? '⚠ XML' : 'XML';
+      btn.append(tag, `${current.name} `, host);
+      slot.appendChild(btn);
     }
 
     function channelsGnOnApplied(channelId, stationId) {

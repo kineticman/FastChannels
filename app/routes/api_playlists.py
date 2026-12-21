@@ -31,9 +31,17 @@ playlists_bp = Blueprint('api_playlists', __name__)
 # "send to review". The user can pick either.
 ENABLE_NOW_THRESHOLD = 100
 
+# Extra XMLTV guides a playlist can take individual channels' listings from
+# (a channel is pointed at one in its guide settings). A few is plenty; each
+# is downloaded on every import that uses it.
+MAX_EXTRA_GUIDES = 3
+
 # The preview only samples a guide to report how many channels it covers, so it
 # gives up on anything big rather than hold the request open.
 _PREVIEW_GUIDE_BYTES = 64 * 1024 * 1024
+# Extra guides are often a whole country's guide (Sky NZ's is ~70 MB), and the
+# preview only reads their channel list, so it allows more.
+_PREVIEW_EXTRA_GUIDE_BYTES = 192 * 1024 * 1024
 
 
 def _session() -> requests.Session:
@@ -80,6 +88,29 @@ def _clean_group_lifecycle(value) -> dict:
     return cleaned
 
 
+def _clean_extra_guides(value, primary: str | None) -> list[str]:
+    """Validated, de-duplicated extra guide URLs (blank entries dropped)."""
+    if value in (None, ''):
+        return []
+    if not isinstance(value, list):
+        raise PlaylistError('Additional guides must be a list of URLs')
+    if sum(1 for raw in value if raw) > MAX_EXTRA_GUIDES:
+        raise PlaylistError(f'At most {MAX_EXTRA_GUIDES} additional guides')
+    urls: list[str] = []
+    for i, raw in enumerate(value, 1):
+        raw = (raw or '').strip() if isinstance(raw, str) else raw
+        if not raw:
+            continue
+        if not isinstance(raw, str):
+            raise PlaylistError('Additional guides must be a list of URLs')
+        url = validate_url(raw, f'Additional guide {i}')
+        if url == primary:
+            raise PlaylistError(f'Additional guide {i} is the same as the Guide URL')
+        if url not in urls:
+            urls.append(url)
+    return urls
+
+
 def _guide_channel_ids(session: requests.Session, epg_url: str, user_agent: str | None):
     """The channel ids (and their display names) a guide has at least one
     programme for, or None if it is too big to read from a request. A
@@ -124,11 +155,13 @@ def _imported_guide_stats(source: Source) -> dict:
             'from_import': True, 'error': None, 'url_detected': ''}
 
 
-def _preview_response(summary: dict, guide: dict, saved_groups, checked_at: str | None = None):
+def _preview_response(summary: dict, guide: dict, saved_groups, checked_at: str | None = None,
+                      extras: list[dict] | None = None):
     return jsonify({
         **{k: v for k, v in summary.items() if k not in ('guide_url_detected', 'm3u_url', 'checked_at')},
         'saved_groups':   saved_groups,
         'guide':          guide,
+        'extra_guides':   extras or [],
         'checked_at':     checked_at,
         'max_channels':   DEFAULT_MAX_CHANNELS,
         'enable_now_threshold': ENABLE_NOW_THRESHOLD,
@@ -147,6 +180,7 @@ def preview_playlist():
     data = request.get_json() or {}
     m3u_url = (data.get('m3u_url') or '').strip()
     epg_url = (data.get('epg_url') or '').strip()
+    extra_urls = data.get('extra_epg_urls')
     user_agent = None
     saved_groups = None
     source = None
@@ -159,6 +193,8 @@ def preview_playlist():
         m3u_url = m3u_url or cfg.get('m3u_url') or ''
         if 'epg_url' not in data:
             epg_url = cfg.get('epg_url') or ''
+        if extra_urls is None:
+            extra_urls = cfg.get('extra_epg_urls') or []
         user_agent = (cfg.get('user_agent') or '').strip() or None
         saved_groups = cfg.get('groups_include') or []
         if data.get('stored'):
@@ -168,7 +204,9 @@ def preview_playlist():
             guide = (_imported_guide_stats(source) if cfg.get('epg_url')
                      else {'checked': False, 'matched': None, 'error': None})
             guide['url_detected'] = snapshot.get('guide_url_detected') or ''
-            return _preview_response(snapshot, guide, saved_groups, snapshot.get('checked_at'))
+            extras = [{'url': url, 'checked': False, 'channels': None, 'error': None}
+                      for url in cfg.get('extra_epg_urls') or []]
+            return _preview_response(snapshot, guide, saved_groups, snapshot.get('checked_at'), extras)
 
     session = _session()
     try:
@@ -195,10 +233,49 @@ def preview_playlist():
                 guide['error'] = str(exc)
             except Exception as exc:
                 guide['error'] = f'Guide could not be read: {type(exc).__name__}'
+        try:
+            extra_urls = _clean_extra_guides(extra_urls, guide_url or None)
+        except PlaylistError as exc:
+            return jsonify({'error': str(exc)}), 422
+        extras = [_extra_guide_stats(session, url, user_agent) for url in extra_urls]
     except PlaylistError as exc:
         return jsonify({'error': str(exc)}), 422
 
-    return _preview_response(summary, guide, saved_groups)
+    return _preview_response(summary, guide, saved_groups, extras=extras)
+
+
+def _extra_guide_stats(session: requests.Session, url: str, user_agent: str | None) -> dict:
+    """How many channels an extra guide lists. It isn't matched to the
+    playlist (channels are pointed at it one by one), so only its <channel>
+    entries are read, up to the first programme."""
+    stats = {'url': url, 'checked': False, 'channels': None, 'error': None}
+    fd, path = tempfile.mkstemp(prefix='fc-xmltv-preview-', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'wb') as fp:
+            try:
+                _download(session, url, 'Guide', _PREVIEW_EXTRA_GUIDE_BYTES, user_agent, dest=fp,
+                          retry_rate_limit=False)
+            except PlaylistError as exc:
+                if 'larger than' in str(exc):
+                    return stats
+                raise
+        count = 0
+        for tag, _el in iter_xmltv(path):
+            if tag != 'channel':
+                break
+            count += 1
+        stats['checked'] = True
+        stats['channels'] = count
+    except PlaylistError as exc:
+        stats['error'] = str(exc)
+    except Exception as exc:
+        stats['error'] = f'Guide could not be read: {type(exc).__name__}'
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    return stats
 
 
 def _unique_source_name(display_name: str) -> str:
@@ -223,6 +300,12 @@ def _apply_dialog_fields(config: dict, data: dict) -> dict:
             config['epg_url'] = validate_url(epg_url, 'Guide URL')
         else:
             config.pop('epg_url', None)
+    if 'extra_epg_urls' in data:
+        extras = _clean_extra_guides(data.get('extra_epg_urls'), config.get('epg_url'))
+        if extras:
+            config['extra_epg_urls'] = extras
+        else:
+            config.pop('extra_epg_urls', None)
     if 'fill_missing_epg' in data:
         if not isinstance(data['fill_missing_epg'], bool):
             raise PlaylistError('Fill missing guide data must be true or false')
@@ -252,6 +335,46 @@ def _apply_dialog_fields(config: dict, data: dict) -> dict:
     return config
 
 
+def _remap_guide_overrides(source: Source, old_extras: list[str], new_extras: list[str], data: dict) -> int:
+    """Keep channels pointed at the right additional guide after the list is
+    edited. Overrides record a guide by position, so a guide that moved is
+    renumbered and one that was removed clears its channels (their stored
+    listings go too; the re-import fills them from the main guide). Returns
+    the number of channels cleared.
+
+    The dialog sends extra_epg_origins: for each row, its position when the
+    dialog opened (None for a new row), so a URL edited in place keeps its
+    channels. Without it a guide is followed by its URL."""
+    if old_extras == new_extras:
+        return 0
+    mapping: dict[int, int] = {}
+    raw = data.get('extra_epg_urls')
+    origins = data.get('extra_epg_origins')
+    if isinstance(raw, list) and isinstance(origins, list) and len(origins) == len(raw):
+        for url, origin in zip(raw, origins):
+            url = url.strip() if isinstance(url, str) else ''
+            if (url in new_extras and isinstance(origin, int) and not isinstance(origin, bool)
+                    and 1 <= origin <= len(old_extras) and origin not in mapping):
+                mapping[origin] = new_extras.index(url) + 1
+    else:
+        for i, url in enumerate(old_extras, 1):
+            if url in new_extras:
+                mapping[i] = new_extras.index(url) + 1
+    cleared = 0
+    for ch in Channel.query.filter(Channel.source_id == source.id, Channel.guide_extra != None).all():
+        new = mapping.get(ch.guide_extra)
+        if new is None:
+            ch.guide_extra = ch.guide_extra_id = None
+            Program.query.filter_by(channel_id=ch.id).delete(synchronize_session=False)
+            cleared += 1
+        elif new != ch.guide_extra:
+            ch.guide_extra = new
+    if cleared:
+        logger.info('[%s] additional guide removed: %d channel(s) back on the main guide',
+                    source.name, cleared)
+    return cleared
+
+
 def _stored_groups(source: Source) -> list[dict]:
     """Groups this playlist's stored channels belong to, with channel counts.
 
@@ -277,6 +400,7 @@ def _playlist_dict(source: Source, include_stored_groups: bool = False) -> dict:
     d.update({
         'm3u_url':          cfg.get('m3u_url') or '',
         'epg_url':          cfg.get('epg_url') or '',
+        'extra_epg_urls':   cfg.get('extra_epg_urls') or [],
         'fill_missing_epg': cfg.get('fill_missing_epg', True),
         'groups_include':   cfg.get('groups_include') or [],
         'group_lifecycle':  cfg.get('group_lifecycle') or {},
@@ -285,6 +409,8 @@ def _playlist_dict(source: Source, include_stored_groups: bool = False) -> dict:
     })
     if include_stored_groups:
         d['stored_groups'] = _stored_groups(source)
+        used = _guide_usage(source)
+        d['extra_guide_usage'] = [used.get(i, 0) for i in range(1, len(d['extra_epg_urls']) + 1)]
     return d
 
 
@@ -300,6 +426,7 @@ def create_playlist():
         config = _apply_dialog_fields({}, {
             'm3u_url':          data.get('m3u_url'),
             'epg_url':          data.get('epg_url'),
+            'extra_epg_urls':   data.get('extra_epg_urls'),
             'fill_missing_epg': data.get('fill_missing_epg', True),
             'groups_include':   data.get('groups_include'),
             'group_lifecycle':  data.get('group_lifecycle', {}),
@@ -431,6 +558,8 @@ def update_playlist(source_id):
         return jsonify({'error': 'Removing these groups would leave no groups selected, which imports '
                                  'the whole playlist. Select at least one group, or delete the playlist.'}), 422
     removed = _remove_groups(source, config, remove_groups)
+    guide_cleared = _remap_guide_overrides(source, old.get('extra_epg_urls') or [],
+                                           config.get('extra_epg_urls') or [], data)
 
     source.config = config
     try:
@@ -443,13 +572,13 @@ def update_playlist(source_id):
 
     rescrape = source.is_enabled and any(
         old.get(key) != config.get(key)
-        for key in ('m3u_url', 'epg_url', 'groups_include', 'group_lifecycle', 'default_language', 'default_country')
+        for key in ('m3u_url', 'epg_url', 'extra_epg_urls', 'groups_include', 'group_lifecycle', 'default_language', 'default_country')
     )
     if rescrape:
         trigger_scrape(source.name, force_full=True)
     elif old.get('fill_missing_epg', True) != config.get('fill_missing_epg', True):
         _invalidate_and_refresh_xml()
-    if removed:
+    if removed or guide_cleared:
         _invalidate_and_refresh_xml()
     d = _playlist_dict(source)
     d['scrape_queued'] = rescrape
@@ -462,3 +591,191 @@ def delete_playlist(source_id):
     source = _playlist_source_or_404(source_id)
     trigger_playlist_delete(source.id)
     return jsonify({'status': 'queued'}), 202
+
+
+# ── Additional guides: choosing which guide channel a channel uses ─────────────
+
+def _guide_usage(source: Source) -> Counter:
+    """How many of the playlist's channels use each additional guide."""
+    return Counter(g for (g,) in db.session.query(Channel.guide_extra)
+                   .filter(Channel.source_id == source.id, Channel.guide_extra != None).all())
+
+
+def _guides_summary(source: Source, guides: list[dict]) -> list[dict]:
+    used = _guide_usage(source)
+    return [{
+        'index': g['index'],
+        'label': g['label'],
+        'imported': g['channels'] is not None,
+        'checked_at': g['checked_at'],
+        'channel_count': len(g['channels'] or []),
+        'used_by': used.get(g['index'], 0),
+    } for g in guides]
+
+
+def _now_on(channel_ids) -> dict[int, dict]:
+    """{channel id: {'title', 'subtitle'}} for what each channel's stored
+    listings say is on now."""
+    ids = list(channel_ids)
+    if not ids:
+        return {}
+    now = datetime.now(timezone.utc)
+    rows = (db.session.query(Program.channel_id, Program.title, Program.episode_title)
+            .filter(Program.channel_id.in_(ids), Program.start_time <= now, Program.end_time > now).all())
+    return {cid: {'title': title, 'subtitle': sub} for cid, title, sub in rows}
+
+
+def _current_guide(ch: Channel, guides: list[dict]) -> dict | None:
+    from ..guide_match import find_channel
+    if not ch.guide_extra:
+        return None
+    guide = next((g for g in guides if g['index'] == ch.guide_extra), None)
+    entry = find_channel(guides, ch.guide_extra, ch.guide_extra_id)
+    return {
+        'guide': ch.guide_extra,
+        'guide_label': guide['label'] if guide else f'guide {ch.guide_extra}',
+        'id': ch.guide_extra_id,
+        'name': (entry or {}).get('name') or ch.guide_extra_id,
+        # Not listed (or listed without programmes) at the last import: the
+        # channel gets placeholder blocks until it's pointed elsewhere.
+        'found': bool(entry and entry.get('programmes')) if guide and guide['channels'] is not None else None,
+        'upcoming': (entry or {}).get('upcoming') or [],
+    }
+
+
+@playlists_bp.route('/channels/<int:channel_id>/guide-suggestions', methods=['GET'])
+def channel_guide_suggestions(channel_id):
+    """Guide channels from the playlist's additional guides that best match
+    this channel, or a typed search (?q=). For the guide picker."""
+    from ..guide_match import airing_check, extra_guides, guide_label, now_airing, rank
+    ch = Channel.query.get_or_404(channel_id)
+    source = ch.source
+    if not is_playlist_source(source.name):
+        return jsonify({'available': False})
+    from ..channel_tags import is_event_channel
+    # Event channels come and go with their game; they keep the main guide
+    # (unless one was already pointed elsewhere, which the tab can undo).
+    if is_event_channel(ch) and not ch.guide_extra:
+        return jsonify({'available': False, 'reason': 'event'})
+    guides = extra_guides(source)
+    query = (request.args.get('q') or '').strip()[:100]
+    limit = min(max(request.args.get('limit', 6, type=int), 1), 25)
+    current = _current_guide(ch, guides)
+    suggestions = rank(ch.name, ch.guide_key, guides, query=query or None, limit=limit,
+                       min_score=0.5 if query else 0.35)
+    # What the channel shows now per its main guide, to check each candidate
+    # against. A channel already on an additional guide has that guide's
+    # listings stored, which would only ever agree with itself.
+    now = datetime.now(timezone.utc)
+    on_now = None if ch.guide_extra else _now_on([ch.id]).get(ch.id)
+    for s in suggestions:
+        s['current'] = bool(current and s['guide'] == current['guide']
+                            and (s['id'] or '').casefold() == (current['id'] or '').casefold())
+        s['now'] = now_airing(s['upcoming'], now)
+        s['airing'] = airing_check((on_now or {}).get('title'), (on_now or {}).get('subtitle'), s['now'])
+    epg_url = (source.config or {}).get('epg_url')
+    return jsonify({
+        'available': True,
+        'channel': {'id': ch.id, 'name': ch.name, 'guide_key': ch.guide_key,
+                    'source_id': source.id, 'source_label': source.display_name or source.name,
+                    'gracenote_id': ch.gracenote_id or None, 'now': on_now},
+        'main_guide': guide_label(epg_url) if epg_url else None,
+        'guides': _guides_summary(source, guides),
+        'current': current,
+        'query': query,
+        'suggestions': suggestions,
+    })
+
+
+@playlists_bp.route('/playlists/<int:source_id>/guide-matches', methods=['GET'])
+def playlist_guide_matches(source_id):
+    """Each channel of the playlist with its best match in the additional
+    guides, for pointing many channels at once. Channels already pointed at a
+    guide are listed with it; channels with no plausible match are left out."""
+    from ..channel_tags import is_event_channel
+    from ..guide_match import LIKELY, STRONG, airing_check, extra_guides, now_airing, rank
+    source = _playlist_source_or_404(source_id)
+    guides = extra_guides(source)
+    only = request.args.get('guide', type=int)
+    if only:
+        guides = [g for g in guides if g['index'] == only]
+    rows = []
+    # Event channels come and go with their game; they keep the main guide.
+    channels = [ch for ch in (Channel.query.filter(Channel.source_id == source.id, Channel.is_active == True)
+                              .order_by(Channel.name).all())
+                if not is_event_channel(ch)]
+    now = datetime.now(timezone.utc)
+    on_now = _now_on(ch.id for ch in channels if not ch.guide_extra)
+    for ch in channels:
+        current = _current_guide(ch, guides) if ch.guide_extra else None
+        best = rank(ch.name, ch.guide_key, guides, limit=1, min_score=0.72)
+        if not best and not current:
+            continue
+        match = best[0] if best else None
+        if match:
+            match['now'] = now_airing(match['upcoming'], now)
+            mine = on_now.get(ch.id) or {}
+            match['airing'] = airing_check(mine.get('title'), mine.get('subtitle'), match['now'])
+        rows.append({
+            'channel_id': ch.id,
+            'name': ch.name,
+            'enabled': bool(ch.is_enabled),
+            'group': ch.playlist_group,
+            'gracenote_id': ch.gracenote_id or None,
+            'now': on_now.get(ch.id),
+            'current': current,
+            'match': match,
+            # Pre-ticked: a strong name match not contradicted by what's on,
+            # on a channel that has no Gracenote guide to fall back on.
+            'suggested': bool(match and not current and match['confidence'] == STRONG
+                              and match['airing'] != 'different' and not ch.gracenote_id),
+        })
+    rows.sort(key=lambda r: (r['current'] is not None, not r['suggested'],
+                             {STRONG: 0, LIKELY: 1}.get((r['match'] or {}).get('confidence'), 2),
+                             r['name'].casefold()))
+    return jsonify({
+        'source_label': source.display_name or source.name,
+        'guides': _guides_summary(source, extra_guides(source)),
+        'rows': rows,
+    })
+
+
+@playlists_bp.route('/playlists/<int:source_id>/guide-overrides', methods=['POST'])
+def set_playlist_guide_overrides(source_id):
+    """Point several of the playlist's channels at additional guide channels
+    at once: {"items": [{"channel_id": 1, "guide": 1, "id": "54"}, ...]}, a
+    null guide sending a channel back to the main guide. One re-import."""
+    from ..guide_match import set_override
+    source = _playlist_source_or_404(source_id)
+    items = (request.get_json() or {}).get('items')
+    if not isinstance(items, list) or not items or len(items) > 2000:
+        return jsonify({'error': 'items must be a non-empty list'}), 400
+    extras = (source.config or {}).get('extra_epg_urls') or []
+    by_id = {ch.id: ch for ch in Channel.query.filter(
+        Channel.source_id == source.id,
+        Channel.id.in_([i.get('channel_id') for i in items if isinstance(i, dict)])).all()}
+    changed = 0
+    for item in items:
+        if not isinstance(item, dict) or item.get('channel_id') not in by_id:
+            return jsonify({'error': 'Every item needs a channel_id from this playlist'}), 400
+        guide, xmltv_id = item.get('guide'), item.get('id')
+        if guide is not None:
+            if isinstance(guide, bool) or not isinstance(guide, int) or not 1 <= guide <= len(extras):
+                return jsonify({'error': f'guide must be 1 to {len(extras)}'}), 400
+            if not isinstance(xmltv_id, str) or not xmltv_id.strip() or len(xmltv_id.strip()) > 256:
+                return jsonify({'error': "id must be the guide's channel id"}), 400
+            xmltv_id = xmltv_id.strip()
+        changed += set_override(by_id[item['channel_id']], guide, xmltv_id)
+    if changed:
+        try:
+            db.session.commit()
+        except Exception as exc:
+            db.session.rollback()
+            if 'database is locked' in str(exc).lower():
+                return jsonify({'error': 'Database busy — a scrape job is running. Try again in a moment.'}), 503
+            raise
+        logger.info('[%s] guide picker: %d channel(s) changed guide', source.name, changed)
+        if source.is_enabled:
+            trigger_scrape(source.name)
+        _invalidate_and_refresh_xml()
+    return jsonify({'changed': changed, 'scrape_queued': bool(changed and source.is_enabled)})

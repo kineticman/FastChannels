@@ -56,6 +56,8 @@
     #playlist-modal .pl-row { display: flex; gap: .75rem; flex-wrap: wrap; }
     #playlist-modal .pl-row > div { flex: 1 1 8rem; }
     #playlist-modal .pl-radio { display: flex; align-items: flex-start; gap: .5rem; font-size: .82rem; padding: .2rem 0; cursor: pointer; }
+    #playlist-modal .pl-extra-row { display: flex; gap: .5rem; align-items: center; margin-bottom: .35rem; }
+    #playlist-modal .pl-extra-row .pl-input { flex: 1; }
     #playlist-modal .pl-link { background: none; border: none; color: var(--accent-soft); cursor: pointer; font-size: .76rem; padding: 0; }
   </style>
 
@@ -78,6 +80,13 @@
         <label class="pl-label" for="pl-epg">Guide URL (XMLTV)</label>
         <input id="pl-epg" class="pl-input" type="text" placeholder="https://example.com/epg.xml.gz  (optional)" oninput="_plInvalidatePreview()">
         <div class="pl-help">Optional. Plain or gzipped XMLTV. Channels are matched to it by their <code>tvg-id</code>.</div>
+      </div>
+
+      <div class="pl-field">
+        <label class="pl-label">Additional guides (XMLTV)</label>
+        <div id="pl-extra-guides"></div>
+        <button type="button" class="pl-link" id="pl-add-extra" onclick="_plAddExtraGuide('', true)">+ Add a guide</button>
+        <div class="pl-help">Optional, up to 3. For channels the main guide covers poorly. These aren't matched to the playlist on their own: after the next import, open a channel's 🔍 on the Channels page and pick its match on the <strong>XMLTV guides</strong> tab (or match them all at once from there).</div>
       </div>
 
       <div class="pl-field">
@@ -158,6 +167,62 @@
       _plEl('pl-save-btn').disabled = true;
     }
 
+    const _PL_MAX_EXTRA_GUIDES = 3;
+
+    function _plExtraGuides() {
+      return Array.from(document.querySelectorAll('#pl-extra-guides .pl-input'))
+        .map(input => input.value.trim()).filter(Boolean);
+    }
+
+    // For each non-blank row, its position when the dialog opened (null if
+    // new), so the server keeps channels on a guide whose URL was edited.
+    function _plExtraGuideOrigins() {
+      return Array.from(document.querySelectorAll('#pl-extra-guides .pl-input'))
+        .filter(input => input.value.trim())
+        .map(input => input.dataset.origin ? Number(input.dataset.origin) : null);
+    }
+
+    function _plUpdateAddExtra() {
+      _plEl('pl-add-extra').style.display =
+        _plEl('pl-extra-guides').children.length >= _PL_MAX_EXTRA_GUIDES ? 'none' : '';
+    }
+
+    function _plAddExtraGuide(url, focus, origin, usedBy) {
+      const wrap = _plEl('pl-extra-guides');
+      if (wrap.children.length >= _PL_MAX_EXTRA_GUIDES) return;
+      const row = document.createElement('div');
+      row.className = 'pl-extra-row';
+      const input = document.createElement('input');
+      input.className = 'pl-input';
+      input.type = 'text';
+      input.placeholder = 'https://example.com/other-epg.xml.gz';
+      input.value = url || '';
+      if (origin) input.dataset.origin = String(origin);
+      input.addEventListener('input', _plInvalidatePreview);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'pl-link';
+      remove.textContent = 'Remove';
+      remove.addEventListener('click', () => {
+        if (usedBy && !confirm(`${usedBy} channel${usedBy === 1 ? ' takes its' : 's take their'} listings from this guide. ` +
+                               `Removing it sends ${usedBy === 1 ? 'it' : 'them'} back to the playlist guide when you save.`)) return;
+        row.remove(); _plInvalidatePreview(); _plUpdateAddExtra();
+      });
+      row.append(input, remove);
+      if (usedBy) {
+        const used = document.createElement('span');
+        used.className = 'pl-help';
+        used.style.whiteSpace = 'nowrap';
+        used.style.margin = '0';
+        used.textContent = `used by ${usedBy}`;
+        used.title = `${usedBy} channel${usedBy === 1 ? '' : 's'} take their listings from this guide. Change that from Channels → 🔍.`;
+        row.insertBefore(used, remove);
+      }
+      wrap.appendChild(row);
+      _plUpdateAddExtra();
+      if (focus) input.focus();
+    }
+
     async function openPlaylistModal(sourceId) {
       _plEditId = sourceId || null;
       _plPreview = null;
@@ -168,6 +233,8 @@
       _plEl('pl-name').value = '';
       _plEl('pl-m3u').value = '';
       _plEl('pl-epg').value = '';
+      _plEl('pl-extra-guides').innerHTML = '';
+      _plUpdateAddExtra();
       _plEl('pl-fill-missing-epg').checked = true;
       _plEl('pl-lang').value = 'en';
       _plEl('pl-country').value = 'US';
@@ -191,6 +258,7 @@
         _plEl('pl-name').value = d.display_name || '';
         _plEl('pl-m3u').value = d.m3u_url || '';
         _plEl('pl-epg').value = d.epg_url || '';
+        (d.extra_epg_urls || []).forEach((url, i) => _plAddExtraGuide(url, false, i + 1, (d.extra_guide_usage || [])[i] || 0));
         _plEl('pl-fill-missing-epg').checked = d.fill_missing_epg !== false;
         _plEl('pl-lang').value = d.default_language || 'en';
         _plEl('pl-country').value = d.default_country || 'US';
@@ -324,6 +392,12 @@
           : 'No guide URL: channels will have an empty guide.';
         facts.push(`<span id="pl-no-guide-notice">${message}</span>`);
       }
+      (d.extra_guides || []).forEach((g, i) => {
+        const label = `Additional guide ${i + 1}`;
+        if (g.error) facts.push(`<span class="pl-warn">${label}: ${escapeHtml(g.error)}</span>`);
+        else if (g.checked) facts.push(`${label} lists <strong>${g.channels}</strong> channel${g.channels === 1 ? '' : 's'}.`);
+        else if (!d.checked_at) facts.push(`${label} is too large to check here.`);
+      });
       if (d.with_gracenote) facts.push(`${d.with_gracenote} carry a Gracenote station ID and can use Gracenote guide data.`);
       if (d.with_headers) facts.push(`<span class="pl-warn">${d.with_headers} declare request headers (User-Agent/Referer). Those are not sent yet, so these streams may not play.</span>`);
       if ({{ ui.show_drm | tojson }} && d.with_drm) facts.push(`<span class="pl-warn">${d.with_drm} declare a DRM license. DRM streams from playlists are not supported.</span>`);
@@ -383,7 +457,7 @@
       _plInvalidatePreview();
       _plSetStatus(stored ? 'Loading…' : 'Fetching playlist…');
       try {
-        const body = {m3u_url: m3u, epg_url: _plEl('pl-epg').value.trim()};
+        const body = {m3u_url: m3u, epg_url: _plEl('pl-epg').value.trim(), extra_epg_urls: _plExtraGuides()};
         if (_plEditId) body.source_id = _plEditId;
         if (stored) body.stored = true;
         const r = await fetch('/api/playlists/preview', {
@@ -442,6 +516,8 @@
         name,
         m3u_url: _plEl('pl-m3u').value.trim(),
         epg_url: _plEl('pl-epg').value.trim(),
+        extra_epg_urls: _plExtraGuides(),
+        extra_epg_origins: _plExtraGuideOrigins(),
         fill_missing_epg: _plEl('pl-fill-missing-epg').checked,
         // All groups selected is stored as "no filter", so groups the playlist
         // adds later are imported too.
