@@ -146,6 +146,12 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
     ch_src_map      = {ch.id: ch.source.display_name for ch in channels}
     # Source internal name map — used to decide poster proxy policy per source
     ch_src_name_map = {ch.id: ch.source.name for ch in channels}
+    # Event channels from custom playlists. Their guides say little about the
+    # game, so its programme gets what the import inferred (app/sports.py):
+    # "Sports event", the sport and league as categories, <live/> and <new/>,
+    # and the channel logo (often matchup art) when it has no poster.
+    playlist_events = {ch.id: ch for ch in channels
+                       if is_playlist_source(ch.source.name) and is_event_channel(ch)}
     channel_ids = set(tvg_map.keys())
     # Pre-sorted list for use in SQL IN() — matches exactly the non-gracenote
     # channel set so program fetching is bounded to XMLTV-visible channels only.
@@ -206,6 +212,14 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
         # clients show an empty row, or invent their own airings named after
         # the channel, which read as the game being on.
         is_event = ch_id in event_ids and programs
+        if is_event:
+            # Some upstream guides (custom playlists) pad an event with their own
+            # "This event has not started/has ended" programmes. Those are
+            # filler, not the event: drop them so our filler is named after the
+            # real programme and the padding doesn't carry its categories.
+            real = [p for p in programs if not _UPSTREAM_FILLER_RE.match(p.title or '')]
+            if real:
+                programs = real
         fill_event = is_event and _event_filler_on
         if fill_event:
             first = min(programs, key=lambda p: p.start_time)
@@ -268,6 +282,15 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
                 if prog_type == 'episode' and cat.casefold() in ('movie', 'movies'):
                     continue
                 _append_category(el, cat, seen_categories, lang=lang)
+            pl_event = playlist_events.get(prog.channel_id)
+            if pl_event is not None and _UPSTREAM_FILLER_RE.match(prog.title or ''):
+                pl_event = None   # only placeholders on this channel: not the game
+            if pl_event is not None:
+                if pl_event.sport or pl_event.league or 'sports' in cats:
+                    _append_category(el, 'Sports event', seen_categories, lang=lang)
+                for extra in (pl_event.sport, pl_event.league):
+                    if extra:
+                        _append_category(el, extra, seen_categories, lang=lang)
             # Always add source name as a category so clients can filter by provider
             src_name = ch_src_map.get(prog.channel_id)
             if src_name:
@@ -289,6 +312,8 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
                 # here, kept long after the program, and only needs the base URL.
                 SubElement(el, 'icon', src=proxy_logo_url(prog.poster_url, base_url,
                                                           image_proxy_enabled=False))
+            elif pl_event is not None and pl_event.logo_url and _program_posters:
+                SubElement(el, 'icon', src=pl_event.logo_url)
             # <series-id> isn't part of the XMLTV DTD, but Channels DVR's own
             # docs document it as the way to give a recording pass a stable
             # series identity (getchannels.com/docs/.../custom-channels) — an
@@ -299,10 +324,13 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
                 SubElement(el, 'series-id', system=provider_system).text = series_id
             for system, value in episode_nums:
                 SubElement(el, 'episode-num', system=system).text = value
+            if pl_event is not None:
+                # Channels DVR: "new only" recording passes pick the game up.
+                SubElement(el, 'new')
             if prog.rating:
                 r = SubElement(el, 'rating', system='MPAA')
                 SubElement(r, 'value').text = prog.rating
-            if is_event and prog.is_live:
+            if is_event and (prog.is_live or pl_event is not None):
                 SubElement(el, 'live')
             yield tostring(el, encoding='unicode') + '\n'
 
@@ -374,6 +402,14 @@ _TMS_ID_RE = _re.compile(r'^(?:SH|EP|MV|SP|NO)\d{10,12}$')
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────
+
+# Placeholder titles an upstream guide uses around an event, including our own
+# filler's wording, so a guide re-imported from another FastChannels is caught.
+_UPSTREAM_FILLER_RE = _re.compile(
+    r'^\s*(?:this\s+)?event\s+(?:has\s+)?(?:not\s+(?:yet\s+)?started|ended|is\s+over|over)\b',
+    _re.I,
+)
+
 
 def _event_filler(tvg_id: str, lang: str, start, stop, title: str, desc: str):
     """Hourly uncategorized blocks, so they stay out of clients' genre filters."""

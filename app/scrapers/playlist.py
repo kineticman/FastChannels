@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from ..sports import infer_sport
+from ..sports import infer_league, infer_sport
 from .base import (
     BaseScraper, ChannelData, ConfigField, ProgramData, ScrapeSkipError,
     infer_language_from_metadata, EVENT_CHANNEL_TAG,
@@ -298,6 +298,8 @@ def _split_values(raw: str) -> list[str]:
     return [part.strip() for part in raw.replace(';', ',').split(',') if part.strip()]
 
 
+_NETWORK_PREFIX_RE = re.compile(r'^\s*\[[^\]]*\]\s*')
+
 _GROUP_SPLIT_RE = re.compile(r'\s*[;|:]\s*|\s+-\s+')
 
 
@@ -345,6 +347,10 @@ def entries_to_channels(entries: list[M3UEntry], config: dict) -> list[ChannelDa
             tags.append(EVENT_CHANNEL_TAG)
         # Playlists name no sport; an event's is inferred from its name and labels.
         sport = infer_sport([entry.name, *tags]) if EVENT_CHANNEL_TAG in tags else None
+        # Its league likewise, from the name first. A leading "[ESPN]"-style
+        # network prefix is left out: "[NFL Network] College Football: …" is NCAAF.
+        league = (infer_league([_NETWORK_PREFIX_RE.sub('', entry.name), *tags])
+                  if EVENT_CHANNEL_TAG in tags else None)
         guide_title = entry.attr('tvc-guide-title')
         channels.append(ChannelData(
             source_channel_id=channel_id,
@@ -367,6 +373,7 @@ def entries_to_channels(entries: list[M3UEntry], config: dict) -> list[ChannelDa
             tags=tags,
             playlist_group=group,
             sport=sport,
+            league=league,
             # Shown in the placeholder guide blocks of a channel the XMLTV
             # doesn't cover, and passed on in our own M3U.
             description=entry.attr('tvc-guide-description', 'tvg-description') or None,

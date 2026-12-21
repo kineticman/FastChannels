@@ -9,7 +9,7 @@ from ..extensions import db
 from ..models import Channel, Source, Feed, AppSettings
 from ..channel_tags import (event_filter_clause, event_sport_clause, event_channel_clause,
                             EVENT_RETIRED_REASON, EVENT_MISSING_REASON,
-                            EVENT_SCHEDULE_MISSING_REASON)
+                            EVENT_SCHEDULE_MISSING_REASON, is_event_channel)
 from ..url import proxy_logo_url
 from ..scrapers import registry as _scraper_registry
 from ..drm_bridge import DRM_BRIDGE_TRUSTED_SOURCES
@@ -2011,7 +2011,12 @@ _GUIDE_CATEGORY_MAP = {
 
 
 def _tvc_guide_category(ch) -> str | None:
-    return _GUIDE_CATEGORY_MAP.get((ch.category or '').lower())
+    cat = _GUIDE_CATEGORY_MAP.get((ch.category or '').lower())
+    # "Sports event" only for an event channel: a linear Sports channel
+    # (talk, replays, a 24/7 league network) isn't one.
+    if cat == 'Sports event' and not is_event_channel(ch):
+        return None
+    return cat
 
 
 _VALID_VCODECS = {'h264', 'mpeg2', 'hevc'}
