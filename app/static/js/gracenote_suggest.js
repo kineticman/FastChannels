@@ -223,6 +223,223 @@
       </div>`;
   }
 
+
+  // ── Gracenote tab: the answer first, then every candidate station once ─────
+  //
+  // Candidates come from the channel's current ID, the community map and the
+  // Channels DVR station search, often naming the same station two or three
+  // times. Each station is listed once with all its tags, checked against the
+  // channel's own coming programmes, and grouped by that verdict: stations with
+  // the same schedule are the right network (SD/HD/regional feeds alike).
+
+  const gn = { channelId: null, currentId: '', gnSource: null, stations: [], dvrMissing: false,
+               mineCount: 0, loaded: false, seq: 0 };
+
+  function gnBuildStations(ch, data) {
+    const byId = new Map();
+    const get = sid => {
+      sid = String(sid || '').trim();
+      if (!sid) return null;
+      if (!byId.has(sid)) byId.set(sid, { sid, name: '', callSign: '', bits: [], community: false, csvNotes: '',
+        dvrRank: null, conf: null, reasons: [], hd: false, lookup: null });
+      return byId.get(sid);
+    };
+    const cur = get(ch?.gracenote_id);
+    const csv = ch?.csv_suggestion;
+    if (csv?.tmsid) { const st = get(csv.tmsid); st.community = true; st.csvNotes = csv.notes || ''; }
+    (Array.isArray(data?.results) ? data.results : []).forEach((r, i) => {
+      const st = get(r.station_id);
+      if (!st || st.dvrRank !== null) return;
+      st.dvrRank = i; st.name = r.name || st.name; st.callSign = r.call_sign || st.callSign;
+      st.conf = r.confidence || 'weak'; st.reasons = Array.isArray(r.reasons) ? r.reasons : [];
+      st.bits = [r.type, r.video, r.primary_language].filter(Boolean);
+      st.hd = /HD/i.test(r.video || '');
+    });
+    if (cur && !cur.name && csv?.tmsid === cur.sid && csv.notes) cur.name = csv.notes;
+    return [...byId.values()];
+  }
+
+  function gnVerdict(st) {
+    const v = st.lookup?.schedule?.verdict;
+    if (v === 'same' || v === 'source') return 'same';
+    if (v === 'similar') return 'similar';
+    if (v === 'different' || v === 'mixed') return 'differ';
+    return 'unknown';
+  }
+
+  // Best station to recommend among those with the channel's schedule: the
+  // community map's pick, then HD, then Channels DVR's ranking.
+  function gnRank(a, b) {
+    const key = st => [st.sid === gn.currentId ? 0 : 1, st.community ? 0 : 1, st.hd ? 0 : 1,
+                       st.dvrRank === null ? 99 : st.dvrRank];
+    const ka = key(a), kb = key(b);
+    for (let i = 0; i < ka.length; i++) if (ka[i] !== kb[i]) return ka[i] - kb[i];
+    return 0;
+  }
+
+  function gnLabel(st) {
+    const name = st.name || st.lookup?.call_sign || st.callSign || `Station ${st.sid}`;
+    return `<strong>${escHtml(name)}</strong> <span class="gn-sid">${escHtml(st.sid)}</span>`;
+  }
+
+  function gnEvidence(st) {
+    if (!gn.loaded && !st.lookup) return '<span class="gn-ev wait">Checking…</span>';
+    const d = st.lookup;
+    if (!d || !d.found) return `<span class="gn-ev none">${d && d.error === 'not_in_index' ? 'Not in the guide index' : 'No guide data to check'}</span>`;
+    const sc = d.schedule;
+    if (!sc) return gn.mineCount ? '<span class="gn-ev none">Its listings don\'t overlap this channel\'s yet</span>' : '';
+    const sum = scheduleSummary(sc, true);
+    let extra = '';
+    // A one-slot verdict already quotes the programme.
+    if ((sc.verdict === 'different' || sc.verdict === 'mixed') && sc.compared > 1 && sc.example && sc.example.theirs) {
+      const w = fmtWhen(sc.example);
+      extra = ` <span class="gn-ex">· ${w === 'now' ? 'now' : w} it shows ${quote(sc.example.theirs)}</span>`;
+    }
+    const m = /^([✓≠~≈=])\s*(.*)$/.exec(sum.text);
+    const text = m ? `<b class="gn-sym">${m[1]}</b> ${m[2]}` : sum.text;
+    return `<span class="gn-ev ${sum.cls}" title="${escHtml(sum.title || '')}">${text}</span>${extra}`;
+  }
+
+  function gnRow(st) {
+    const inUse = st.sid === gn.currentId;
+    const srcLabel = { manual: 'set by you', native: 'from the source', csv: 'from the community map' }[gn.gnSource] || '';
+    const tags = [
+      st.community ? `<span class="gn-tag csv" title="Mapped in the community gracenote_map.csv${st.csvNotes ? ` (${escHtml(st.csvNotes)})` : ''}">Community map</span>` : '',
+      st.dvrRank !== null ? `<span class="gn-tag dvr" title="${escHtml([`Channels DVR station search: ${st.conf === 'high' ? 'strong' : st.conf} name match`, ...st.reasons].join(' · '))}">Channels DVR</span>` : '',
+    ].join('');
+    const sub = [st.callSign, ...st.bits].filter(Boolean).join(' · ');
+    const items = (st.lookup?.upcoming || []).map(a => ({ title: a.title, subtitle: a.subtitle, start: a.start, stop: a.end }));
+    return `<div class="gn-row${inUse ? ' in-use' : ''}" data-sid="${escHtml(st.sid)}">
+        <div class="gn-row-main">
+          <div class="gn-row-title">${gnLabel(st)}${tags}</div>
+          <div class="gn-row-sub">${sub ? escHtml(sub) + ' · ' : ''}${gnEvidence(st)}${items.length
+            ? ` <button type="button" class="gn-more" data-gn="sched">Schedule</button>` : ''}</div>
+          ${items.length ? `<div class="gn-sched" hidden>${renderSchedule(items)}</div>` : ''}
+        </div>
+        <div class="gn-row-act">${inUse
+          ? `<span class="gn-inuse" title="${escHtml(srcLabel ? `Current ID, ${srcLabel}` : 'Current ID')}">✓ In use</span>`
+          : `<button class="btn-apply-gn${gn.loaded && gn.mineCount && gnVerdict(st) === 'differ' ? ' gn-quiet' : ''}" data-gn="use" data-sid="${escHtml(st.sid)}">Use</button>`}</div>
+      </div>`;
+  }
+
+  function gnBanner(groups) {
+    if (!gn.loaded) {
+      return `<div class="gn-banner wait"><span class="gn-spin"></span>Checking ${gn.stations.length} station${gn.stations.length === 1 ? '' : 's'} against this channel's schedule…</div>`;
+    }
+    const cur = gn.stations.find(st => st.sid === gn.currentId);
+    const best = groups.same.find(st => st.sid !== gn.currentId);
+    const near = groups.similar.find(st => st.sid !== gn.currentId);
+    const nearText = st => {
+      const ex = st.lookup?.schedule?.example || {};
+      return `${name(st)} (${escHtml(st.sid)}) has a ${quote(ex.theirs)} block ${fmtWhen(ex)}, but its guide doesn't name the programme`;
+    };
+    const useBtn = st => `<button class="btn-apply-gn" data-gn="use" data-sid="${escHtml(st.sid)}">Use ${escHtml(st.sid)}</button>`;
+    const name = st => escHtml(st.name || st.lookup?.call_sign || st.callSign || st.sid);
+    if (!gn.mineCount) {
+      return `<div class="gn-banner info"><span class="gn-mark">i</span><div><strong>Nothing to compare against.</strong> This channel has no listings of its own yet, so pick by name, and open a station's schedule to check it.</div></div>`;
+    }
+    if (cur) {
+      const v = cur.lookup?.schedule?.verdict;
+      if (v === 'source') return `<div class="gn-banner info"><span class="gn-mark">i</span><div><strong>${escHtml(cur.sid)} (${name(cur)}) supplies this channel's listings,</strong> so it can't be checked against them. Other stations with the same schedule below confirm it's the right network.</div></div>`;
+      if (gnVerdict(cur) === 'same') {
+        const others = groups.same.length - 1;
+        return `<div class="gn-banner ok"><span class="gn-mark">✓</span><div><strong>${escHtml(cur.sid)} (${name(cur)}) is the right station.</strong> It shows the same programmes as this channel${others ? `, like ${others} other station${others === 1 ? '' : 's'} below (other feeds of the same network)` : ''}.</div></div>`;
+      }
+      if (gnVerdict(cur) === 'similar') {
+        return `<div class="gn-banner info"><span class="gn-mark">i</span><div><strong>${escHtml(cur.sid)} (${name(cur)}) is likely right, but can't be confirmed:</strong> ${nearText(cur).replace(/^.*? has a/, 'its guide has a')}.${best
+          ? ` ${name(best)} (${escHtml(best.sid)}) names this channel's programmes.` : ''}</div>${best ? useBtn(best) : ''}</div>`;
+      }
+      if (gnVerdict(cur) === 'differ') {
+        return `<div class="gn-banner warn"><span class="gn-mark">!</span><div><strong>${escHtml(cur.sid)} (${name(cur)}) doesn't match this channel's schedule.</strong> ${best
+          ? `${name(best)} (${escHtml(best.sid)}) does.` : 'None of the other stations here do either: search Channels DVR under another name.'}</div>${best ? useBtn(best) : ''}</div>`;
+      }
+      return `<div class="gn-banner info"><span class="gn-mark">i</span><div><strong>${escHtml(cur.sid)} couldn't be checked:</strong> no guide data for it.${best ? ` ${name(best)} (${escHtml(best.sid)}) has this channel's schedule.` : ''}</div>${best ? useBtn(best) : ''}</div>`;
+    }
+    if (best) return `<div class="gn-banner ok"><span class="gn-mark">✓</span><div><strong>Suggested: ${name(best)} (${escHtml(best.sid)}).</strong> ${best.lookup.schedule.compared === 1
+      ? `Its guide lists the same programme ${fmtWhen(best.lookup.schedule.example)}: ${quote(best.lookup.schedule.example.theirs_sub || best.lookup.schedule.example.theirs)}.`
+      : 'It shows the same programmes as this channel.'}${gnEventNote()}</div>${useBtn(best)}</div>`;
+    if (near) return `<div class="gn-banner info"><span class="gn-mark">i</span><div><strong>Closest: ${name(near)} (${escHtml(near.sid)}).</strong> ${nearText(near)}, so it can't be confirmed.${gnEventNote()}</div>${useBtn(near)}</div>`;
+    return `<div class="gn-banner warn"><span class="gn-mark">!</span><div><strong>No station here has this channel's schedule.</strong> The closest names are below; search Channels DVR under another name if none is right.</div></div>`;
+  }
+
+  // An event channel's own listing is the game itself, built by FastChannels;
+  // a Gracenote station replaces it with whatever the station's guide says.
+  function gnEventNote() {
+    return xg.data?.channel?.is_event
+      ? ` <span class="gn-evnote">This is an event channel: its listing is the game itself. A station replaces that with the station's own guide.</span>` : '';
+  }
+
+  function gnGroups() {
+    const g = { same: [], similar: [], differ: [], unknown: [] };
+    gn.stations.forEach(st => g[gn.loaded ? gnVerdict(st) : 'unknown'].push(st));
+    // Within a group, more programmes matched first.
+    const hits = st => -(st.lookup?.schedule?.matched || 0);
+    Object.values(g).forEach(list => list.sort((a, b) => hits(a) - hits(b) || gnRank(a, b)));
+    return g;
+  }
+
+  function gnRenderPane() {
+    const g = gnGroups();
+    const section = (title, note, list) => list.length ? `<div class="gn-group">
+        <div class="gn-group-head">${title}${note ? `<span>${note}</span>` : ''}</div>
+        ${list.map(gnRow).join('')}</div>` : '';
+    let list;
+    if (!gn.stations.length) {
+      list = `<div class="gs-suggest-empty">${gn.dvrMissing
+        ? 'Channels DVR isn\'t set up, so there\'s no station search. Set its URL in Settings to get suggestions.'
+        : 'No stations came back for this channel\'s name.'}</div>`;
+    } else if (!gn.loaded || !gn.mineCount) {
+      list = section(gn.loaded ? 'Stations' : 'Candidates', '', g.unknown.concat(g.same, g.similar, g.differ));
+    } else {
+      list = section('Same schedule as this channel', g.same.length > 1 ? 'Any of these works; they\'re feeds of the same network.' : '', g.same)
+        + section('Same sport, programme not named', 'Their guide has a block of the right kind at the time, without naming it.', g.similar)
+        + section('Different schedule', 'Similar name, different programmes.', g.differ)
+        + section('Couldn\'t check', '', g.unknown);
+    }
+    return `${gnBanner(g)}${list}
+      <p class="gn-foot">Stations from ${gn.dvrMissing ? 'the community map' : 'your Channels DVR station search and the community map'}. Schedules come from Gracenote's listings: a strong hint, not a guarantee.</p>`;
+  }
+
+  function gnRefresh() {
+    const pane = document.getElementById('gs-pane-gn');
+    if (pane) pane.innerHTML = gnRenderPane();
+  }
+
+  async function gnLoad(channelId) {
+    const seq = ++gn.seq;
+    await Promise.allSettled(gn.stations.map(async st => {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 15000);
+      try {
+        const r = await fetch(`/api/stations/${encodeURIComponent(st.sid)}/now-playing?channel=${Number(channelId)}`, { signal: ctl.signal });
+        st.lookup = await r.json();
+      } catch { st.lookup = { found: false, error: 'unavailable' }; }
+      finally { clearTimeout(timer); }
+    }));
+    if (seq !== gn.seq) return;
+    gn.loaded = true;
+    gnRefresh();
+  }
+
+  async function gnUse(sid, btn) {
+    const orig = btn.textContent;
+    btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      const r = await fetch(`/api/channels/${gn.channelId}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gracenote_id: sid, gracenote_mode: 'manual' }),
+      });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+      gn.currentId = sid; gn.gnSource = 'manual';
+      gnRefresh();
+      if (global._gsOnApplied) global._gsOnApplied(gn.channelId, sid);
+    } catch (e) {
+      btn.disabled = false; btn.textContent = orig;
+      alert(`Couldn't apply: ${e.message}`);
+    }
+  }
+
   // ── XMLTV guides tab (custom playlists' additional guides) ─────────────────
   //
   // A playlist channel can take its listings from one of its playlist's
@@ -241,6 +458,58 @@
       background: var(--accent-bg); color: var(--accent-soft); }
     .gs-tab-pill.on { background: var(--success-bg-2); color: var(--success-soft); }
     .gs-tab-pill.warn { background: var(--warning-bg-2); color: var(--warning-soft); }
+    /* Gracenote tab */
+    .gn-banner { display: flex; align-items: flex-start; gap: 0.7rem; border-radius: 10px; padding: 0.75rem 0.9rem; margin: 0.9rem 0 0.4rem;
+      font-size: 0.84rem; line-height: 1.5; color: var(--text-soft); border: 1px solid var(--border); background: var(--bg); }
+    .gn-banner > div { flex: 1; min-width: 0; }
+    .gn-banner strong { color: var(--text); font-weight: 650; }
+    .gn-banner .btn-apply-gn { align-self: center; }
+    .gn-mark { flex: none; width: 1.3rem; height: 1.3rem; border-radius: 50%; display: grid; place-items: center; margin-top: 0.05rem;
+      font-size: 0.72rem; font-weight: 800; border: 1.5px solid currentColor; }
+    .gn-banner.ok .gn-mark { color: var(--success-soft); }
+    .gn-banner.warn .gn-mark { color: var(--warning-soft); }
+    .gn-banner.info .gn-mark { color: var(--accent-soft); }
+    .gn-banner.warn { border-color: color-mix(in srgb, var(--warning-soft) 35%, var(--border)); }
+    .gn-banner.wait { color: var(--text-soft); align-items: center; }
+    .gn-spin { width: 0.9rem; height: 0.9rem; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--accent-soft);
+      animation: gn-spin 0.8s linear infinite; flex: none; }
+    @keyframes gn-spin { to { transform: rotate(360deg); } }
+    .gn-group { margin-top: 1.1rem; }
+    .gn-group-head { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-soft);
+      margin-bottom: 0.4rem; display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap; }
+    .gn-group-head span { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--text-muted); font-size: 0.74rem; }
+    .gn-row { display: flex; align-items: center; gap: 0.8rem; padding: 0.6rem 0.75rem; border: 1px solid var(--border);
+      background: var(--bg); border-radius: 8px; }
+    .gn-row + .gn-row { margin-top: 0.35rem; }
+    .gn-row.in-use { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--success) 70%, transparent); }
+    .gn-row-main { flex: 1; min-width: 0; }
+    .gn-row-title { display: flex; align-items: center; flex-wrap: wrap; gap: 0.35rem 0.45rem; font-size: 0.88rem; color: var(--text); }
+    .gn-sid { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.76rem; color: var(--accent-soft); }
+    .gn-tag { font-size: 0.66rem; font-weight: 700; padding: 0.05rem 0.42rem; border-radius: 999px; cursor: help; white-space: nowrap;
+      border: 1px solid var(--border); color: var(--text-soft); }
+    .gn-tag { font-weight: 600; background: transparent; }
+    .gn-row-sub { font-size: 0.75rem; color: var(--text-muted); margin-top: 0.2rem; line-height: 1.45; }
+    .gn-ev { font-weight: 600; }
+    .gn-ex { color: var(--text-muted); }
+    .gn-ev { color: var(--text-subtle); }
+    .gn-sym { font-weight: 800; }
+    .gn-ev.same .gn-sym { color: var(--success-soft); }
+    .gn-ev.different .gn-sym, .gn-ev.mixed .gn-sym { color: var(--warning-soft); }
+    .gn-ev.mixed, .gn-ev.similar { color: var(--text-soft); }
+    .gn-ev.none, .gn-ev.wait { color: var(--text-dim); font-weight: 400; font-style: italic; }
+    .gn-more { background: none; border: none; padding: 0; margin-left: 0.3rem; color: var(--accent-soft); font-size: 0.74rem; cursor: pointer; }
+    .gn-more::after { content: " ▸"; }
+    .gn-more.open::after { content: " ▾"; }
+    .gn-more:hover { text-decoration: underline; }
+    .gn-sched .xg-sched { margin-top: 0.4rem; }
+    .gn-row-act { flex: none; }
+    .gn-row .btn-apply-gn { background: transparent; color: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent-soft) 45%, var(--border)); }
+    .gn-row .btn-apply-gn:hover { background: color-mix(in srgb, var(--accent-bg) 60%, transparent); color: var(--text); }
+    .gn-row .btn-apply-gn.gn-quiet { color: var(--text-soft); border-color: var(--border); }
+    .gn-row .btn-apply-gn.gn-quiet:hover { background: transparent; color: var(--text); border-color: var(--text-muted); }
+    .gn-inuse { cursor: help; font-size: 0.74rem; font-weight: 700; color: var(--text-soft); white-space: nowrap; }
+    .gn-evnote { display: block; margin-top: 0.3rem; color: var(--text-muted); font-size: 0.78rem; }
+    .gn-foot { color: var(--text-dim); font-size: 0.72rem; line-height: 1.45; margin: 1rem 0 0; }
     .xg-flow { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin: 0.9rem 0 0.3rem;
       background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 0.7rem 0.85rem; }
     .xg-flow-label { color: var(--text-soft); font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; width: 100%; }
@@ -765,9 +1034,15 @@
   }
 
   function onModalClick(ev) {
-    const el = ev.target.closest('[data-xg], [data-gs-tab]');
+    const el = ev.target.closest('[data-xg], [data-gs-tab], [data-gn]');
     if (!el) return;
     if (el.dataset.gsTab) { switchTab(el.dataset.gsTab); return; }
+    if (el.dataset.gn === 'use') { gnUse(el.dataset.sid, el); return; }
+    if (el.dataset.gn === 'sched') {
+      const box = el.closest('.gn-row')?.querySelector('.gn-sched');
+      if (box) { box.hidden = !box.hidden; el.classList.toggle('open', !box.hidden); }
+      return;
+    }
     const action = el.dataset.xg;
     if (action === 'use') xgSetOverride(Number(el.dataset.guide), el.dataset.id, el);
     else if (action === 'scope') {
@@ -846,13 +1121,17 @@
       const tab = opts?.tab || (hasXml && (xg.data.current ||
         (!xg.data.channel.is_event && !ch.gracenote_id && topXml && topXml.confidence === 'strong' && scheduleOk(topXml))) ? 'xml' : 'gn');
 
+      Object.assign(gn, { channelId, currentId: String(ch.gracenote_id || '').trim(), gnSource: ch.gracenote_source || null,
+        stations: gnBuildStations(ch, data), dvrMissing: !!data.dvr_missing, loaded: false,
+        mineCount: Array.isArray(previewData?.upcoming) ? previewData.upcoming.length : 0 });
+
       // Where the listings under "This channel" come from.
       const mineLabel = hasXml
         ? `from ${xg.data.current ? xg.data.current.guide_label : (xg.data.main_guide || 'the playlist guide')}`
         : (previewData?.channel?.source_display_name ? `from ${previewData.channel.source_display_name}` : '');
       content.innerHTML = `
         <div class="gs-header">
-          <div class="gs-title">${hasXml ? 'Find a guide' : 'Gracenote Suggestions'}</div>
+          <div class="gs-title">${hasXml ? 'Find a guide' : 'Gracenote station'}</div>
           <div class="gs-meta">
             ${escHtml(ch.name || '')}
             ${ch.source_name ? ` · ${escHtml(ch.source_name)}` : ''}
@@ -865,38 +1144,14 @@
               <button class="gs-tab" data-gs-tab="xml" role="tab">XMLTV guides <span class="gs-tab-pill" id="gs-tab-xml-pill" style="display:none"></span></button>
             </div>` : ''}
         </div>
-        <div id="gs-pane-gn">${renderGracenoteSuggestions(ch, data, previewData, { omitNow: true })}</div>
+        <div id="gs-pane-gn">${gnRenderPane()}</div>
         ${hasXml ? `<div id="gs-pane-xml" style="display:none">${renderGuideTab(xg.data)}</div>` : ''}
         <div class="preview-actions" style="margin-top:1rem;margin-bottom:0">
           <button class="btn-cancel-modal" onclick="closeGracenoteSuggestModal()">Close</button>
         </div>`;
       if (hasXml) { switchTab(tab); updateTabPill(); }
 
-      // Fire tvtv now-playing lookups — use unique element IDs to avoid duplicate-ID conflicts
-      // when the same station appears in both the community map and DVR results.
-      const curId = String(ch.gracenote_id || '').trim();
-      const lookups = [
-        ...(curId ? [{ sid: curId, eid: `gs-now-cur-${curId}` }] : []),
-        ...(data.channel?.csv_suggestion?.tmsid
-          ? [{ sid: String(data.channel.csv_suggestion.tmsid), eid: `gs-now-csv-${data.channel.csv_suggestion.tmsid}` }]
-          : []),
-        ...(Array.isArray(data.results)
-          ? data.results
-              .map((r, i) => ({ sid: String(r.station_id || ''), eid: `gs-now-dvr-${i}-${r.station_id}` }))
-              .filter(x => x.sid)
-          : []),
-      ];
-      lookups.forEach(async ({ sid, eid }) => {
-        try {
-          const r = await fetch(`/api/stations/${encodeURIComponent(sid)}/now-playing?channel=${Number(channelId)}`);
-          const d = await r.json();
-          const el = document.getElementById(eid);
-          if (el) renderNowPlayingInto(el, d);
-        } catch {
-          const el = document.getElementById(eid);
-          if (el) el.innerHTML = '<div class="gs-now-missing">Guide lookup failed</div>';
-        }
-      });
+      gnLoad(channelId);
 
       if (opts?.onApplied) { global._gsOnApplied = opts.onApplied; }
 
