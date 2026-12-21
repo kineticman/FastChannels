@@ -1066,12 +1066,12 @@ def _playlist_card(source) -> dict:
     """What a custom playlist's panel on the Sources page says about it, from
     its config and its last import: hosts only, never a URL (playlist URLs
     carry keys)."""
-    from ..config_store import load_source_cache
+    from ..config_store import load_source_cache_key
     from ..guide_match import guide_label
     from ..scrapers.playlist import SNAPSHOT_CACHE_KEY
     cfg = source.config or {}
     try:
-        snap = load_source_cache(source.id).get(SNAPSHOT_CACHE_KEY) or {}
+        snap = load_source_cache_key(source.id, SNAPSHOT_CACHE_KEY) or {}
     except Exception:  # noqa: BLE001 — a summary must never break the page
         snap = {}
     groups = [g.get('name') for g in snap.get('groups') or [] if isinstance(g, dict)]

@@ -12,7 +12,7 @@ import re
 from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
-from .config_store import load_source_cache
+from .config_store import load_source_cache_key
 from .gracenote_suggest import _normalize_name
 from .scrapers.playlist import EXTRA_GUIDES_CACHE_KEY
 
@@ -33,12 +33,13 @@ def guide_label(url: str) -> str:
     return host[4:] if host.startswith('www.') else host
 
 
-def extra_guides(source) -> list[dict]:
+def extra_guides(source, cached: dict | None = None) -> list[dict]:
     """The playlist's additional guides, in order, each with what its last
     import listed: {'index', 'url', 'label', 'main', 'checked_at', 'channels'}.
     'channels' is None for a guide not imported since it was added."""
     urls = (source.config or {}).get('extra_epg_urls') or []
-    cached = load_source_cache(source.id).get(EXTRA_GUIDES_CACHE_KEY) or {}
+    if cached is None:
+        cached = load_source_cache_key(source.id, EXTRA_GUIDES_CACHE_KEY) or {}
     by_url = {g.get('url'): g for g in cached.get('guides') or []}
     out = []
     for index, url in enumerate(urls, 1):
@@ -59,9 +60,9 @@ def playlist_guides(source) -> list[dict]:
     guide first (index 0, when the playlist has one), then the additional
     guides. Picking a main-guide channel corrects a wrong or missing tvg-id."""
     out = []
+    cached = load_source_cache_key(source.id, EXTRA_GUIDES_CACHE_KEY) or {}
     epg_url = ((source.config or {}).get('epg_url') or '').strip()
     if epg_url:
-        cached = load_source_cache(source.id).get(EXTRA_GUIDES_CACHE_KEY) or {}
         main = cached.get('main') or {}
         ok = main.get('url') == epg_url
         out.append({
@@ -72,7 +73,7 @@ def playlist_guides(source) -> list[dict]:
             'checked_at': cached.get('checked_at') if ok else None,
             'channels': main.get('channels') if ok else None,
         })
-    return out + extra_guides(source)
+    return out + extra_guides(source, cached)
 
 
 def _tokens(value: str | None) -> list[str]:
@@ -282,7 +283,9 @@ def same_show(a_title, a_sub, b_title, b_sub, hint_words=frozenset()) -> str | N
         return 'same'
     if len(mine & theirs) / min(len(mine), len(theirs)) >= 0.6:
         return 'same'
-    if hint_words and theirs & hint_words:
+    # A word shared by every sport of a level ("college") isn't enough on its
+    # own: College Basketball isn't like a college football game.
+    if hint_words and (theirs & hint_words) - _LEVEL_HINT_WORDS:
         return 'similar'
     return 'different'
 
@@ -339,6 +342,9 @@ def schedule_check(mine: list[dict], theirs: list[dict], now, *, hint_words=froz
         verdict = 'different'
     return {'verdict': verdict, 'matched': matched, 'compared': compared,
             'example': agree if verdict in ('same', 'similar') else (disagree or agree)}
+
+
+_LEVEL_HINT_WORDS = frozenset({'college'})
 
 
 def hint_words_for(channel) -> frozenset:

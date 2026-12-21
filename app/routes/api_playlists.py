@@ -13,7 +13,7 @@ from flask import Blueprint, abort, jsonify, request
 
 from ..extensions import db
 from ..event_lifecycle import delete_event
-from ..config_store import load_source_cache
+from ..config_store import load_source_cache_key
 from ..models import Source, Channel, Feed, Program
 from ..scrapers.m3u_import import slugify
 from ..scrapers.playlist import (
@@ -199,7 +199,7 @@ def preview_playlist():
         user_agent = (cfg.get('user_agent') or '').strip() or None
         saved_groups = cfg.get('groups_include') or []
         if data.get('stored'):
-            snapshot = load_source_cache(source.id).get(SNAPSHOT_CACHE_KEY)
+            snapshot = load_source_cache_key(source.id, SNAPSHOT_CACHE_KEY)
             if not snapshot or snapshot.get('m3u_url') != cfg.get('m3u_url'):
                 return jsonify({'error': 'No stored playlist data yet'}), 404
             guide = (_imported_guide_stats(source) if cfg.get('epg_url')
@@ -339,6 +339,24 @@ def _apply_dialog_fields(config: dict, data: dict) -> dict:
             raise PlaylistError('Country must be a 2-letter code, e.g. US')
         config['default_country'] = country
     return config
+
+
+def _clear_main_guide_overrides(source: Source, old_url: str, new_url: str) -> int:
+    """Channels pointed at another channel of the main guide (guide 0) hold
+    an id from that guide, so a changed or removed main guide URL clears them:
+    the old id means nothing in the new guide. Their stored listings go too;
+    the re-import fills them by their own tvg-id. Returns the number cleared."""
+    if (old_url or '').strip() == (new_url or '').strip():
+        return 0
+    cleared = 0
+    for ch in Channel.query.filter(Channel.source_id == source.id, Channel.guide_extra == 0).all():
+        ch.guide_extra = ch.guide_extra_id = None
+        Program.query.filter_by(channel_id=ch.id).delete(synchronize_session=False)
+        cleared += 1
+    if cleared:
+        logger.info('[%s] playlist guide changed: %d channel(s) back on their own tvg-id',
+                    source.name, cleared)
+    return cleared
 
 
 def _remap_guide_overrides(source: Source, old_extras: list[str], new_extras: list[str], data: dict) -> int:
@@ -567,6 +585,7 @@ def update_playlist(source_id):
     removed = _remove_groups(source, config, remove_groups)
     guide_cleared = _remap_guide_overrides(source, old.get('extra_epg_urls') or [],
                                            config.get('extra_epg_urls') or [], data)
+    guide_cleared += _clear_main_guide_overrides(source, old.get('epg_url') or '', config.get('epg_url') or '')
 
     source.config = config
     try:

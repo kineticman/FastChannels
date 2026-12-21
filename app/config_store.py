@@ -178,6 +178,16 @@ def load_source_cache(source_id: int) -> dict:
     return {key: value for key, value in rows}
 
 
+def load_source_cache_key(source_id: int, key: str, default=None):
+    """One cache value of a source, without deserializing its other keys."""
+    row = (
+        db.session.query(SourceCache.value)
+        .filter(SourceCache.source_id == source_id, SourceCache.cache_key == key)
+        .first()
+    )
+    return row[0] if row and row[0] is not None else default
+
+
 def load_source_cache_by_name(source_name: str, *, keys=None, exclude=None) -> dict:
     """Like load_source_cache but keyed by Source.name — used by BaseScraper,
     which knows its source_name but not its source_id at init time.
