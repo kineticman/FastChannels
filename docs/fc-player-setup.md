@@ -239,9 +239,11 @@ source** replaces both with one source.
 
 Before the first real tune, **Run check** at the top of the Bridge page tests
 Bridge mode, your devices and the capture paths without tuning anything.
-**Live bridge test** then tunes one channel end to end (it interrupts whatever
-the device is playing; **Stop test playback** ends it). **Copy report** gives a
-short report to attach to a forum post.
+**Copy report** gives a short report to attach to a forum post.
+
+For Single-port HDMI Capture, **Live bridge test** in that section tunes one
+channel end to end (it interrupts whatever the device is playing; **Stop test
+playback** ends it).
 
 ## Stream limits and PrismCast fallback
 
