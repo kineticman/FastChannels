@@ -589,6 +589,8 @@ def fc_player_capture_diagnostics():
         return jsonify({'error': 'Set the capture stream URL above and save it first.'}), 400
     data = request.get_json(silent=True) or {}
     seconds = capture_diag.DRIFT_SECONDS if data.get('drift') else capture_diag.QUICK_SECONDS
+    if not capture_diag.ffprobe_present():
+        return _start_ffprobe_install()
 
     r = fc_player_bridge._redis()
     if not r.set('fc:capture-diag:running', '1', nx=True, ex=seconds + 45):
@@ -600,6 +602,11 @@ def fc_player_capture_diagnostics():
             return jsonify({'error': 'Channels DVR is playing or recording right now. The capture port '
                                      'can only serve one stream, so try again when it is idle.'}), 409
         result = capture_diag.sample_stream(url, seconds)
+    except FileNotFoundError as exc:
+        if exc.filename == 'ffprobe':
+            return _start_ffprobe_install()
+        logger.exception('[capture-diag] sample failed')
+        return jsonify({'error': 'The capture test failed. See the FastChannels log for details.'}), 500
     except _req.RequestException as exc:
         logger.info('[capture-diag] could not open capture stream: %s', exc)
         return jsonify({'error': 'Could not open the capture stream. Confirm the URL and that the capture '
@@ -620,6 +627,35 @@ def fc_player_capture_diagnostics():
         except Exception:
             pass
     return jsonify({'result': result, 'verdicts': capture_diag.verdicts(result), 'dvr': dvr})
+
+
+def _start_ffprobe_install():
+    """The quality check needs ffprobe, which the image doesn't ship. Ask the capture
+    service (root, outlives gunicorn worker recycles) to install it; the page polls
+    capture-diagnostics/tools and runs the test again when it's in."""
+    from ..capture import daemon_request
+    code, body = daemon_request('POST', '/tools/ffprobe', timeout=10)
+    if code == 0:
+        return jsonify({'error': "The capture test needs FFmpeg, and FastChannels' package installer "
+                                 "isn't running right now. Restart FastChannels and try again."}), 503
+    if body.get('state') == 'installing' or code == 202:
+        return jsonify({'installing': True, 'tools': body}), 202
+    if body.get('present'):
+        return jsonify({'error': 'FFmpeg is installed now. Run the test again.'}), 409
+    return jsonify({'error': body.get('message') or body.get('error') or 'Could not start the FFmpeg install.'}), 409
+
+
+@settings_bp.route('/settings/fc-player/capture-diagnostics/tools', methods=['GET'])
+def fc_player_capture_diagnostics_tools():
+    """Progress of the one-time FFmpeg install the quality check started."""
+    from .. import capture_diag
+    from ..capture import daemon_request
+    code, body = daemon_request('GET', '/tools/ffprobe', timeout=5)
+    if code == 0:
+        # A restart during the install: the next check starts it over.
+        body = {'state': 'idle', 'service_error': body.get('error')}
+    body['present'] = body.get('state') != 'installing' and capture_diag.ffprobe_present()
+    return jsonify(body)
 
 
 @settings_bp.route('/settings/fc-player/capture-streams', methods=['GET'])

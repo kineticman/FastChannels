@@ -582,3 +582,134 @@ def _cache_mb() -> int:
         except OSError:
             pass
     return total // (1024 * 1024)
+
+
+# ── ffprobe for the Single-port HDMI Capture quality check ────────────────────
+# The base image has no FFmpeg (image size). The check installs Debian's ffmpeg
+# package (ffprobe ships inside it) the first time someone runs it. Its .debs live
+# in their own folder, not DEBS_DIR, so removing Built-in Capture doesn't take
+# them; after a container recreate the next check reinstalls from that cache.
+FFPROBE_DEBS_DIR = os.path.join(os.path.dirname(ADDON_DIR), 'ffprobe', 'debs')
+_FFPROBE_MIN_FREE_MB = 600     # ~100 MB of .debs plus ~350 MB unpacked, with room to spare
+# Wait out another apt run instead of failing on its lock; give up on an unreachable
+# mirror in seconds rather than apt's default of minutes per package.
+_APT_LOCK = ('-o', 'DPkg::Lock::Timeout=300', '-o', 'Acquire::Retries=2',
+             '-o', 'Acquire::http::Timeout=30', '-o', 'Acquire::https::Timeout=30')
+
+
+def _apt_update_ffprobe() -> None:
+    """apt-get update exits 0 even when every index failed to download (it just
+    warns), and the install then grinds through every package URL. Treat that as
+    the failure it is."""
+    proc = _run(['apt-get', 'update', '-q', *_APT_LOCK], timeout=300)
+    out = f'{proc.stdout}\n{proc.stderr}'
+    # One mirror failing (security, say) is fine as long as something came down.
+    failed = 'Some index files failed' in out or 'Failed to fetch' in out
+    if failed and not any(l.startswith(('Hit:', 'Get:')) for l in out.splitlines()):
+        tail = [l for l in out.splitlines() if l.startswith(('W:', 'E:'))][:3]
+        raise RuntimeError('apt-get update could not download the package lists: ' + ' | '.join(tail))
+
+
+def ffprobe_present() -> bool:
+    """ffprobe runs, not just exists: mid-install the binary is unpacked before the
+    libraries it loads are."""
+    if shutil.which('ffprobe') is None:
+        return False
+    try:
+        return subprocess.run(['ffprobe', '-version'], capture_output=True, timeout=15).returncode == 0
+    except Exception:
+        return False
+
+
+def _plain_apt_error(e: Exception) -> str:
+    """The most likely reason an apt run failed, in plain words, then apt's own last lines."""
+    text = str(e)
+    low = text.lower()
+    if isinstance(e, subprocess.TimeoutExpired):
+        why = 'The download took too long and was stopped.'
+    elif 'no space left' in low:
+        why = 'The disk is full.'
+    elif any(s in low for s in ('could not resolve', 'temporary failure resolving', 'failed to fetch',
+                                'connection timed out', 'network is unreachable', 'connection failed')):
+        why = "FastChannels couldn't reach Debian's package servers. Check the container's internet access."
+    elif 'could not get lock' in low or 'is locked' in low or 'unable to acquire' in low:
+        why = 'Another package install was still running.'
+    elif 'unmet dependencies' in low or 'held broken packages' in low or 'remove is disabled' in low:
+        why = "The packages conflict with something already installed, so nothing was changed."
+    else:
+        why = 'The package install failed.'
+    return f'{why} ({text[:300]})'
+
+
+def _free_mb(path: str) -> int:
+    try:
+        return shutil.disk_usage(path).free // (1024 * 1024)
+    except OSError:
+        return 1 << 30
+
+
+def _offline_ffprobe() -> None:
+    """No network: dpkg the cached .debs whose package isn't installed yet."""
+    debs = []
+    for path in sorted(glob.glob(os.path.join(FFPROBE_DEBS_DIR, '*.deb'))):
+        try:
+            pkg = subprocess.run(['dpkg-deb', '-f', path, 'Package'], capture_output=True,
+                                 text=True, timeout=30).stdout.strip()
+        except Exception:
+            continue
+        if pkg and not _deb_installed(pkg):
+            debs.append(path)
+    if not debs:
+        raise RuntimeError('no cached packages to install from')
+    _run(['dpkg', '-i', *debs], timeout=900)
+
+
+def install_ffprobe(progress) -> None:
+    """Install ffmpeg (for ffprobe). progress(message, step) reports each stage.
+    Raises RuntimeError with a plain-language message; never removes a package."""
+    if ffprobe_present():
+        return
+    for path, label in (('/', 'the container'), (os.path.dirname(ADDON_DIR), 'the /data volume')):
+        free = _free_mb(path)
+        if free < _FFPROBE_MIN_FREE_MB:
+            raise RuntimeError(f'Not enough free space on {label} ({free} MB free, '
+                               f'about {_FFPROBE_MIN_FREE_MB} MB needed).')
+    os.makedirs(os.path.join(FFPROBE_DEBS_DIR, 'partial'), exist_ok=True)
+    cache = f'Dir::Cache::archives={FFPROBE_DEBS_DIR}'
+    try:
+        # A restart in the middle of an earlier apt run leaves dpkg half-configured,
+        # and every apt-get install refuses until this runs.
+        progress('Checking installed packages', 'check')
+        try:
+            _run(['dpkg', '--configure', '-a'], timeout=600)
+        except Exception as e:
+            logger.warning('[ffprobe-install] dpkg --configure -a: %s', e)
+        progress('Updating package lists', 'lists')
+        online = True
+        try:
+            try:
+                _apt_update_ffprobe()
+            except Exception as e:
+                logger.warning('[ffprobe-install] apt-get update failed (%s); retrying once', e)
+                time.sleep(10)
+                _apt_update_ffprobe()
+        except Exception as e:
+            if not glob.glob(os.path.join(FFPROBE_DEBS_DIR, '*.deb')):
+                raise RuntimeError(_plain_apt_error(e)) from e
+            online = False
+            logger.warning('[ffprobe-install] no package lists (%s); installing from the cache', e)
+        progress('Downloading and installing FFmpeg', 'install')
+        try:
+            if online:
+                # --no-remove: fail rather than take out anything already installed.
+                _run(['apt-get', 'install', '-y', '-q', '--no-install-recommends', '--no-remove',
+                      *_APT_LOCK, '-o', cache, 'ffmpeg'], timeout=1200)
+            else:
+                _offline_ffprobe()
+        except Exception as e:
+            raise RuntimeError(_plain_apt_error(e)) from e
+    finally:
+        _drop_apt_lists()
+        shutil.rmtree(os.path.join(FFPROBE_DEBS_DIR, 'partial'), ignore_errors=True)
+    if not ffprobe_present():
+        raise RuntimeError('FFmpeg installed, but ffprobe is still missing.')

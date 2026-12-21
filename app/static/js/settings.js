@@ -1022,11 +1022,17 @@ async function runCaptureDiagnostics(drift) {
   };
   tick();
   const timer = setInterval(tick, 250);
+  let rerun = false;
   try {
     const resp = await fetch('/api/settings/fc-player/capture-diagnostics', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({drift: !!drift}),
     });
     const data = await resp.json();
+    if (resp.status === 202 && data.installing) {
+      clearInterval(timer);
+      rerun = await _waitForCaptureFfprobe(box);
+      return;
+    }
     if (!resp.ok) throw new Error(data.error || 'Capture test failed.');
     const r = data.result || {};
     const v = r.video || {}, a = r.audio || {}, d = data.dvr || {};
@@ -1052,6 +1058,63 @@ async function runCaptureDiagnostics(drift) {
   } finally {
     clearInterval(timer);
     buttons.forEach(b => { b.disabled = false; });
+    if (rerun) setTimeout(() => runCaptureDiagnostics(drift), 0);
+  }
+}
+
+// The capture test needs ffprobe, which isn't in the image: the first run installs
+// FFmpeg through the capture service. Shows each step until it finishes; true when
+// ffprobe is in and the test should run, false when the install failed or stopped
+// (the box then says why and what to do).
+async function _waitForCaptureFfprobe(box) {
+  const steps = [['check', 'Checking installed packages'], ['lists', 'Updating package lists'],
+                 ['install', 'Downloading and installing FFmpeg']];
+  box.hidden = false;
+  box.innerHTML = `<div class="capture-diag-progress">
+    <div><strong>Installing FFmpeg (one time)</strong></div>
+    <div class="help">The capture test uses ffprobe from FFmpeg, which isn't included with FastChannels. It's about 100 MB and usually takes 1 to 3 minutes. The test starts on its own when it's done.</div>
+    <ul class="capture-diag-verdicts" id="capture-ffprobe-steps"></ul>
+    <div class="help" id="capture-ffprobe-elapsed"></div></div>`;
+  const list = document.getElementById('capture-ffprobe-steps');
+  const elapsedEl = document.getElementById('capture-ffprobe-elapsed');
+  const began = Date.now();
+  let misses = 0;
+  const fail = (msg) => {
+    box.innerHTML = `<ul class="capture-diag-verdicts"><li class="capture-diag-bad">✗ ${_escapeHtml(msg)}</li></ul>
+      <div class="help">Nothing else was changed. Click a test button to try again. If it keeps failing, post this message and the FastChannels log lines that start with [ffprobe-install].</div>`;
+    return false;
+  };
+  for (;;) {
+    let t;
+    try {
+      const resp = await fetch('/api/settings/fc-player/capture-diagnostics/tools');
+      t = await resp.json();
+      misses = 0;
+    } catch (e) {
+      if (++misses >= 5) return fail('Lost contact with FastChannels while FFmpeg was installing.');
+      await new Promise(res => setTimeout(res, 3000));
+      continue;
+    }
+    if (t.present) {
+      box.innerHTML = '<ul class="capture-diag-verdicts"><li class="capture-diag-ok">✓ FFmpeg installed. Starting the test…</li></ul>';
+      await new Promise(res => setTimeout(res, 800));
+      return true;
+    }
+    if (t.state === 'failed') return fail(t.message || 'The FFmpeg install failed.');
+    if (t.state === 'idle' || t.state === 'installed') {
+      // installed without ffprobe can't happen (the installer checks); idle means the
+      // capture service restarted mid-install.
+      return fail('The FFmpeg install stopped before it finished (FastChannels may have restarted).');
+    }
+    const cur = steps.findIndex(([k]) => k === t.step);
+    list.innerHTML = steps.map(([k, label], i) => {
+      const done = cur > i, now = cur === i || (cur < 0 && i === 0);
+      return `<li class="capture-diag-${done ? 'ok' : 'note'}"${!done && !now ? ' style="opacity:.5"' : ''}>${done ? '✓' : now ? '…' : '·'} ${_escapeHtml(label)}</li>`;
+    }).join('');
+    const secs = Math.round((Date.now() - began) / 1000);
+    elapsedEl.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} elapsed. If you leave this page the install keeps going; run the test again when you're back.`;
+    if (Date.now() - began > 25 * 60 * 1000) return fail('The FFmpeg install is taking far longer than it should. Check the FastChannels log.');
+    await new Promise(res => setTimeout(res, 2000));
   }
 }
 
