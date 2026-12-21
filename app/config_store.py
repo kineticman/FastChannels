@@ -46,9 +46,12 @@ _SHORT_LOCK_ACQUIRE_TIMEOUT_S = 2
 def short_busy_timeout(ms: int = _SHORT_BUSY_TIMEOUT_MS):
     """Lower busy_timeout on the session's connection for the writes in this block.
 
-    The connection goes back to the pool on commit, but it's the same sqlite3
-    connection, so the restore in finally still lands on it (no greenlet switch
-    can happen in between: nothing here yields)."""
+    The connection goes back to the pool on commit. Usually the pool keeps it
+    open, and the restore in finally lands on it (no greenlet switch can happen
+    in between: nothing here yields). Under load, though, it can be an overflow
+    connection, which the pool closes on checkin; then there is nothing to
+    restore, since every new connection gets the default from the connect hook
+    in app/__init__.py."""
     raw = db.session.connection().connection.driver_connection
     if not isinstance(raw, sqlite3.Connection):
         yield
@@ -59,6 +62,9 @@ def short_busy_timeout(ms: int = _SHORT_BUSY_TIMEOUT_MS):
     finally:
         try:
             raw.execute(f'PRAGMA busy_timeout={_DEFAULT_BUSY_TIMEOUT_MS}')
+        except sqlite3.ProgrammingError:
+            # Closed by the pool on checkin (overflow connection): nothing to restore.
+            logger.debug('[config-store] connection closed after commit; busy_timeout restore skipped')
         except Exception:  # noqa: BLE001
             logger.warning('[config-store] could not restore busy_timeout', exc_info=True)
 
