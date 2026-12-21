@@ -9,6 +9,7 @@ from ..extensions import db
 from ..models import Source, Channel, AppSettings
 from ..scrapers import registry
 from ..gracenote_suggest import SuggestionChannel, suggest_gracenote_matches
+from ..channel_tags import is_event_channel
 from ..gracenote_map import lookup_gracenote, fetch_remote_gracenote_map, remote_map_status
 
 from .api_shared import _apply_gracenote_update, _invalidate_and_refresh_xml
@@ -98,6 +99,7 @@ def channel_gracenote_suggestions(channel_id):
         'language': ch.language,
         'category': ch.category,
         'gracenote_id': ch.gracenote_id,
+        'is_event': is_event_channel(ch),
         'gracenote_source': _gracenote_source_for(ch),
         'csv_suggestion': _csv_suggestion_for(ch),
     }

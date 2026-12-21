@@ -233,7 +233,7 @@
   // the same schedule are the right network (SD/HD/regional feeds alike).
 
   const gn = { channelId: null, currentId: '', gnSource: null, stations: [], dvrMissing: false,
-               mineCount: 0, loaded: false, seq: 0 };
+               mineCount: 0, isEvent: false, game: null, loaded: false, seq: 0 };
 
   function gnBuildStations(ch, data) {
     const byId = new Map();
@@ -343,11 +343,11 @@
       if (v === 'source') return `<div class="gn-banner info"><span class="gn-mark">i</span><div><strong>${escHtml(cur.sid)} (${name(cur)}) supplies this channel's listings,</strong> so it can't be checked against them. Other stations with the same schedule below confirm it's the right network.</div></div>`;
       if (gnVerdict(cur) === 'same') {
         const others = groups.same.length - 1;
-        return `<div class="gn-banner ok"><span class="gn-mark">✓</span><div><strong>${escHtml(cur.sid)} (${name(cur)}) is the right station.</strong> It shows the same programmes as this channel${others ? `, like ${others} other station${others === 1 ? '' : 's'} below (other feeds of the same network)` : ''}.</div></div>`;
+        return `<div class="gn-banner ok"><span class="gn-mark">✓</span><div><strong>${escHtml(cur.sid)} (${name(cur)}) is the right station.</strong> It shows the same programmes as this channel${others ? `, like ${others} other station${others === 1 ? '' : 's'} below (other feeds of the same network)` : ''}.${gnEventNote()}</div></div>`;
       }
       if (gnVerdict(cur) === 'similar') {
         return `<div class="gn-banner info"><span class="gn-mark">i</span><div><strong>${escHtml(cur.sid)} (${name(cur)}) is likely right, but can't be confirmed:</strong> ${nearText(cur).replace(/^.*? has a/, 'its guide has a')}.${best
-          ? ` ${name(best)} (${escHtml(best.sid)}) names this channel's programmes.` : ''}</div>${best ? useBtn(best) : ''}</div>`;
+          ? ` ${name(best)} (${escHtml(best.sid)}) names this channel's programmes.` : ''}${gnEventNote()}</div>${best ? useBtn(best) : ''}</div>`;
       }
       if (gnVerdict(cur) === 'differ') {
         return `<div class="gn-banner warn"><span class="gn-mark">!</span><div><strong>${escHtml(cur.sid)} (${name(cur)}) doesn't match this channel's schedule.</strong> ${best
@@ -355,18 +355,29 @@
       }
       return `<div class="gn-banner info"><span class="gn-mark">i</span><div><strong>${escHtml(cur.sid)} couldn't be checked:</strong> no guide data for it.${best ? ` ${name(best)} (${escHtml(best.sid)}) has this channel's schedule.` : ''}</div>${best ? useBtn(best) : ''}</div>`;
     }
+    if (gn.isEvent) {
+      const g = gn.game;
+      const when = g?.start ? fmtWhen({ at: g.start, on_now: new Date(g.start) <= new Date() }) : '';
+      const alt = best || near;
+      const altText = !alt ? ''
+        : best ? `${name(best)} (${escHtml(best.sid)}) also lists this event, if you'd rather use a station.`
+        : `${name(near)} (${escHtml(near.sid)}) has a ${quote(near.lookup?.schedule?.example?.theirs)} block at the time, if you'd rather use a station.`;
+      return `<div class="gn-banner ok"><span class="gn-mark">✓</span><div><strong>Keep the event listing.</strong> This is an event channel: its guide is the event itself${g?.title ? `, ${quote(g.title)} ${when}` : ''}, built by FastChannels with its sport and live details. It doesn't need a Gracenote ID.`
+        + (alt ? `<span class="gn-evnote">${altText} A station replaces the event listing with the station's own guide.</span>` : '')
+        + `</div>${alt ? useBtn(alt).replace('btn-apply-gn', 'btn-apply-gn gn-quiet') : ''}</div>`;
+    }
     if (best) return `<div class="gn-banner ok"><span class="gn-mark">✓</span><div><strong>Suggested: ${name(best)} (${escHtml(best.sid)}).</strong> ${best.lookup.schedule.compared === 1
       ? `Its guide lists the same programme ${fmtWhen(best.lookup.schedule.example)}: ${quote(best.lookup.schedule.example.theirs_sub || best.lookup.schedule.example.theirs)}.`
-      : 'It shows the same programmes as this channel.'}${gnEventNote()}</div>${useBtn(best)}</div>`;
-    if (near) return `<div class="gn-banner info"><span class="gn-mark">i</span><div><strong>Closest: ${name(near)} (${escHtml(near.sid)}).</strong> ${nearText(near)}, so it can't be confirmed.${gnEventNote()}</div>${useBtn(near)}</div>`;
+      : 'It shows the same programmes as this channel.'}</div>${useBtn(best)}</div>`;
+    if (near) return `<div class="gn-banner info"><span class="gn-mark">i</span><div><strong>Closest: ${name(near)} (${escHtml(near.sid)}).</strong> ${nearText(near)}, so it can't be confirmed.</div>${useBtn(near)}</div>`;
     return `<div class="gn-banner warn"><span class="gn-mark">!</span><div><strong>No station here has this channel's schedule.</strong> The closest names are below; search Channels DVR under another name if none is right.</div></div>`;
   }
 
   // An event channel's own listing is the game itself, built by FastChannels;
   // a Gracenote station replaces it with whatever the station's guide says.
   function gnEventNote() {
-    return xg.data?.channel?.is_event
-      ? ` <span class="gn-evnote">This is an event channel: its listing is the game itself. A station replaces that with the station's own guide.</span>` : '';
+    return gn.isEvent
+      ? ` <span class="gn-evnote">This is an event channel: without a Gracenote ID its listing is the event itself, built by FastChannels. The station replaces that with its own guide.</span>` : '';
   }
 
   function gnGroups() {
@@ -505,8 +516,8 @@
     .gn-row-act { flex: none; }
     .gn-row .btn-apply-gn { background: transparent; color: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent-soft) 45%, var(--border)); }
     .gn-row .btn-apply-gn:hover { background: color-mix(in srgb, var(--accent-bg) 60%, transparent); color: var(--text); }
-    .gn-row .btn-apply-gn.gn-quiet { color: var(--text-soft); border-color: var(--border); }
-    .gn-row .btn-apply-gn.gn-quiet:hover { background: transparent; color: var(--text); border-color: var(--text-muted); }
+    .gn-row .btn-apply-gn.gn-quiet, .gn-banner .btn-apply-gn.gn-quiet { color: var(--text-soft); background: transparent; border: 1px solid var(--border); }
+    .gn-row .btn-apply-gn.gn-quiet:hover, .gn-banner .btn-apply-gn.gn-quiet:hover { background: transparent; color: var(--text); border-color: var(--text-muted); }
     .gn-inuse { cursor: help; font-size: 0.74rem; font-weight: 700; color: var(--text-soft); white-space: nowrap; }
     .gn-evnote { display: block; margin-top: 0.3rem; color: var(--text-muted); font-size: 0.78rem; }
     .gn-foot { color: var(--text-dim); font-size: 0.72rem; line-height: 1.45; margin: 1rem 0 0; }
@@ -1123,7 +1134,9 @@
 
       Object.assign(gn, { channelId, currentId: String(ch.gracenote_id || '').trim(), gnSource: ch.gracenote_source || null,
         stations: gnBuildStations(ch, data), dvrMissing: !!data.dvr_missing, loaded: false,
-        mineCount: Array.isArray(previewData?.upcoming) ? previewData.upcoming.length : 0 });
+        mineCount: Array.isArray(previewData?.upcoming) ? previewData.upcoming.length : 0,
+        isEvent: !!(ch.is_event || xg.data?.channel?.is_event),
+        game: (Array.isArray(previewData?.upcoming) && previewData.upcoming[0]) || null });
 
       // Where the listings under "This channel" come from.
       const mineLabel = hasXml
