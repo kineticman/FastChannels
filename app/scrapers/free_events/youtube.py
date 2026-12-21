@@ -49,6 +49,11 @@ def youtube_id_from_url(url: str | None) -> str | None:
     return m.group(1) if m else None
 
 
+# yt-dlp `availability` values for streams an anonymous viewer can't watch
+# (e.g. NASASpaceflight's "Members Multiview").
+_RESTRICTED = frozenset({'subscriber_only', 'premium_only', 'needs_auth'})
+
+
 def list_streams(handle: str, limit: int = 40) -> tuple[list[dict], str | None]:
     """(flat entries, channel avatar URL) from a channel's Streams tab."""
     import yt_dlp
@@ -123,6 +128,9 @@ class YouTubeChannel(EventNetwork):
         for e in entries:
             status, title, vid = e.get('live_status'), e.get('title') or '', e['id']
             if status not in ('is_upcoming', 'is_live') or not self.wanted(title):
+                continue
+            # Channel-membership, Premium or sign-in streams don't play for us.
+            if e.get('availability') in _RESTRICTED:
                 continue
             start = None
             cached = starts.get(vid)
