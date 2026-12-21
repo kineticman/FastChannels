@@ -503,33 +503,54 @@ async function setUpAdbtuner() {
   }
 }
 
+// ADBTuner's tuners, laid out like the ah4c Tuners cards (bridge_devices.js
+// loadAh4cActivity). State comes from adbtuner._tune_activity/_hold_activity.
+const _ADBTUNER_STATE_LABELS = {
+  idle: 'Idle', starting: 'Tuning', tuning: 'Tuning', watching: 'Streaming',
+  stopping: 'Stopping', busy: 'Busy',
+};
+// The line under a tuner that has no channel to show (yet, or any more).
+const _ADBTUNER_ACTIVITY = {
+  starting: 'Starting stream…', tuning: 'Starting stream…', stopping: 'Stopping FastChannels Player…',
+};
+
+let _adbtunerTimer = null;
+let _adbtunerSeq = 0;
+
 async function loadAdbtunerStatus() {
   const grid = document.getElementById('adbtuner-tuners');
   if (!grid) return;
   const summary = document.getElementById('adbtuner-summary');
   const problem = document.getElementById('adbtuner-problem');
-  summary.textContent = 'Checking…';
-  problem.hidden = true;
-  const warn = (text) => { problem.textContent = text; problem.hidden = false; };
+  const listCount = document.getElementById('adbtuner-list-count');
+  const seq = ++_adbtunerSeq;
   let data;
   try {
     data = await (await fetch('/api/settings/adbtuner/status')).json();
   } catch (e) {
     data = {ok: false, message: "Couldn't load ADBTuner's tuners."};
   }
+  if (seq !== _adbtunerSeq) return;
   grid.replaceChildren();
+  problem.hidden = true;
+  const warn = (text) => { problem.textContent = text; problem.hidden = false; };
   if (!data.ok) {
-    summary.textContent = '';
-    warn(data.message || 'Unavailable');
+    summary.textContent = 'Unavailable';
+    const message = document.createElement('div');
+    message.className = 'fc-devices-empty';
+    message.textContent = data.message || "Couldn't load ADBTuner's tuners.";
+    grid.appendChild(message);
     return;
   }
   const tuners = data.tuners || [];
   const list = data.list;
-  let text = `${tuners.length} tuner${tuners.length === 1 ? '' : 's'}`;
-  if (list) text += ` · ${list.channel_count} channel${list.channel_count === 1 ? '' : 's'} in its FastChannels list`;
-  summary.textContent = text;
+  if (listCount) listCount.textContent = list ? ` (${list.channel_count} channel${list.channel_count === 1 ? '' : 's'})` : '';
+  summary.textContent = !tuners.length ? ''
+    : (data.in_use === null || data.in_use === undefined) ? `${tuners.length} tuner${tuners.length === 1 ? '' : 's'}`
+    : `${data.in_use} of ${tuners.length} in use`;
   if (data.list_missing) warn('The FastChannels list is gone from ADBTuner: run setup again.');
   else if (list && list.last_fetch_error) warn(`ADBTuner's last update of the list failed: ${list.last_fetch_error}`);
+  else if (tuners.length && data.in_use === null) warn("ADBTuner didn't say what its tuners are doing. Is it older than version 20260918?");
   if (!tuners.length) {
     const empty = document.createElement('div');
     empty.className = 'fc-devices-empty';
@@ -538,27 +559,58 @@ async function loadAdbtunerStatus() {
     return;
   }
   for (const t of tuners) {
+    const act = t.activity;
+    const active = !!act && act.state !== 'idle';
     const card = document.createElement('div');
-    card.className = 'fc-device';
-    card.innerHTML = '<div class="fc-device-head"><span class="fc-device-dot" aria-hidden="true"></span><div class="fc-device-ident"><div class="fc-device-name"></div><div class="fc-device-sub"></div></div></div><dl class="fc-device-facts"></dl>';
+    card.className = `fc-device ${active ? 'state-device' : ''}`;
+    card.innerHTML = '<div class="fc-device-head"><span class="fc-device-dot" aria-hidden="true"></span><div class="fc-device-ident"><div class="fc-device-name"></div><div class="fc-device-sub"></div></div><span class="fc-device-state"></span></div><dl class="fc-device-facts"></dl>';
     card.querySelector('.fc-device-name').textContent = t.name || `Tuner ${t.id}`;
-    card.querySelector('.fc-device-sub').textContent = t.device || 'No device address';
+    card.querySelector('.fc-device-sub').textContent = t.device || 'Device address unavailable';
+    card.querySelector('.fc-device-state').textContent = act ? (_ADBTUNER_STATE_LABELS[act.state] || 'Busy') : '';
     const facts = card.querySelector('.fc-device-facts');
-    for (const [label, value] of [['Encoder', t.encoder], ['Priority', t.priority]]) {
-      if (value === null || value === undefined || value === '') continue;
+    const fact = (label, text) => {
       const dt = document.createElement('dt');
       dt.textContent = label;
       const dd = document.createElement('dd');
-      dd.textContent = String(value);
+      dd.textContent = text;
       facts.append(dt, dd);
+    };
+    fact('Encoder', t.encoder || 'None set in ADBTuner.');
+    if (active) {
+      if (act.channel && act.state !== 'stopping') {
+        const name = act.number ? `${act.number} ${act.channel}` : act.channel;
+        fact('Channel', act.elapsed === null || act.elapsed === undefined ? name : `${name} · ${_ah4cElapsed(act.elapsed)}`);
+        // A channel set up in ADBTuner itself, not one of ours.
+        if (!act.fastchannels) fact('Source', act.provider ? `ADBTuner · ${act.provider}` : 'ADBTuner');
+      }
+      if (act.state === 'watching') {
+        // nothing more to say
+      } else if (act.state === 'busy') {
+        fact('Activity', act.message || 'ADBTuner is using this tuner.');
+      } else if (!act.channel || act.state === 'stopping') {
+        fact('Activity', _ADBTUNER_ACTIVITY[act.state] || act.message || 'Busy');
+      }
     }
     grid.appendChild(card);
   }
 }
 
+// Keep the tuners current while the card is on screen and the tab is visible.
+function _startAdbtunerRefresh() {
+  if (_adbtunerTimer) return;
+  _adbtunerTimer = setInterval(() => {
+    const grid = document.getElementById('adbtuner-tuners');
+    if (!grid || document.hidden || !grid.offsetParent) return;
+    loadAdbtunerStatus();
+  }, 15000);
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   const grid = document.getElementById('adbtuner-tuners');
-  if (grid && grid.dataset.load) loadAdbtunerStatus();
+  if (grid && grid.dataset.load) {
+    loadAdbtunerStatus();
+    _startAdbtunerRefresh();
+  }
 });
 
 // ah4c's "Use FastChannels Player captions" switch, read from and saved to ah4c itself.

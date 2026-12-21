@@ -25,7 +25,7 @@
     <details class="ah4c-block adbtuner-setup" {% if not adbtuner_list_id %}open{% endif %}>
       <summary>
         <span class="bridge-subhead">Setup</span>
-        {% if adbtuner_list_id %}<span class="help">Done: ADBTuner has the <strong>FastChannels Bridge</strong> list. Add a feed's <strong>ADBTuner</strong> playlist from <a href="/admin/feeds">Feeds</a> to your DVR.</span>{% endif %}
+        {% if adbtuner_list_id %}<span class="help">Done: ADBTuner has the <strong>FastChannels Bridge</strong> list<span id="adbtuner-list-count"></span>. Add a feed's <strong>ADBTuner</strong> playlist from <a href="/admin/feeds">Feeds</a> to your DVR.</span>{% endif %}
       </summary>
       <div class="field" style="max-width:640px">
         <label for="adbtuner-fastchannels-url">FastChannels address for ADBTuner</label>
@@ -42,22 +42,20 @@
       </div>
     </details>
 
-    <div class="ah4c-block">
+    <div class="ah4c-block ah4c-activity">
       <div class="fc-devices-toolbar">
-        <h3 class="bridge-subhead">Tuners</h3>
+        <h3 class="bridge-subhead">Tuners <span class="help" id="adbtuner-summary">{{ 'Checking…' if adbtuner_url and adbtuner_enabled else '' }}</span></h3>
         <div class="fc-devices-toolbar-actions">
           <a class="btn btn-secondary" id="adbtuner-open-link" target="_blank" rel="noopener noreferrer" {% if not adbtuner_url %}hidden{% endif %} href="{{ adbtuner_url }}">Open ADBTuner</a>
           <button class="btn btn-secondary" onclick="loadAdbtunerStatus()">Refresh</button>
         </div>
       </div>
-      <div class="help" id="adbtuner-summary">
-        {%- if not adbtuner_url %}Save the ADBTuner URL to see its tuners.
-        {%- elif not adbtuner_enabled %}ADBTuner is off. Turn it on, or press Refresh, to check its tuners.
-        {%- else %}Checking…{% endif -%}
-      </div>
-      <div class="help adbtuner-problem" id="adbtuner-problem" hidden></div>
       <div class="help">Install or update FastChannels Player on these sticks, and check their auto-sleep, under <a href="#settings-section-devices">Your devices</a>.</div>
-      <div class="fc-devices-grid" id="adbtuner-tuners" aria-live="polite" data-load="{{ '1' if adbtuner_url and adbtuner_enabled else '' }}"></div>
+      <div class="help adbtuner-problem" id="adbtuner-problem" hidden></div>
+      <div class="fc-devices-grid" id="adbtuner-tuners" aria-live="polite" data-load="{{ '1' if adbtuner_url and adbtuner_enabled else '' }}">
+        {%- if not adbtuner_url %}<div class="fc-devices-empty">Save the ADBTuner URL to see its tuners.</div>
+        {%- elif not adbtuner_enabled %}<div class="fc-devices-empty">ADBTuner is off. Turn it on, or press Refresh, to check its tuners.</div>{% endif -%}
+      </div>
     </div>
   </div>
 </div>
