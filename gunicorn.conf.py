@@ -130,7 +130,12 @@ _SUCCESS_SUPPRESS_RE = re.compile(
     r'|(?:GET|HEAD) /play/bein_connect/[^/ ]+/variant\.m3u8\?'
     r'|(?:GET|HEAD) /play/[^/ ]+/[^/ ]+/relay\?'
     r'|(?:GET|HEAD) /play/dash-text/'
-    r'|(?:GET|HEAD) /play/hbomax/[^/ ]+/dash\.mpd\?s=')
+    r'|(?:GET|HEAD) /play/hbomax/[^/ ]+/dash\.mpd\?s='
+    # The guide window (Find a guide) looks up every candidate station and
+    # guide each time it opens or a search is typed: never worth a line.
+    r'|GET /api/stations/[^/ ]+/now-playing[ ?]'
+    r'|GET /api/channels/\d+/(?:guide-suggestions|gracenote-suggestions|preview)[ ?]'
+    r'|GET /api/playlists/\d+/guide-matches[ ?]')
 _DASH_RE = re.compile(r'(?:GET|HEAD) /play/(amazon_prime_free|amazon_sports|cox|philo|sling|pbs|vidaa|fubo|dazn_tve|cnn_tve|hulu_live)/[^/]+/dash\.mpd')
 # DirecTV/cox use path-form license URLs (/license/<id>), while vidaa/fubo/sling use
 # query-form URLs (/license?channel_id=<id>) — matched via the separator below. Sling's
