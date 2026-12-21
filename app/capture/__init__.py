@@ -218,6 +218,37 @@ def nvidia_libs() -> list[str]:
     return sorted(set(re.findall(r'\b(libnvidia-(?:encode|ml)\.so\.1)\b', out or '')))
 
 
+def nvidia_cuda_registered() -> bool:
+    """libcuda.so.1 registered with ldconfig. NVENC loads it next to libnvidia-encode
+    (it comes with the compute capability). Report-only: detection doesn't use it."""
+    try:
+        out = subprocess.run(['/sbin/ldconfig', '-p'], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(re.search(r'\blibcuda\.so\.1\b', out or ''))
+
+
+def nvidia_driver_version() -> str:
+    """The host's NVIDIA driver version ('580.95.05'), or ''. For reports where
+    nvidia-smi is missing from the container: the kernel module's /proc file when
+    the runtime mounted it, else the versioned file name behind libnvidia-ml.so.1."""
+    try:
+        with open('/proc/driver/nvidia/version') as f:
+            m = re.search(r'Kernel Module.*?\s(\d{3,}\.\d+(?:\.\d+)?)\s', f.readline())
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    import glob
+    for g in ('/usr/lib/*-linux-gnu/libnvidia-ml.so.*', '/usr/lib64/libnvidia-ml.so.*',
+              '/usr/local/nvidia/lib*/libnvidia-ml.so.*'):
+        for p in sorted(glob.glob(g)):
+            m = re.search(r'\.so\.(\d{3,}\.\d+(?:\.\d+)?)$', os.path.realpath(p))
+            if m:
+                return m.group(1)
+    return ''
+
+
 # Where a container runtime may put NVIDIA's encode library without registering it
 # with ldconfig: Docker on Windows mounts the Windows driver store under /usr/lib/wsl.
 _NVIDIA_LIB_GLOBS = ('/usr/lib/wsl/lib/libnvidia-encode.so*', '/usr/lib/wsl/drivers/*/libnvidia-encode.so*',

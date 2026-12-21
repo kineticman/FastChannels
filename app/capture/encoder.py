@@ -19,7 +19,8 @@ from types import SimpleNamespace
 
 from . import (GPU_BITRATE_FACTOR, HOME_DIR, QUALITY_PRESETS, WSL_ADAPTER_VAR, WSL_MESA_MIN_MAJOR,
                deb_arch, docker_desktop_vm, gpu_choices, gpu_signs, no_gpu_reason, nvidia_env,
-               nvidia_lib_paths, nvidia_libs, nvidia_present, read_gpu_last_good,
+               nvidia_cuda_registered, nvidia_driver_version, nvidia_lib_paths, nvidia_libs,
+               nvidia_present, read_gpu_last_good,
                render_node, write_gpu_last_good, wsl_gpu, wsl_libs_present,
                wsl_vaapi_env)
 from . import installer
@@ -946,13 +947,18 @@ def _nvidia_facts(nv: bool, on_wsl: bool) -> list[dict]:
     on_disk = nvidia_lib_paths()
     if not nv and not on_wsl and not on_disk:
         return []
-    libs = nvidia_libs()
+    libs = nvidia_libs() + (['libcuda.so.1'] if nvidia_cuda_registered() else [])
     env = os.environ.get
+    visible = env('NVIDIA_VISIBLE_DEVICES') or 'unset'
+    # Docker's CDI path and Docker Desktop set 'void' after passing the GPU in
+    # themselves (forum #4288, #4490): say so, or it reads as the cause.
+    if visible == 'void' and nv:
+        visible += ' (normal: set by the NVIDIA runtime once it has passed the GPU in)'
     out = [_fact('NVIDIA', 'ok' if nv else 'info',
                  ('detected' if nv else 'not detected')
                  + f' · /dev/nvidiactl {"present" if os.path.exists("/dev/nvidiactl") else "missing"}'
                  + f' · libraries: {", ".join(libs) or "none"}'
-                 + f' · NVIDIA_VISIBLE_DEVICES={env("NVIDIA_VISIBLE_DEVICES") or "unset"}'
+                 + f' · NVIDIA_VISIBLE_DEVICES={visible}'
                  + f' · capabilities={env("NVIDIA_DRIVER_CAPABILITIES") or "unset"}')]
     # The encode library present on disk but not registered (Docker Desktop 4.102's
     # driver-store mount): FFmpeg only finds it through nvidia_env()'s LD_LIBRARY_PATH.
@@ -966,6 +972,12 @@ def _nvidia_facts(nv: bool, on_wsl: bool) -> list[dict]:
         name = _nvidia_smi()
         if name:
             out.append(_fact('NVIDIA card', 'info', name))
+        else:
+            # nvidia-smi isn't always passed in (forum #4490); the driver version is
+            # what installing a missing encode library on the host has to match.
+            version = nvidia_driver_version()
+            if version:
+                out.append(_fact('NVIDIA driver', 'info', f'{version} (nvidia-smi not available in the container)'))
     return out
 
 
@@ -1125,6 +1137,23 @@ def _self_help(facts: list[dict], enc: dict, setting: str, on_wsl: bool, node: s
             add('NVIDIA: the GPU was not passed in',
                 ['Install the NVIDIA Container Toolkit (Linux) or a current NVIDIA driver (Windows) and add the NVIDIA settings '
                  'to the service.'], _NVIDIA_COMPOSE_WSL if on_wsl else _NVIDIA_COMPOSE_LINUX)
+        elif (not on_wsl and os.path.exists('/dev/nvidiactl')
+              and 'libnvidia-encode.so.1' not in nvidia_libs() and not nvidia_lib_paths()):
+            # Forum #4490: the runtime passed the GPU in but had no encode library to
+            # mount, because the host driver install left it out (Ubuntu server/headless).
+            version = nvidia_driver_version()
+            add('NVIDIA: the host has no encode library',
+                ['The GPU reached the container, but the NVIDIA runtime can only pass in libraries that are installed '
+                 'on the host, and libnvidia-encode is not'
+                 + (f' (driver {version})' if version else '') + '. Ubuntu server and headless driver installs '
+                 'often leave it out.',
+                 'On an Ubuntu host, this installs the one matching your driver (if apt offers to remove any '
+                 'nvidia package, answer no and post the output). Other systems: install the NVIDIA encode '
+                 'library (NVENC) for your driver version.',
+                 'Then reboot the host and recreate the FastChannels container.'],
+                'B=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | cut -d. -f1); '
+                'S=$(dpkg -l | grep -q "nvidia-.*-$B-server" && echo -server); '
+                'sudo apt install libnvidia-encode-$B$S libnvidia-compute-$B$S')
     if node and not installer.gpu_drivers_present():
         add('GPU drivers are not installed', ['Use Reinstall on this page, wait for it to finish, then run this again.'])
     if ENCODER.get('offer_newer'):      # the same test as the button itself
