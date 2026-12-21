@@ -17,16 +17,14 @@ from __future__ import annotations
 
 import re
 import time
-import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
 from ..sports import normalize_sport
+from . import hudl_vcloud
 from .base import BaseScraper, ChannelData, ProgramData, StreamDeadError, EVENT_CHANNEL_TAG
 
 SITE = 'https://www.nsnsports.net'
 AJAX = f'{SITE}/ajax.php'
-VMAP = 'https://vcloud.hudl.com/api/broadcast/vmap/{}'
-EMBED = 'https://vcloud.hudl.com/broadcast/embed/{}'
 _UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
        '(KHTML, like Gecko) Chrome/140.0 Safari/537.36')
 
@@ -378,18 +376,4 @@ class NSNScraper(BaseScraper):
             raise StreamDeadError('NSN: broadcast not found')
         if not is_available(b):
             raise StreamDeadError('NSN: broadcast is unavailable')
-        r = self.session.get(VMAP.format(bid), timeout=20,
-                             headers={'User-Agent': _UA, 'Referer': EMBED.format(bid)})
-        r.raise_for_status()
-        try:
-            root = ET.fromstring(r.text)
-        except ET.ParseError as exc:
-            raise RuntimeError(f'NSN: unreadable player config ({exc})') from exc
-        for content in root.iter('Content'):
-            url = (content.text or '').strip()
-            if content.get('type') == 'live' and content.get('streaming') == 'true' and '.m3u8' in url:
-                return url
-        status = (b.get('status') or 'Upcoming')
-        if status.lower() == 'archived':
-            raise StreamDeadError('NSN broadcast has ended')
-        raise RuntimeError(f'NSN: no live stream yet ({status})')
+        return hudl_vcloud.live_url(self.session, bid, 'NSN', status=b.get('status'))
