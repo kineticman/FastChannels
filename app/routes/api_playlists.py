@@ -204,7 +204,12 @@ def preview_playlist():
             guide = (_imported_guide_stats(source) if cfg.get('epg_url')
                      else {'checked': False, 'matched': None, 'error': None})
             guide['url_detected'] = snapshot.get('guide_url_detected') or ''
-            extras = [{'url': url, 'checked': False, 'channels': None, 'error': None}
+            # Each additional guide's channel count as the last import read it.
+            from ..guide_match import extra_guides
+            read = {g['url']: g['channels'] for g in extra_guides(source)}
+            extras = [{'url': url, 'checked': read.get(url) is not None,
+                       'channels': len(read[url]) if read.get(url) is not None else None,
+                       'error': None, 'from_import': True}
                       for url in cfg.get('extra_epg_urls') or []]
             return _preview_response(snapshot, guide, saved_groups, snapshot.get('checked_at'), extras)
 

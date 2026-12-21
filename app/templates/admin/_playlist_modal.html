@@ -1,145 +1,337 @@
   <!-- Add / edit a user playlist (M3U + optional XMLTV guide). Included by sources.html. -->
   <style>
-    #playlist-modal .pl-label {
-      display: block; font-size: 0.74rem; font-weight: 700; color: var(--text-soft);
-      text-transform: uppercase; letter-spacing: .04em; margin-bottom: .35rem;
+    /* ── Add / edit playlist dialog ─────────────────────────────────────── */
+    #playlist-modal .pl-box {
+      width: 760px; max-width: 96vw; max-height: 92vh; padding: 0; overflow: hidden;
+      display: flex; flex-direction: column; box-shadow: 0 24px 60px rgba(0,0,0,.35);
     }
+    #playlist-modal .pl-head {
+      display: flex; align-items: center; gap: .85rem; padding: 1.1rem 1.4rem 1rem;
+      border-bottom: 1px solid var(--border); flex: none;
+      background: linear-gradient(180deg, color-mix(in srgb, var(--accent-bg) 55%, var(--surface)), var(--surface));
+    }
+    #playlist-modal .pl-head-icon {
+      width: 2.4rem; height: 2.4rem; border-radius: 10px; flex: none; display: grid; place-items: center;
+      background: var(--accent-bg); color: var(--accent-soft); border: 1px solid var(--accent-border);
+    }
+    #playlist-modal .pl-head-icon svg { width: 1.25rem; height: 1.25rem; }
+    #playlist-modal .pl-head h2 { font-size: 1.08rem; font-weight: 700; margin: 0; color: var(--text); }
+    #playlist-modal .pl-sub { font-size: .8rem; color: var(--text-soft); margin-top: .15rem; }
+    #playlist-modal .pl-x {
+      margin-left: auto; background: none; border: 1px solid transparent; color: var(--text-muted);
+      font-size: 1.35rem; line-height: 1; width: 2rem; height: 2rem; border-radius: 8px; cursor: pointer;
+    }
+    #playlist-modal .pl-x:hover { color: var(--text); border-color: var(--border); background: var(--bg); }
+    #playlist-modal .pl-body, #playlist-modal .pl-groups { scrollbar-width: thin; scrollbar-color: var(--border-strong, var(--border)) transparent; }
+    #playlist-modal .pl-body { flex: 1; overflow-y: auto; padding: 1.1rem 1.4rem 1.3rem; display: flex; flex-direction: column; gap: .9rem; }
+    #playlist-modal .pl-foot {
+      flex: none; display: flex; align-items: center; gap: .6rem; padding: .85rem 1.4rem;
+      border-top: 1px solid var(--border); background: var(--surface);
+    }
+    #playlist-modal .pl-foot .pl-status { flex: 1; margin: 0; }
+    #playlist-modal .pl-foot .btn { padding: .5rem 1.1rem; font-size: .84rem; font-weight: 600; }
+
+    /* Cards */
+    #playlist-modal .pl-card { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 1rem 1.1rem 1.05rem; }
+    #playlist-modal .pl-card-head { display: flex; align-items: center; gap: .65rem; margin-bottom: .9rem; }
+    #playlist-modal .pl-card-icon {
+      width: 1.75rem; height: 1.75rem; border-radius: 8px; display: grid; place-items: center; flex: none;
+      background: var(--surface); border: 1px solid var(--border); color: var(--accent-soft);
+    }
+    #playlist-modal .pl-card-icon svg { width: 1rem; height: 1rem; }
+    #playlist-modal .pl-card-head h3 { font-size: .92rem; font-weight: 700; margin: 0; color: var(--text); }
+    #playlist-modal .pl-card-head p { font-size: .76rem; color: var(--text-muted); margin: .05rem 0 0; }
+    #playlist-modal .pl-card-head .pl-card-aside { margin-left: auto; }
+
+    /* Fields */
+    #playlist-modal .pl-field { margin-bottom: .85rem; }
+    #playlist-modal .pl-field:last-child { margin-bottom: 0; }
+    #playlist-modal .pl-label { display: flex; align-items: baseline; gap: .4rem; font-size: .8rem; font-weight: 600; color: var(--text-subtle); margin-bottom: .35rem; }
+    #playlist-modal .pl-label .pl-opt { font-weight: 400; color: var(--text-muted); font-size: .74rem; }
+    #playlist-modal .pl-req { color: var(--danger); }
     #playlist-modal .pl-input {
-      width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
-      padding: .5rem .7rem; color: var(--text); font-size: .84rem; outline: none; box-sizing: border-box;
+      width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      padding: .55rem .75rem; color: var(--text); font-size: .85rem; outline: none; box-sizing: border-box;
+      transition: border-color .15s, box-shadow .15s;
     }
-    #playlist-modal .pl-input:focus { border-color: var(--accent-strong); }
-    #playlist-modal .pl-field { margin-bottom: 1rem; }
-    #playlist-modal .pl-help { font-size: .74rem; color: var(--text-muted); margin-top: .3rem; line-height: 1.4; }
-    #playlist-modal .pl-status { font-size: .8rem; min-height: 1.1rem; margin: .5rem 0; }
+    #playlist-modal .pl-input.pl-url { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .78rem; }
+    #playlist-modal .pl-input:focus { border-color: var(--accent-strong); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-strong) 22%, transparent); }
+    #playlist-modal .pl-help { font-size: .74rem; color: var(--text-muted); margin-top: .35rem; line-height: 1.45; }
+    #playlist-modal .pl-help code, #playlist-modal .pl-legend code { font-size: .7rem; background: var(--surface); padding: .05rem .3rem; border-radius: 4px; }
+    #playlist-modal .pl-row { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+    #playlist-modal .pl-link { background: none; border: none; color: var(--accent-soft); cursor: pointer; font-size: .76rem; padding: 0; }
+    #playlist-modal .pl-link:hover { text-decoration: underline; }
+    #playlist-modal .pl-status { font-size: .8rem; min-height: 1.1rem; color: var(--text-soft); }
     #playlist-modal .pl-status.error { color: var(--danger); }
-    #playlist-modal .pl-facts { font-size: .82rem; line-height: 1.6; margin-bottom: .9rem; }
     #playlist-modal .pl-warn { color: var(--warning-soft); }
-    #playlist-modal .pl-groups {
-      max-height: 340px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px;
-      background: var(--bg);
+
+    /* Additional guides */
+    #playlist-modal .pl-extra-row { display: flex; gap: .45rem; align-items: center; margin-bottom: .45rem; }
+    #playlist-modal .pl-extra-row .pl-input { flex: 1; }
+    #playlist-modal .pl-extra-num {
+      flex: none; width: 1.4rem; height: 1.4rem; border-radius: 50%; display: grid; place-items: center;
+      font-size: .68rem; font-weight: 700; background: var(--surface); border: 1px solid var(--border); color: var(--text-soft);
     }
-    /* name | channels | type | when missing — fixed tracks so every row lines up */
+    #playlist-modal .pl-used {
+      flex: none; font-size: .7rem; font-weight: 600; padding: .18rem .5rem; border-radius: 999px; white-space: nowrap;
+      background: var(--success-bg-2); color: var(--success-soft); cursor: help;
+    }
+    #playlist-modal .pl-icon-btn {
+      flex: none; width: 1.9rem; height: 1.9rem; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--text-muted); cursor: pointer; font-size: 1rem; line-height: 1;
+    }
+    #playlist-modal .pl-icon-btn:hover { color: var(--danger); border-color: var(--danger-border-soft, var(--danger)); }
+    #playlist-modal .pl-add-btn {
+      width: 100%; background: none; border: 1px dashed var(--border); border-radius: 8px; color: var(--accent-soft);
+      padding: .45rem; font-size: .8rem; cursor: pointer;
+    }
+    #playlist-modal .pl-add-btn:hover { border-color: var(--accent-soft); background: color-mix(in srgb, var(--accent-bg) 45%, transparent); }
+
+    /* Switch */
+    #playlist-modal .pl-switch-row {
+      display: flex; align-items: center; gap: 1rem; padding: .7rem .8rem; border-radius: 10px; cursor: pointer;
+      background: var(--surface); border: 1px solid var(--border); margin-top: .9rem;
+    }
+    #playlist-modal .pl-switch-row strong { font-size: .83rem; color: var(--text); font-weight: 600; display: block; }
+    #playlist-modal .pl-switch-row .pl-help { margin-top: .1rem; }
+    #playlist-modal .pl-switch { position: relative; flex: none; margin-left: auto; width: 2.4rem; height: 1.35rem; }
+    #playlist-modal .pl-switch input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+    #playlist-modal .pl-switch i {
+      position: absolute; inset: 0; border-radius: 999px; background: var(--surface-4, var(--border)); border: 1px solid var(--border);
+      transition: background .15s; pointer-events: none;
+    }
+    #playlist-modal .pl-switch i::after {
+      content: ""; position: absolute; top: 50%; left: .15rem; width: 1rem; height: 1rem; border-radius: 50%;
+      background: #fff; transform: translateY(-50%); transition: left .15s; box-shadow: 0 1px 3px rgba(0,0,0,.3);
+    }
+    #playlist-modal .pl-switch input:checked + i { background: var(--accent-strong); border-color: var(--accent-strong); }
+    #playlist-modal .pl-switch input:checked + i::after { left: calc(100% - 1.15rem); }
+    #playlist-modal .pl-switch input:focus-visible + i { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-strong) 30%, transparent); }
+
+    /* Check bar */
+    #playlist-modal .pl-checkbar { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; }
+    #playlist-modal .pl-check-btn {
+      display: inline-flex; align-items: center; gap: .45rem; padding: .5rem 1rem; border-radius: 8px; cursor: pointer;
+      background: var(--accent-bg); color: var(--accent-soft); border: 1px solid var(--accent-border); font-size: .83rem; font-weight: 600;
+    }
+    #playlist-modal .pl-check-btn:hover:not(:disabled) { background: var(--accent-strong); color: #fff; border-color: var(--accent-strong); }
+    #playlist-modal .pl-check-btn:disabled { opacity: .55; cursor: progress; }
+    #playlist-modal .pl-check-btn svg { width: .95rem; height: .95rem; }
+    #playlist-modal .pl-check-btn.pl-busy svg { animation: pl-spin .9s linear infinite; }
+    #playlist-modal .pl-check-btn.pl-attn { background: var(--accent-strong); color: #fff; border-color: var(--accent-strong); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-strong) 25%, transparent); }
+    @keyframes pl-spin { to { transform: rotate(360deg); } }
+    #playlist-modal .pl-check-note { font-size: .78rem; color: var(--text-muted); flex: 1; min-width: 12rem; }
+    #playlist-modal .pl-check-note.error { color: var(--danger); }
+
+    /* Summary tiles */
+    #playlist-modal .pl-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: .6rem; }
+    #playlist-modal .pl-tile { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: .7rem .8rem; min-width: 0; }
+    #playlist-modal .pl-tile-k { font-size: .68rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #playlist-modal .pl-tile-v { font-size: 1.35rem; font-weight: 700; color: var(--text); margin-top: .15rem; font-variant-numeric: tabular-nums; }
+    #playlist-modal .pl-tile-v small { font-size: .8rem; font-weight: 500; color: var(--text-muted); }
+    #playlist-modal .pl-tile-s { font-size: .72rem; color: var(--text-soft); margin-top: .1rem; line-height: 1.35; }
+    #playlist-modal .pl-tile.warn { border-color: var(--warning-bg-2); }
+    #playlist-modal .pl-tile.warn .pl-tile-v { color: var(--warning-soft); }
+    #playlist-modal .pl-meter { height: 4px; border-radius: 999px; background: var(--surface); margin-top: .4rem; overflow: hidden; }
+    #playlist-modal .pl-meter i { display: block; height: 100%; border-radius: inherit; background: var(--success); }
+    #playlist-modal .pl-meter.mid i { background: var(--warning); }
+    #playlist-modal .pl-meter.low i { background: var(--danger); }
+    #playlist-modal .pl-notes { display: flex; flex-direction: column; gap: .4rem; margin-top: .6rem; }
+    #playlist-modal .pl-note { font-size: .78rem; line-height: 1.45; padding: .5rem .7rem; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text-soft); }
+    #playlist-modal .pl-note.warn { background: var(--warning-panel, var(--bg)); border-color: var(--warning-bg-2); color: var(--warning-soft); }
+    #playlist-modal .pl-note.info { background: color-mix(in srgb, var(--accent-bg) 50%, var(--bg)); border-color: var(--accent-border); color: var(--accent-soft); }
+
+    /* Groups */
+    #playlist-modal .pl-group-tools { display: flex; align-items: center; gap: .6rem; margin-bottom: .55rem; flex-wrap: wrap; }
+    #playlist-modal .pl-group-filter { flex: 1; min-width: 10rem; padding: .4rem .65rem; font-size: .8rem; }
+    #playlist-modal .pl-group-tools .pl-sel-links { font-size: .76rem; color: var(--text-muted); white-space: nowrap; }
+    #playlist-modal .pl-groups { max-height: 360px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
     #playlist-modal .pl-group-head, #playlist-modal .pl-group-row {
-      display: grid; grid-template-columns: minmax(0, 1fr) 3rem 5.25rem 8.5rem;
-      align-items: center; gap: .65rem; padding: .45rem .7rem;
+      display: grid; grid-template-columns: minmax(0, 1fr) 4.2rem 8rem 10.4rem; align-items: center; gap: .7rem; padding: .5rem .75rem;
     }
     #playlist-modal .pl-group-head {
-      position: sticky; top: 0; z-index: 1; background: var(--surface); border-bottom: 1px solid var(--border);
-      font-size: .66rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em;
-      padding-top: .35rem; padding-bottom: .35rem;
+      position: sticky; top: 0; z-index: 1; background: var(--surface-2, var(--surface)); border-bottom: 1px solid var(--border);
+      font-size: .66rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: .05em; padding-top: .4rem; padding-bottom: .4rem;
     }
+    #playlist-modal .pl-group-row { border-left: 3px solid transparent; transition: background .12s; }
     #playlist-modal .pl-group-row + .pl-group-row { border-top: 1px solid var(--border); }
-    #playlist-modal .pl-group-row label { display: flex; align-items: flex-start; gap: .5rem; font-size: .82rem; cursor: pointer; min-width: 0; }
-    #playlist-modal .pl-group-row label input { margin-top: .15rem; flex: none; }
+    #playlist-modal .pl-group-row:hover { background: color-mix(in srgb, var(--accent-bg) 30%, transparent); }
+    #playlist-modal .pl-group-row.is-event { border-left-color: var(--purple, var(--accent-soft)); }
+    #playlist-modal .pl-group-row.is-off .pl-group-name, #playlist-modal .pl-group-row.is-off .pl-count { opacity: .5; }
+    #playlist-modal .pl-group-row label { display: flex; align-items: flex-start; gap: .55rem; font-size: .83rem; cursor: pointer; min-width: 0; color: var(--text); }
+    #playlist-modal .pl-group-row label input { margin-top: .18rem; flex: none; accent-color: var(--accent-strong); }
     #playlist-modal .pl-group-name { min-width: 0; overflow-wrap: anywhere; }
-    #playlist-modal .pl-absent { display: block; font-size: .72rem; color: var(--warning-soft); margin-top: .1rem; }
-    #playlist-modal .pl-absent .pl-link { margin-left: .4rem; font-size: .72rem; }
+    #playlist-modal .pl-absent {
+      display: inline-flex; align-items: center; gap: .35rem; font-size: .68rem; color: var(--warning-soft); margin-top: .2rem;
+      background: color-mix(in srgb, var(--warning-bg) 60%, transparent); padding: .05rem .45rem; border-radius: 999px;
+    }
+    #playlist-modal .pl-absent .pl-link { font-size: .68rem; }
     #playlist-modal .pl-group-row.pl-removed .pl-group-name > :not(.pl-absent),
     #playlist-modal .pl-group-row.pl-removed .pl-count { text-decoration: line-through; opacity: .55; }
-    #playlist-modal .pl-group-row.pl-removed select,
+    #playlist-modal .pl-group-row.pl-removed .pl-seg,
     #playlist-modal .pl-group-row.pl-removed .pl-miss-cell { opacity: .4; pointer-events: none; }
     #playlist-modal .pl-col-num { text-align: right; font-variant-numeric: tabular-nums; }
-    #playlist-modal .pl-groups .pl-count { color: var(--text-muted); font-size: .78rem; }
-    #playlist-modal .pl-group-type, #playlist-modal .pl-event-limit, #playlist-modal .pl-linear-limit { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: .3rem; font-size: .78rem; }
-    #playlist-modal .pl-group-type { width: 100%; }
-    #playlist-modal .pl-event-limit, #playlist-modal .pl-linear-limit { width: 3.25rem; }
-    #playlist-modal .pl-miss { display: flex; align-items: center; justify-content: space-between; gap: .4rem; font-size: .76rem; color: var(--text-soft); white-space: nowrap; }
-    @media (max-width: 560px) {
-      #playlist-modal .pl-group-head { display: none; }
-      #playlist-modal .pl-group-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: .4rem; }
-      #playlist-modal .pl-group-row label { grid-column: 1; }
-      #playlist-modal .pl-group-row .pl-count { grid-column: 2; }
-      #playlist-modal .pl-group-row .pl-group-type { grid-column: 1; width: 6rem; margin-left: 1.45rem; }
-      #playlist-modal .pl-group-row .pl-miss-cell { grid-column: 2; }
+    #playlist-modal .pl-groups .pl-count { color: var(--text-soft); font-size: .78rem; }
+    #playlist-modal .pl-seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; width: 100%; }
+    #playlist-modal .pl-seg button {
+      flex: 1; background: none; border: none; border-radius: 6px; padding: .25rem .3rem; font-size: .74rem; font-weight: 600;
+      color: var(--text-muted); cursor: pointer;
     }
-    #playlist-modal .pl-row { display: flex; gap: .75rem; flex-wrap: wrap; }
-    #playlist-modal .pl-row > div { flex: 1 1 8rem; }
-    #playlist-modal .pl-radio { display: flex; align-items: flex-start; gap: .5rem; font-size: .82rem; padding: .2rem 0; cursor: pointer; }
-    #playlist-modal .pl-extra-row { display: flex; gap: .5rem; align-items: center; margin-bottom: .35rem; }
-    #playlist-modal .pl-extra-row .pl-input { flex: 1; }
-    #playlist-modal .pl-link { background: none; border: none; color: var(--accent-soft); cursor: pointer; font-size: .76rem; padding: 0; }
+    #playlist-modal .pl-seg button:hover { color: var(--text); }
+    #playlist-modal .pl-seg button.on[data-type="linear"] { background: var(--accent-bg); color: var(--accent-soft); }
+    #playlist-modal .pl-seg button.on[data-type="event"] { background: var(--purple-bg, var(--accent-bg)); color: var(--purple-soft, var(--accent-soft)); }
+    #playlist-modal .pl-miss { display: flex; align-items: center; gap: .35rem; font-size: .74rem; color: var(--text-soft); white-space: nowrap; }
+    #playlist-modal .pl-event-limit, #playlist-modal .pl-linear-limit {
+      width: 2.9rem; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: .25rem .3rem; font-size: .78rem; text-align: center;
+    }
+    #playlist-modal .pl-miss .pl-never { color: var(--text-muted); font-style: italic; }
+    #playlist-modal .pl-group-foot { display: flex; justify-content: space-between; gap: .6rem; margin-top: .5rem; flex-wrap: wrap; }
+    #playlist-modal #pl-selected-count { margin: 0; font-size: .78rem; color: var(--text-soft); }
+    #playlist-modal #pl-selected-count.pl-warn { color: var(--warning-soft); }
+    #playlist-modal .pl-legend { margin-top: .6rem; font-size: .76rem; color: var(--text-soft); }
+    #playlist-modal .pl-legend summary { cursor: pointer; color: var(--accent-soft); width: fit-content; }
+    #playlist-modal .pl-legend-body { display: grid; grid-template-columns: auto 1fr; gap: .35rem .7rem; margin-top: .5rem; padding: .7rem .8rem; background: var(--surface); border-radius: 8px; line-height: 1.45; }
+    #playlist-modal .pl-legend-body b { color: var(--text); }
+    #playlist-modal .pl-legend-body .full { grid-column: 1 / -1; color: var(--text-muted); }
+
+    /* When imported (add only) */
+    #playlist-modal .pl-choice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+    #playlist-modal .pl-choice {
+      display: flex; gap: .55rem; align-items: flex-start; padding: .7rem .8rem; border-radius: 10px; cursor: pointer;
+      border: 1px solid var(--border); background: var(--surface); font-size: .82rem; color: var(--text);
+    }
+    #playlist-modal .pl-choice:has(input:checked) { border-color: var(--accent-strong); background: color-mix(in srgb, var(--accent-bg) 55%, var(--surface)); }
+    #playlist-modal .pl-choice input { margin-top: .15rem; accent-color: var(--accent-strong); }
+    #playlist-modal .pl-choice strong { display: block; font-weight: 600; }
+
+    @media (max-width: 620px) {
+      #playlist-modal .pl-body { padding: .9rem; }
+      #playlist-modal .pl-head, #playlist-modal .pl-foot { padding-left: .9rem; padding-right: .9rem; }
+      #playlist-modal .pl-group-head { display: none; }
+      #playlist-modal .pl-group-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: .45rem; }
+      #playlist-modal .pl-group-row .pl-seg { grid-column: 1; width: 9rem; margin-left: 1.5rem; }
+      #playlist-modal .pl-group-row .pl-miss-cell { grid-column: 2; }
+      #playlist-modal .pl-row, #playlist-modal .pl-choice-grid { grid-template-columns: 1fr; }
+    }
   </style>
 
   <div class="modal-overlay" id="playlist-modal" onclick="closePlaylistModal(event)">
-    <div class="modal-box" style="width:580px;max-width:95vw;max-height:90vh;overflow-y:auto;padding:1.5rem 1.75rem;">
-      <h2 id="pl-title" style="font-size:1.05rem;font-weight:700;margin-bottom:1.1rem;">Add Playlist</h2>
+    <div class="modal-box pl-box" role="dialog" aria-modal="true" aria-labelledby="pl-title">
+      <header class="pl-head">
+        <div class="pl-head-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h11M4 12h11M4 18h7"/><path d="M17 15.5v-9l4 2"/><circle cx="15.5" cy="17.5" r="2"/></svg>
+        </div>
+        <div>
+          <h2 id="pl-title">Add playlist</h2>
+          <div class="pl-sub" id="pl-sub">Import channels from an M3U playlist, with XMLTV guides for their listings.</div>
+        </div>
+        <button type="button" class="pl-x" onclick="closePlaylistModal()" aria-label="Close">×</button>
+      </header>
 
-      <div class="pl-field">
-        <label class="pl-label" for="pl-name">Name <span style="color:var(--danger)">*</span></label>
-        <input id="pl-name" class="pl-input" type="text" maxlength="100" placeholder="e.g. AU/NZ Freeview">
-        <div class="pl-help" id="pl-name-help">Shown in the source list and feeds. The name you pick now also becomes part of these channels' permanent guide IDs.</div>
-      </div>
+      <div class="pl-body">
+        <section class="pl-card">
+          <div class="pl-card-head">
+            <span class="pl-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg></span>
+            <div><h3>Playlist</h3><p>What it's called and where its channels come from</p></div>
+          </div>
+          <div class="pl-field">
+            <label class="pl-label" for="pl-name">Name <span class="pl-req">*</span></label>
+            <input id="pl-name" class="pl-input" type="text" maxlength="100" placeholder="e.g. AU/NZ Freeview" autocomplete="off">
+            <div class="pl-help" id="pl-name-help">Shown in the source list and feeds. The name you pick now also becomes part of these channels' permanent guide IDs.</div>
+          </div>
+          <div class="pl-field">
+            <label class="pl-label" for="pl-m3u">Playlist URL <span class="pl-opt">M3U</span> <span class="pl-req">*</span></label>
+            <input id="pl-m3u" class="pl-input pl-url" type="text" placeholder="https://example.com/playlist.m3u8" oninput="_plInvalidatePreview()" autocomplete="off" spellcheck="false">
+          </div>
+        </section>
 
-      <div class="pl-field">
-        <label class="pl-label" for="pl-m3u">Playlist URL (M3U) <span style="color:var(--danger)">*</span></label>
-        <input id="pl-m3u" class="pl-input" type="text" placeholder="https://example.com/playlist.m3u8" oninput="_plInvalidatePreview()">
-      </div>
-
-      <div class="pl-field">
-        <label class="pl-label" for="pl-epg">Guide URL (XMLTV)</label>
-        <input id="pl-epg" class="pl-input" type="text" placeholder="https://example.com/epg.xml.gz  (optional)" oninput="_plInvalidatePreview()">
-        <div class="pl-help">Optional. Plain or gzipped XMLTV. Channels are matched to it by their <code>tvg-id</code>.</div>
-      </div>
-
-      <div class="pl-field">
-        <label class="pl-label">Additional guides (XMLTV)</label>
-        <div id="pl-extra-guides"></div>
-        <button type="button" class="pl-link" id="pl-add-extra" onclick="_plAddExtraGuide('', true)">+ Add a guide</button>
-        <div class="pl-help">Optional, up to 3. For channels the main guide covers poorly. These aren't matched to the playlist on their own: after the next import, open a channel's 🔍 on the Channels page and pick its match on the <strong>XMLTV guides</strong> tab (or match them all at once from there).</div>
-      </div>
-
-      <div class="pl-field">
-        <label class="pl-radio"><input id="pl-fill-missing-epg" type="checkbox" checked onchange="_plOnFillMissingEpgChanged()">
-          <span>Fill missing guide data<br><span class="pl-help">Show repeating guide blocks for channels with no programmes. Turn off to leave their guide empty.</span></span></label>
-      </div>
-
-      <button class="btn btn-run btn-sm" id="pl-check-btn" type="button" onclick="checkPlaylist()">Check playlist</button>
-      <div class="pl-status" id="pl-status"></div>
-
-      <div id="pl-result" style="display:none">
-        <div class="pl-facts" id="pl-facts"></div>
-
-        <div class="pl-field">
-          <label class="pl-label">Groups to import
-            <span style="text-transform:none;font-weight:400;letter-spacing:0;margin-left:.5rem;">
-              <button type="button" class="pl-link" onclick="_plSetAllGroups(true)">all</button> ·
-              <button type="button" class="pl-link" onclick="_plSetAllGroups(false)">none</button>
-            </span>
+        <section class="pl-card">
+          <div class="pl-card-head">
+            <span class="pl-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="16" rx="2"/><path d="M8 2.5v4M16 2.5v4M3 10h18M7.5 14h3M13.5 14h3M7.5 17.5h3"/></svg></span>
+            <div><h3>Guides</h3><p>Where the channels' listings come from</p></div>
+          </div>
+          <div class="pl-field">
+            <label class="pl-label" for="pl-epg">Main guide <span class="pl-opt">XMLTV · optional</span></label>
+            <input id="pl-epg" class="pl-input pl-url" type="text" placeholder="https://example.com/epg.xml.gz" oninput="_plInvalidatePreview()" autocomplete="off" spellcheck="false">
+            <div class="pl-help">Plain or gzipped. Channels are matched to it by their <code>tvg-id</code>.</div>
+          </div>
+          <div class="pl-field">
+            <label class="pl-label">Additional guides <span class="pl-opt">up to 3 · optional</span></label>
+            <div id="pl-extra-guides"></div>
+            <button type="button" class="pl-add-btn" id="pl-add-extra" onclick="_plAddExtraGuide('', true)">＋ Add a guide for channels the main guide covers poorly</button>
+            <div class="pl-help">These aren't matched on their own. After the next import, pick a channel's match on the Channels page: 🔍 → <strong>XMLTV guides</strong>, one at a time or all at once.</div>
+          </div>
+          <label class="pl-switch-row" for="pl-fill-missing-epg">
+            <span><strong>Fill missing guide data</strong><span class="pl-help">Repeating guide blocks for channels with no programmes. Off leaves their guide empty.</span></span>
+            <span class="pl-switch"><input id="pl-fill-missing-epg" type="checkbox" checked onchange="_plOnFillMissingEpgChanged()"><i></i></span>
           </label>
-          <div class="pl-groups" id="pl-groups"></div>
-          <div class="pl-help" id="pl-selected-count"></div>
-          <div class="pl-help"><strong>Linear:</strong> disable a channel missing from 0–30 imports in a row (0 = never); it stays disabled if it returns.<br>
-            <strong>Event:</strong> hide after one missed import, delete after 1–30.<br>
-            Pinned channels are exempt, suspicious partial imports are ignored, and a group's rule is kept while it's temporarily absent.</div>
+        </section>
+
+        <div class="pl-checkbar">
+          <button class="pl-check-btn" id="pl-check-btn" type="button" onclick="checkPlaylist()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
+            <span>Check playlist</span>
+          </button>
+          <span class="pl-check-note" id="pl-check-note">Reads the playlist and its guides, so you can pick which groups to import.</span>
         </div>
 
-        <div class="pl-field pl-row">
-          <div>
-            <label class="pl-label" for="pl-lang">Language</label>
-            <input id="pl-lang" class="pl-input" type="text" maxlength="3" value="en">
-          </div>
-          <div>
-            <label class="pl-label" for="pl-country">Country</label>
-            <input id="pl-country" class="pl-input" type="text" maxlength="2" value="US">
-          </div>
-          <div class="pl-help" style="flex:1 1 100%;margin-top:0">Used for channels that don't declare their own (<code>tvg-language</code> / <code>tvg-country</code>). Two-letter codes, e.g. <code>en</code> and <code>AU</code>.</div>
+        <div id="pl-result" style="display:none">
+          <div class="pl-facts" id="pl-facts"></div>
+
+          <section class="pl-card" style="margin-top:.9rem">
+            <div class="pl-card-head">
+              <span class="pl-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg></span>
+              <div><h3>Groups</h3><p>Which groups to import, and what happens when a channel disappears</p></div>
+            </div>
+            <div class="pl-group-tools">
+              <input id="pl-group-filter" class="pl-input pl-group-filter" type="search" placeholder="Filter groups…" oninput="_plFilterGroups()" autocomplete="off" style="display:none">
+              <span class="pl-sel-links">Select <button type="button" class="pl-link" onclick="_plSetAllGroups(true)">all</button> · <button type="button" class="pl-link" onclick="_plSetAllGroups(false)">none</button></span>
+            </div>
+            <div class="pl-groups" id="pl-groups"></div>
+            <div class="pl-group-foot"><div class="pl-help" id="pl-selected-count"></div></div>
+            <details class="pl-legend">
+              <summary>How Linear and Event groups work</summary>
+              <div class="pl-legend-body">
+                <b>Linear</b><span>Round-the-clock channels. One missing from the set number of imports in a row is disabled (0 = never), and stays disabled if it comes back.</span>
+                <b>Event</b><span>One-off games and shows. Hidden after one missed import, deleted after the set number. They get a game listing in the guide.</span>
+                <span class="full">Pinned channels are exempt, imports that look partial are ignored, and a group's rule is kept while it's temporarily missing from the playlist.</span>
+              </div>
+            </details>
+          </section>
+
+          <section class="pl-card" style="margin-top:.9rem" id="pl-enter-field">
+            <div class="pl-card-head">
+              <span class="pl-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+              <div><h3>When imported</h3><p>Channels the playlist adds later always go to review</p></div>
+            </div>
+            <div class="pl-choice-grid">
+              <label class="pl-choice"><input type="radio" name="pl-enter" value="enable">
+                <span><strong>Enable all channels now</strong><span class="pl-help">They go straight into your feeds.</span></span></label>
+              <label class="pl-choice"><input type="radio" name="pl-enter" value="review">
+                <span><strong>Send to review</strong><span class="pl-help">Held out of feeds until you approve them in Channels → Needs review.</span></span></label>
+            </div>
+          </section>
         </div>
 
-        <div class="pl-field" id="pl-enter-field">
-          <label class="pl-label">When imported</label>
-          <label class="pl-radio"><input type="radio" name="pl-enter" value="enable">
-            <span>Enable all channels now<br><span class="pl-help">They go straight into your feeds.</span></span></label>
-          <label class="pl-radio"><input type="radio" name="pl-enter" value="review">
-            <span>Send to review<br><span class="pl-help">Held out of every feed until you approve them in Channels → Needs review.</span></span></label>
-          <div class="pl-help">Either way, channels the playlist adds later are sent to review. You can change that under the source's "New channels" setting.</div>
-        </div>
+        <section class="pl-card">
+          <div class="pl-card-head">
+            <span class="pl-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></span>
+            <div><h3>Defaults</h3><p>For channels that don't declare <code>tvg-language</code> or <code>tvg-country</code></p></div>
+          </div>
+          <div class="pl-row">
+            <div><label class="pl-label" for="pl-lang">Language <span class="pl-opt">e.g. en</span></label>
+              <input id="pl-lang" class="pl-input" type="text" maxlength="3" value="en" autocomplete="off"></div>
+            <div><label class="pl-label" for="pl-country">Country <span class="pl-opt">e.g. US, AU</span></label>
+              <input id="pl-country" class="pl-input" type="text" maxlength="2" value="US" autocomplete="off"></div>
+          </div>
+        </section>
       </div>
 
-      <div class="modal-actions" style="display:flex;justify-content:flex-end;gap:.5rem;margin-top:1.1rem;">
+      <footer class="pl-foot">
+        <div class="pl-status" id="pl-status"></div>
         <button class="btn btn-cancel" type="button" onclick="closePlaylistModal()">Cancel</button>
         <button class="btn btn-run" id="pl-save-btn" type="button" onclick="savePlaylist()" disabled>Add playlist</button>
-      </div>
+      </footer>
     </div>
   </div>
 
@@ -160,11 +352,27 @@
       el.className = 'pl-status' + (isError ? ' error' : '');
     }
 
+    // The note beside "Check playlist": progress, where the groups came from, or a check error.
+    function _plSetCheckNote(text, isError) {
+      const el = _plEl('pl-check-note');
+      el.textContent = text || '';
+      el.className = 'pl-check-note' + (isError ? ' error' : '');
+    }
+
     // Editing a URL makes the group list on screen stale — require a re-check.
     function _plInvalidatePreview() {
+      const had = !!_plPreview;
       _plPreview = null;
       _plEl('pl-result').style.display = 'none';
       _plEl('pl-save-btn').disabled = true;
+      if (had) {
+        _plEl('pl-check-btn').classList.add('pl-attn');
+        _plSetCheckNote('The URLs changed. Check again to pick groups and save.');
+      }
+    }
+
+    function _plHost(url) {
+      try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return ''; }
     }
 
     const _PL_MAX_EXTRA_GUIDES = 3;
@@ -187,39 +395,50 @@
         _plEl('pl-extra-guides').children.length >= _PL_MAX_EXTRA_GUIDES ? 'none' : '';
     }
 
+    function _plNumberExtraGuides() {
+      document.querySelectorAll('#pl-extra-guides .pl-extra-num').forEach((el, i) => { el.textContent = String(i + 1); });
+    }
+
     function _plAddExtraGuide(url, focus, origin, usedBy) {
       const wrap = _plEl('pl-extra-guides');
       if (wrap.children.length >= _PL_MAX_EXTRA_GUIDES) return;
       const row = document.createElement('div');
       row.className = 'pl-extra-row';
+      const num = document.createElement('span');
+      num.className = 'pl-extra-num';
       const input = document.createElement('input');
-      input.className = 'pl-input';
+      input.className = 'pl-input pl-url';
       input.type = 'text';
       input.placeholder = 'https://example.com/other-epg.xml.gz';
+      input.autocomplete = 'off';
+      input.spellcheck = false;
       input.value = url || '';
+      input.setAttribute('aria-label', 'Additional guide URL');
       if (origin) input.dataset.origin = String(origin);
       input.addEventListener('input', _plInvalidatePreview);
       const remove = document.createElement('button');
       remove.type = 'button';
-      remove.className = 'pl-link';
-      remove.textContent = 'Remove';
+      remove.className = 'pl-icon-btn';
+      remove.textContent = '×';
+      remove.title = 'Remove this guide';
+      remove.setAttribute('aria-label', 'Remove this guide');
       remove.addEventListener('click', () => {
         if (usedBy && !confirm(`${usedBy} channel${usedBy === 1 ? ' takes its' : 's take their'} listings from this guide. ` +
                                `Removing it sends ${usedBy === 1 ? 'it' : 'them'} back to the playlist guide when you save.`)) return;
-        row.remove(); _plInvalidatePreview(); _plUpdateAddExtra();
+        row.remove(); _plInvalidatePreview(); _plUpdateAddExtra(); _plNumberExtraGuides();
       });
-      row.append(input, remove);
+      row.append(num, input);
       if (usedBy) {
         const used = document.createElement('span');
-        used.className = 'pl-help';
-        used.style.whiteSpace = 'nowrap';
-        used.style.margin = '0';
-        used.textContent = `used by ${usedBy}`;
-        used.title = `${usedBy} channel${usedBy === 1 ? '' : 's'} take their listings from this guide. Change that from Channels → 🔍.`;
-        row.insertBefore(used, remove);
+        used.className = 'pl-used';
+        used.textContent = `${usedBy} channel${usedBy === 1 ? '' : 's'}`;
+        used.title = `${usedBy} channel${usedBy === 1 ? ' takes its' : 's take their'} listings from this guide. Change that from Channels → 🔍.`;
+        row.appendChild(used);
       }
+      row.appendChild(remove);
       wrap.appendChild(row);
       _plUpdateAddExtra();
+      _plNumberExtraGuides();
       if (focus) input.focus();
     }
 
@@ -239,10 +458,16 @@
       _plEl('pl-lang').value = 'en';
       _plEl('pl-country').value = 'US';
       _plEl('pl-groups').innerHTML = '';
+      _plEl('pl-group-filter').value = '';
       _plEl('pl-result').style.display = 'none';
       _plEl('pl-save-btn').disabled = true;
+      _plEl('pl-check-btn').classList.remove('pl-attn');
       _plSetStatus('');
-      _plEl('pl-title').textContent = _plEditId ? 'Edit Playlist' : 'Add Playlist';
+      _plSetCheckNote(_plEditId ? 'Loading…' : 'Reads the playlist and its guides, so you can pick which groups to import.');
+      _plEl('pl-title').textContent = _plEditId ? 'Edit playlist' : 'Add playlist';
+      _plEl('pl-sub').textContent = _plEditId
+        ? 'Where this playlist\'s channels and listings come from, and which groups to import.'
+        : 'Import channels from an M3U playlist, with XMLTV guides for their listings.';
       _plEl('pl-save-btn').textContent = _plEditId ? 'Save' : 'Add playlist';
       _plEl('pl-enter-field').style.display = _plEditId ? 'none' : '';
       _plEl('pl-name-help').textContent = _plEditId
@@ -256,6 +481,7 @@
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const d = await r.json();
         _plEl('pl-name').value = d.display_name || '';
+        if (d.display_name) _plEl('pl-title').textContent = `Edit ${d.display_name}`;
         _plEl('pl-m3u').value = d.m3u_url || '';
         _plEl('pl-epg').value = d.epg_url || '';
         (d.extra_epg_urls || []).forEach((url, i) => _plAddExtraGuide(url, false, i + 1, (d.extra_guide_usage || [])[i] || 0));
@@ -268,7 +494,7 @@
         // Open from what the last scrape saw; only "Check playlist" goes to the host.
         checkPlaylist(d.groups_include || [], {stored: true});
       } catch (e) {
-        _plSetStatus('Could not load this playlist: ' + e.message, true);
+        _plSetCheckNote('Could not load this playlist: ' + e.message, true);
       }
     }
 
@@ -301,9 +527,42 @@
         .filter(cb => cb.checked).map(cb => cb.dataset.group);
     }
 
+    // all / none act on the groups the filter shows.
     function _plSetAllGroups(checked) {
-      document.querySelectorAll('#pl-groups input[type="checkbox"]:not(:disabled)').forEach(cb => { cb.checked = checked; });
+      document.querySelectorAll('#pl-groups .pl-group-row').forEach(row => {
+        const cb = row.querySelector('input[type="checkbox"]');
+        if (!cb.disabled && row.style.display !== 'none') cb.checked = checked;
+      });
       _plOnGroupsChanged();
+    }
+
+    function _plFilterGroups() {
+      const q = _plEl('pl-group-filter').value.trim().toLocaleLowerCase();
+      document.querySelectorAll('#pl-groups .pl-group-row').forEach(row => {
+        const name = (row.querySelector('input[type="checkbox"]').dataset.group || '').toLocaleLowerCase();
+        row.style.display = !q || name.includes(q) ? '' : 'none';
+      });
+    }
+
+    function _plRowType(row) { return row.dataset.type === 'event' ? 'event' : 'linear'; }
+
+    function _plSetGroupType(btn) {
+      const row = btn.closest('.pl-group-row');
+      row.dataset.type = btn.dataset.type;
+      row.querySelectorAll('.pl-seg button').forEach(b => {
+        const on = b.dataset.type === btn.dataset.type;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      _plApplyRowType(row);
+    }
+
+    function _plSyncNever(input) {
+      const never = input.closest('.pl-miss').querySelector('.pl-never');
+      const zero = Number(input.value) === 0;
+      if (never) never.style.display = zero ? '' : 'none';
+      const missed = input.closest('.pl-miss').querySelector('.pl-missed');
+      if (missed) missed.style.display = zero ? 'none' : '';
     }
 
     function _plOnGroupsChanged() {
@@ -312,11 +571,15 @@
       const count = _plPreview.groups.filter(g => picked.has(g.name)).reduce((n, g) => n + g.count, 0);
       const over = count > _plPreview.max_channels;
       const el = _plEl('pl-selected-count');
-      el.textContent = `${count} channel${count === 1 ? '' : 's'} selected` +
+      const total = _plPreview.groups.reduce((n, g) => n + g.count, 0);
+      el.textContent = `${count} of ${total} channel${total === 1 ? '' : 's'} selected` +
         (over ? ` — over the limit of ${_plPreview.max_channels}. Select fewer groups.` : '');
       const removing = _plRemovedRows().length;
       if (removing) el.textContent += ` · ${removing} group${removing === 1 ? '' : 's'} will be removed on Save`;
       el.className = 'pl-help' + (over ? ' pl-warn' : '');
+      document.querySelectorAll('#pl-groups .pl-group-row').forEach(row => {
+        row.classList.toggle('is-off', !row.querySelector('input[type="checkbox"]').checked);
+      });
       const onlyAbsentEvents = _plEditId && picked.size > 0 && [...picked].every(group =>
         Object.entries(_plGroupLifecycle).some(([name, policy]) => name === group && policy.type === 'event'));
       _plEl('pl-save-btn').disabled = (count === 0 && !onlyAbsentEvents && !(removing && picked.size)) || over;
@@ -326,12 +589,13 @@
       }
     }
 
-    function _plOnGroupTypeChanged(select) {
-      const row = select.closest('.pl-group-row');
-      row.querySelector('.pl-event-count').style.display = select.value === 'event' ? '' : 'none';
-      row.querySelector('.pl-linear-count').style.display = select.value === 'linear' ? '' : 'none';
+    function _plApplyRowType(row) {
+      const type = _plRowType(row);
+      row.classList.toggle('is-event', type === 'event');
+      row.querySelector('.pl-event-count').style.display = type === 'event' ? '' : 'none';
+      row.querySelector('.pl-linear-count').style.display = type === 'linear' ? '' : 'none';
       const group = row.querySelector('input[type="checkbox"]').dataset.group;
-      if (select.value === 'event') {
+      if (type === 'event') {
         _plGroupLifecycle[group] = {type: 'event', delete_after_misses: Number(row.querySelector('.pl-event-limit').value) || 1};
       } else {
         const limit = Number(row.querySelector('.pl-linear-limit').value);
@@ -343,7 +607,7 @@
 
     function _plCaptureGroupLifecycle() {
       document.querySelectorAll('#pl-groups .pl-group-row:not(.pl-removed)').forEach(row => {
-        _plOnGroupTypeChanged(row.querySelector('.pl-group-type'));
+        _plApplyRowType(row);
       });
     }
 
@@ -367,41 +631,64 @@
       return ` · ${stored.count} kept, ${active} active`;
     }
 
+    function _plTile(k, v, sub, opts) {
+      opts = opts || {};
+      const meter = opts.ratio == null ? '' :
+        `<div class="pl-meter ${opts.ratio >= 0.8 ? '' : opts.ratio >= 0.4 ? 'mid' : 'low'}"><i style="width:${Math.round(opts.ratio * 100)}%"></i></div>`;
+      return `<div class="pl-tile${opts.warn ? ' warn' : ''}"${opts.title ? ` title="${escapeHtml(opts.title)}"` : ''}>
+        <div class="pl-tile-k">${k}</div><div class="pl-tile-v">${v}</div>${meter}
+        <div class="pl-tile-s"${opts.subId ? ` id="${opts.subId}"` : ''}>${sub}</div></div>`;
+    }
+
     function _plRenderPreview(d, preselect) {
-      const facts = [];
-      facts.push(`<strong>${d.channel_count}</strong> channel${d.channel_count === 1 ? '' : 's'} ` +
-        (d.checked_at ? 'in the playlist at the last import' : 'found') +
-        (d.skipped ? ` (${d.skipped} skipped: no usable stream URL)` : '') + '.');
+      const tiles = [], notes = [];
+      tiles.push(_plTile('Channels', d.channel_count,
+        (d.checked_at ? 'in the playlist at the last import' : 'in the playlist') +
+        (d.skipped ? ` · ${d.skipped} skipped (no stream URL)` : '')));
       const epgGiven = _plEl('pl-epg').value.trim();
       if (!epgGiven && d.guide.url_detected) {
         _plEl('pl-epg').value = d.guide.url_detected;
-        facts.push('The playlist names its own guide; the Guide URL has been filled in.');
+        notes.push(['info', 'The playlist names its own guide, so the main guide URL has been filled in.']);
       }
+      const mainHost = _plHost(_plEl('pl-epg').value.trim());
       if (d.guide.error) {
-        facts.push(`<span class="pl-warn">Guide: ${escapeHtml(d.guide.error)}</span>`);
+        tiles.push(_plTile('Main guide', '!', 'Couldn’t be read', {warn: true}));
+        notes.push(['warn', `Main guide: ${escapeHtml(d.guide.error)}`]);
       } else if (d.guide.checked) {
-        const cls = d.guide.matched === 0 ? ' class="pl-warn"' : '';
-        facts.push(d.guide.from_import
-          ? `<span${cls}>Guide has programmes for <strong>${d.guide.matched}</strong> of ${d.guide.total} imported channels.</span>`
-          : `<span${cls}>Guide has programmes for <strong>${d.guide.matched}</strong> of ${d.channel_count} channels.</span>`);
+        const total = d.guide.from_import ? d.guide.total : d.channel_count;
+        const ratio = total ? d.guide.matched / total : 0;
+        tiles.push(_plTile(`Main guide${mainHost ? ' · ' + escapeHtml(mainHost) : ''}`,
+          `${d.guide.matched}<small> / ${total}</small>`,
+          d.guide.from_import ? 'imported channels with listings' : 'channels with listings',
+          {ratio, warn: d.guide.matched === 0}));
       } else if (_plEl('pl-epg').value.trim()) {
-        facts.push('The guide is too large to check here; it will be matched when the playlist is imported.');
+        tiles.push(_plTile(`Main guide${mainHost ? ' · ' + escapeHtml(mainHost) : ''}`, '—', 'Too large to check here; matched when imported'));
       } else {
-        const message = _plEl('pl-fill-missing-epg').checked
-          ? 'No guide URL: channels will show placeholder guide blocks.'
-          : 'No guide URL: channels will have an empty guide.';
-        facts.push(`<span id="pl-no-guide-notice">${message}</span>`);
+        tiles.push(_plTile('Main guide', '—', _plEl('pl-fill-missing-epg').checked
+          ? 'None: channels show placeholder blocks' : 'None: channels have an empty guide', {subId: 'pl-no-guide-notice'}));
       }
+      const rows = Array.from(document.querySelectorAll('#pl-extra-guides .pl-extra-row'))
+        .filter(row => row.querySelector('.pl-input').value.trim());
       (d.extra_guides || []).forEach((g, i) => {
-        const label = `Additional guide ${i + 1}`;
-        if (g.error) facts.push(`<span class="pl-warn">${label}: ${escapeHtml(g.error)}</span>`);
-        else if (g.checked) facts.push(`${label} lists <strong>${g.channels}</strong> channel${g.channels === 1 ? '' : 's'}.`);
-        else if (!d.checked_at) facts.push(`${label} is too large to check here.`);
+        const host = _plHost(g.url || (rows[i] && rows[i].querySelector('.pl-input').value) || '') || `Guide ${i + 1}`;
+        const used = rows[i] && rows[i].querySelector('.pl-used');
+        const usedText = used ? ` · used by ${used.textContent}` : '';
+        if (g.error) {
+          tiles.push(_plTile(`Extra · ${escapeHtml(host)}`, '!', 'Couldn’t be read', {warn: true}));
+          notes.push(['warn', `Additional guide ${i + 1}: ${escapeHtml(g.error)}`]);
+        } else if (g.checked) {
+          tiles.push(_plTile(`Extra · ${escapeHtml(host)}`, g.channels,
+            `channel${g.channels === 1 ? '' : 's'} listed${g.from_import ? ' at the last import' : ''}${usedText}`));
+        } else {
+          tiles.push(_plTile(`Extra · ${escapeHtml(host)}`, '—',
+            (g.from_import ? 'Read on the next import' : 'Too large to check here') + usedText));
+        }
       });
-      if (d.with_gracenote) facts.push(`${d.with_gracenote} carry a Gracenote station ID and can use Gracenote guide data.`);
-      if (d.with_headers) facts.push(`<span class="pl-warn">${d.with_headers} declare request headers (User-Agent/Referer). Those are not sent yet, so these streams may not play.</span>`);
-      if ({{ ui.show_drm | tojson }} && d.with_drm) facts.push(`<span class="pl-warn">${d.with_drm} declare a DRM license. DRM streams from playlists are not supported.</span>`);
-      _plEl('pl-facts').innerHTML = facts.join('<br>');
+      if (d.with_gracenote) tiles.push(_plTile('Gracenote', d.with_gracenote, 'carry a station ID'));
+      if (d.with_headers) notes.push(['warn', `${d.with_headers} channels declare request headers (User-Agent/Referer). Those aren't sent yet, so these streams may not play.`]);
+      if ({{ ui.show_drm | tojson }} && d.with_drm) notes.push(['warn', `${d.with_drm} channels declare a DRM licence. DRM streams from playlists aren't supported.`]);
+      _plEl('pl-facts').innerHTML = `<div class="pl-tiles">${tiles.join('')}</div>` +
+        (notes.length ? `<div class="pl-notes">${notes.map(([cls, text]) => `<div class="pl-note ${cls}">${text}</div>`).join('')}</div>` : '');
 
       // Groups gone from the playlist stay listed while they still have a rule,
       // a saved selection, or channels in FastChannels, so a rule can be set.
@@ -414,33 +701,35 @@
         seen.add(key);
         absent.push({name, count: 0, absent: true, stored: stored.get(key)});
       }
-      const rows = [...d.groups, ...absent];
+      const groupRows = [...d.groups, ...absent];
       const want = preselect && preselect.length ? new Set(preselect.map(name => name.toLocaleLowerCase())) : null;
-      const head = `<div class="pl-group-head"><span>Group</span><span class="pl-col-num">Count</span><span>Type</span><span>If missing</span></div>`;
-      _plEl('pl-groups').innerHTML = head + rows.map((g, i) => {
+      const head = `<div class="pl-group-head"><span>Group</span><span class="pl-col-num">Channels</span><span>Type</span><span>If missing</span></div>`;
+      _plEl('pl-groups').innerHTML = head + groupRows.map((g, i) => {
         const policyKey = Object.keys(_plGroupLifecycle).find(name => name.toLocaleLowerCase() === g.name.toLocaleLowerCase());
         const policy = _plGroupLifecycle[policyKey] || {};
         const isEvent = policy.type === 'event';
         const limit = Number(policy.delete_after_misses) || 1;
         const linearLimit = Number(policy.disable_after_misses) || 0;
-        return `<div class="pl-group-row">
+        const type = isEvent ? 'event' : 'linear';
+        const seg = ['linear', 'event'].map(t => `<button type="button" data-type="${t}" class="${t === type ? 'on' : ''}" aria-pressed="${t === type}" onclick="_plSetGroupType(this)">${t === 'linear' ? 'Linear' : 'Event'}</button>`).join('');
+        return `<div class="pl-group-row${isEvent ? ' is-event' : ''}" data-type="${type}">
           <label><input type="checkbox" data-idx="${i}" ${(!want || want.has(g.name.toLocaleLowerCase())) ? 'checked' : ''} onchange="_plOnGroupsChanged()">
-            <span class="pl-group-name"><span>${g.name ? escapeHtml(g.name) : '<em>(no group)</em>'}</span>${g.absent ? `<span class="pl-absent">Not in playlist${_plStoredNote(g.stored)}<button type="button" class="pl-link" onclick="_plToggleRemoveGroup(this, event)">Remove</button></span>` : ''}</span></label>
+            <span class="pl-group-name"><span>${g.name ? escapeHtml(g.name) : '<em>(no group)</em>'}</span>${g.absent ? `<br><span class="pl-absent">Not in playlist${_plStoredNote(g.stored)} · <button type="button" class="pl-link" onclick="_plToggleRemoveGroup(this, event)">Remove</button></span>` : ''}</span></label>
           <span class="pl-count pl-col-num">${g.count}</span>
-          <select class="pl-group-type" aria-label="Channel type" onchange="_plOnGroupTypeChanged(this)">
-            <option value="linear" ${isEvent ? '' : 'selected'}>Linear</option>
-            <option value="event" ${isEvent ? 'selected' : ''}>Event</option>
-          </select>
+          <div class="pl-seg" role="group" aria-label="Channel type">${seg}</div>
           <div class="pl-miss-cell">
-            <span class="pl-event-count pl-miss" style="display:${isEvent ? '' : 'none'}">Delete after <input class="pl-event-limit" type="number" min="1" max="30" step="1" value="${limit}" aria-label="Missed imports before deleting"></span>
-            <span class="pl-linear-count pl-miss" style="display:${isEvent ? 'none' : ''}">Disable after <input class="pl-linear-limit" type="number" min="0" max="30" step="1" value="${linearLimit}" aria-label="Missed imports before disabling (0 = never)"></span>
+            <span class="pl-event-count pl-miss" style="display:${isEvent ? '' : 'none'}" title="Missed imports in a row before these channels are deleted (1–30)">Delete after <input class="pl-event-limit" type="number" min="1" max="30" step="1" value="${limit}" aria-label="Missed imports before deleting"> missed</span>
+            <span class="pl-linear-count pl-miss" style="display:${isEvent ? 'none' : ''}" title="Missed imports in a row before a channel is disabled (0 = never)">Disable after <input class="pl-linear-limit" type="number" min="0" max="30" step="1" value="${linearLimit}" aria-label="Missed imports before disabling (0 = never)" oninput="_plSyncNever(this)"> <span class="pl-never">never</span><span class="pl-missed">missed</span></span>
           </div>
         </div>`;
       }).join('');
       // Group names go on via the DOM, not the markup, so quotes can't break out.
       document.querySelectorAll('#pl-groups input[type="checkbox"]').forEach(cb => {
-        cb.dataset.group = rows[Number(cb.dataset.idx)].name;
+        cb.dataset.group = groupRows[Number(cb.dataset.idx)].name;
       });
+      document.querySelectorAll('#pl-groups .pl-linear-limit').forEach(_plSyncNever);
+      _plEl('pl-group-filter').style.display = groupRows.length > 8 ? '' : 'none';
+      _plFilterGroups();
       _plEl('pl-result').style.display = '';
       _plOnGroupsChanged();
     }
@@ -448,14 +737,17 @@
     async function checkPlaylist(preselectGroups, opts) {
       const stored = !!(opts && opts.stored);
       const m3u = _plEl('pl-m3u').value.trim();
-      if (!m3u) { _plSetStatus('Enter the playlist URL first.', true); return; }
+      if (!m3u) { _plSetCheckNote('Enter the playlist URL first.', true); _plEl('pl-m3u').focus(); return; }
       const btn = _plEl('pl-check-btn');
       // A re-check of the same URLs keeps the ticks the user has set.
       if (!Array.isArray(preselectGroups) && _plPreview) preselectGroups = _plSelectedGroups();
       _plCaptureGroupLifecycle();
       btn.disabled = true;
+      btn.classList.add('pl-busy');
       _plInvalidatePreview();
-      _plSetStatus(stored ? 'Loading…' : 'Fetching playlist…');
+      btn.classList.remove('pl-attn');
+      _plSetStatus('');
+      _plSetCheckNote(stored ? 'Loading…' : 'Fetching the playlist and guides…');
       try {
         const body = {m3u_url: m3u, epg_url: _plEl('pl-epg').value.trim(), extra_epg_urls: _plExtraGuides()};
         if (_plEditId) body.source_id = _plEditId;
@@ -466,19 +758,21 @@
         if (stored && r.status === 404) {
           // Not scraped since this was added: nothing stored yet, so check live.
           btn.disabled = false;
+          btn.classList.remove('pl-busy');
           return checkPlaylist(preselectGroups);
         }
         const d = await r.json();
         if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
         _plPreview = d;
-        _plSetStatus(d.checked_at
-          ? `From the last import, ${new Date(d.checked_at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})}. Check playlist fetches it again.`
-          : '');
+        _plSetCheckNote(d.checked_at
+          ? `Showing the last import, ${new Date(d.checked_at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})}. Check to fetch it now.`
+          : `Checked just now.`);
         _plRenderPreview(d, Array.isArray(preselectGroups) ? preselectGroups : null);
       } catch (e) {
-        _plSetStatus(e.message, true);
+        _plSetCheckNote(e.message, true);
       } finally {
         btn.disabled = false;
+        btn.classList.remove('pl-busy');
       }
     }
 
@@ -490,7 +784,7 @@
       const groupLifecycle = {};
       for (const row of document.querySelectorAll('#pl-groups .pl-group-row:not(.pl-removed)')) {
         const group = row.querySelector('input[type="checkbox"]').dataset.group;
-        if (row.querySelector('.pl-group-type').value === 'linear') {
+        if (_plRowType(row) === 'linear') {
           const input = row.querySelector('.pl-linear-limit');
           const raw = input.value.trim();
           const limit = Number(raw);
