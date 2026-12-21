@@ -2334,6 +2334,8 @@ def bridge():
         capture_available=_capture_is_active(),
         external_player_enabled=_fc_player_bridge.external_player_configured(app_settings),
         external_player_token=_fc_player_bridge.external_player_token(app_settings),
+        external_player_feed_slug=app_settings.external_player_feed_slug,
+        external_player_feeds=Feed.query.filter_by(is_enabled=True).order_by(Feed.name).all(),
         external_player_token_from_env=bool(_fc_player_bridge.external_player_token_from_env()),
         external_player_env_name=_fc_player_bridge.EXTERNAL_PLAYER_TOKEN_ENV,
         fc_player_configured=bool(

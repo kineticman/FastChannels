@@ -595,6 +595,8 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
                 conn.execute(text("ALTER TABLE app_settings ADD COLUMN external_player_enabled BOOLEAN NOT NULL DEFAULT 0"))
             if "external_player_token" not in cols:
                 conn.execute(text("ALTER TABLE app_settings ADD COLUMN external_player_token TEXT"))
+            if "external_player_feed_slug" not in cols:
+                conn.execute(text("ALTER TABLE app_settings ADD COLUMN external_player_feed_slug VARCHAR(64)"))
             if "adbtuner_enabled" not in cols:
                 # Default off — ADBTuner (issue #120) is opt-in like the other capture methods.
                 conn.execute(text("ALTER TABLE app_settings ADD COLUMN adbtuner_enabled BOOLEAN NOT NULL DEFAULT 0"))

@@ -9,6 +9,21 @@
           <div class="help">Use an address the tuner's Android devices can reach too.</div>
         </div>
         <div class="field field-full">
+          <label for="external-player-feed">Channel feed</label>
+          <select id="external-player-feed" data-saved="{{ external_player_feed_slug or '' }}"
+                  onchange="saveExternalPlayerFeed(this)" aria-describedby="external-player-feed-help">
+            <option value="">All eligible channels</option>
+            {% if external_player_feed_slug and external_player_feed_slug not in external_player_feeds|map(attribute='slug')|list %}
+            <option value="{{ external_player_feed_slug }}" selected disabled>{{ external_player_feed_slug }} (unavailable)</option>
+            {% endif %}
+            {% for feed in external_player_feeds %}
+            <option value="{{ feed.slug }}" {% if feed.slug == external_player_feed_slug %}selected{% endif %}>{{ feed.name }}</option>
+            {% endfor %}
+          </select>
+          <div class="help" id="external-player-feed-help">Limit all external tuners to this feed's channels and guide. A disabled feed shares nothing. <a href="/admin/feeds">Manage feeds</a></div>
+          <span class="save-status" id="external-player-feed-status" aria-live="polite"></span>
+        </div>
+        <div class="field field-full">
           <label for="external-player-token">Token</label>
           <div style="display:flex;gap:0.5rem">
             <input type="text" id="external-player-token" readonly value="{{ external_player_token }}" style="flex:1;font-family:monospace">

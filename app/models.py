@@ -560,6 +560,7 @@ class AppSettings(db.Model):
     ah4c_capture_fallover         = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # play_auto: send a tune to Built-in Capture when every ah4c tuner is busy (app/ah4c_routing.py)
     external_player_enabled       = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))  # Bridge → External tuners: /api/external-player/v1 for tuners like APITuner (app/routes/external_player.py)
     external_player_token         = db.Column(db.Text, nullable=True)  # bearer token for that API, generated when it's turned on; FC_EXTERNAL_PLAYER_TOKEN overrides it
+    external_player_feed_slug     = db.Column(db.String(64), nullable=True)  # NULL includes all eligible channels
     adbtuner_enabled              = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))  # Bridge → ADBTuner: ADBTuner manages the devices and encoders and calls /play/fc-player/...?adb= (app/adbtuner.py)
     adbtuner_url                  = db.Column(db.Text, nullable=True)  # ADBTuner's base URL, e.g. http://192.168.1.30:7968
     adbtuner_api_key              = db.Column(db.Text, nullable=True)  # ADBTuner's API key (x-api-key), only needed when its authentication is on
