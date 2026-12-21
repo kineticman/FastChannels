@@ -565,7 +565,8 @@
       // A master playlist without RESOLUTION/FRAME-RATE (Pluto) leaves them unknown
       // until a variant plays, and then only for that one: ranking by height would
       // keep the first-listed (lowest) rung forever (issue #127). Rank by bitrate then.
-      const sized = tracks.every((t) => t.height);
+      // Audio-only variants (ncaa, warner_tve) never have a height: leave them out.
+      const sized = tracks.filter((t) => t.videoCodec || t.height).every((t) => t.height);
       // Audio description ties its Original twin on bitrate: never prefer it.
       const plain = (t) => ((t.audioRoles || []).some((r) => /describes-video|description/i.test(r)) ? 0 : 1);
       const score = (t) => (sized
