@@ -64,6 +64,8 @@ def _start(item) -> datetime | None:
 class Bassmaster(EventNetwork):
     key = 'bassmaster'
     name = 'Bassmaster'
+    # Tournament schedules are set long ahead.
+    refresh_minutes = 120
     description = 'B.A.S.S. fishing tournaments: Bassmaster LIVE and weigh-ins.'
 
     def _schedule(self, scraper) -> list[dict]:

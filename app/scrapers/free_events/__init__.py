@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from ..base import BaseScraper, ChannelData, ConfigField, ProgramData, StreamDeadError, EVENT_CHANNEL_TAG
 from ._common import Event, EventNotUp
-from . import bassmaster, nasaplus, pwhl, youtube
+from . import bassmaster, hudl, nasaplus, pwhl, youtube
 
 logger = logging.getLogger(__name__)
 
@@ -17,8 +17,10 @@ NETWORKS = [
     nasaplus.NASAPlus(),
     bassmaster.Bassmaster(),
     *youtube.CHANNELS,
+    *hudl.CONFERENCES,
 ]
 _BY_KEY = {n.key: n for n in NETWORKS}
+OPT_IN_KEYS = frozenset(n.key for n in NETWORKS if not n.default_on)
 
 _SCHEME = 'freeevent://'
 _LOOKAHEAD = timedelta(hours=48)
@@ -30,6 +32,31 @@ _EARLY_TUNE_SECONDS = 45 * 60
 # that leaves an event out hides its channel at once (hide_missing_event_channels).
 _LAST_GOOD_CACHE_KEY = 'free_events_last_good'
 _LAST_GOOD_MAX_AGE = 6 * 3600
+
+
+# While one of a network's events is live or starts within this window, the
+# network is fetched every scrape whatever its refresh_minutes: starts move
+# (WSL postponed a final by 17.5h) and live events are extended past their
+# estimated end only by a fresh fetch.
+_BUSY_WINDOW = timedelta(hours=3)
+# Scrapes don't land exactly on the minute; a fetch this close to due counts as due.
+_DUE_SLACK_SECONDS = 120
+
+
+def _fetch_due(net, kept: dict, now: datetime) -> bool:
+    """Whether a network's schedule is fetched this scrape, given its last
+    good fetch ({'at': epoch, 'events': [...]})."""
+    at = float(kept.get('at') or 0)
+    if not at or time.time() - at >= net.refresh_minutes * 60 - _DUE_SLACK_SECONDS:
+        return True
+    for d in kept.get('events') or []:
+        try:
+            start, end = datetime.fromisoformat(d['start']), datetime.fromisoformat(d['end'])
+        except (KeyError, TypeError, ValueError):
+            return True
+        if start <= now + _BUSY_WINDOW and end > now - _BUSY_WINDOW:
+            return True
+    return False
 
 
 def _event_to_dict(e: Event) -> dict:
@@ -86,7 +113,9 @@ class FreeEventsScraper(BaseScraper):
     source_category = 'network'
     is_beta = True
     # Events move: WSL postponed a final by 17.5h with the guide already
-    # showing it. Upcoming starts are re-checked each scrape inside 3h.
+    # showing it. The source runs every 30 minutes, but each network fetches
+    # on its own refresh_minutes, and every scrape only while one of its
+    # events is live or near (_fetch_due).
     scrape_interval = 30
     # YouTube networks make one ~2s lookup per new upcoming stream.
     phase_timeouts = {'init': 30, 'bootstrap': 60, 'channels': 300, 'epg': 300}
@@ -98,14 +127,34 @@ class FreeEventsScraper(BaseScraper):
         ConfigField(
             'disabled_networks', 'Networks', field_type='checklist',
             options=[{'value': n.key, 'label': n.name} for n in sorted(NETWORKS, key=lambda n: n.name.lower())],
-            help_text='Untick a network to drop its events. New networks start out on.',
+            help_text=('Untick a network to drop its events. New networks start out on, '
+                       'except the Hudl conferences: tick the ones you follow.'),
         ),
     ]
 
     @staticmethod
     def disabled_networks(config: dict | None) -> set[str]:
-        raw = (config or {}).get('disabled_networks') or ''
-        return {k.strip() for k in str(raw).split(',') if k.strip()}
+        """Network keys that are off: the ones the user unticked, plus every
+        opt-in network (default_on False) the user hasn't ticked. The two are
+        kept apart (disabled_networks / enabled_networks), so a network added
+        later starts the way its default_on says."""
+        cfg = config or {}
+        split = lambda raw: {k.strip() for k in str(raw or '').split(',') if k.strip()}
+        opted_in = split(cfg.get('enabled_networks'))
+        return split(cfg.get('disabled_networks')) | (OPT_IN_KEYS - opted_in)
+
+    @staticmethod
+    def store_networks(cfg: dict, off: set[str]) -> None:
+        """Save the checklist's unticked set into cfg as the two keys
+        disabled_networks() reads."""
+        known = set(_BY_KEY)
+        off = {k for k in off if k in known}
+        for key, keys in (('disabled_networks', off - OPT_IN_KEYS),
+                          ('enabled_networks', OPT_IN_KEYS - off)):
+            if keys:
+                cfg[key] = ','.join(sorted(keys))
+            else:
+                cfg.pop(key, None)
 
     def _events(self):
         """[(network, event)] live now or starting within the lookahead, soonest first."""
@@ -114,9 +163,18 @@ class FreeEventsScraper(BaseScraper):
         last_good = dict(self.cache.get(_LAST_GOOD_CACHE_KEY) or {})
         changed = False
         out = []
-        counts = []   # "<network> <n>" for the one summary line below
+        counts = []   # (network, events) for the one summary line below
+        skipped = 0
         for net in NETWORKS:
             if net.key in disabled:
+                continue
+            kept = last_good.get(net.key) or {}
+            if not _fetch_due(net, kept, now):
+                events = [_event_from_dict(d) for d in kept.get('events') or []]
+                skipped += 1
+                logger.debug('[%s] %s: %d event(s) from its last fetch', self.source_name, net.name, len(events))
+                counts.append((net.name, len(events)))
+                out.extend((net, e) for e in events if e.end > now and e.start < now + _LOOKAHEAD)
                 continue
             t0 = time.monotonic()
             try:
@@ -124,19 +182,24 @@ class FreeEventsScraper(BaseScraper):
                 last_good[net.key] = {'at': time.time(), 'events': [_event_to_dict(e) for e in events]}
                 changed = True
             except Exception as exc:
-                kept = last_good.get(net.key) or {}
                 fresh = time.time() - float(kept.get('at') or 0) < _LAST_GOOD_MAX_AGE
                 events = [_event_from_dict(d) for d in kept.get('events') or []] if fresh else []
                 logger.warning('[%s] %s events failed: %s%s', self.source_name, net.name, exc,
                                f' (keeping its last {len(events)})' if events else '')
             logger.debug('[%s] %s: %d event(s) (%.1fs)', self.source_name, net.name,
                          len(events), time.monotonic() - t0)
-            counts.append(f'{net.name} {len(events)}')
+            counts.append((net.name, len(events)))
             out.extend((net, e) for e in events if e.end > now and e.start < now + _LOOKAHEAD)
         if changed:
             self._update_cache(_LAST_GOOD_CACHE_KEY, last_good)
         # One line per scrape; each network's own detail is at debug level.
-        logger.info('[%s] events: %s', self.source_name, ', '.join(counts) or 'no networks on')
+        # Networks with no events are only counted: dozens can be on.
+        if counts:
+            listed = ', '.join(f'{n} {c}' for n, c in counts if c) or 'none'
+            logger.info('[%s] events: %s (%d network(s) on, %d fetched)', self.source_name,
+                        listed, len(counts), len(counts) - skipped)
+        else:
+            logger.info('[%s] events: no networks on', self.source_name)
         # One channel per event: drop copies another network claims (NASA+
         # names its YouTube stream).
         dupes = {d for _, e in out for d in e.same_as}

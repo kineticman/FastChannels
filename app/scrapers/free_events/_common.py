@@ -43,6 +43,14 @@ class EventNetwork:
     key = ''
     name = ''
     description = ''
+    # Minutes between schedule fetches. The source scrapes every 30 minutes;
+    # a network with a slower schedule reuses its last list in between,
+    # except while one of its events is live or starts soon (see the source's
+    # _BUSY_WINDOW), when it is fetched every scrape.
+    refresh_minutes = 30
+    # False: the network starts unticked; the user opts in (the Hudl
+    # conferences, of which there are dozens).
+    default_on = True
 
     def events(self, scraper) -> list[Event]:
         raise NotImplementedError

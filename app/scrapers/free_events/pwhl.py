@@ -106,6 +106,8 @@ def parse_start(game: dict) -> datetime | None:
 class PWHL(EventNetwork):
     key = 'pwhl'
     name = 'PWHL'
+    # The league schedule is set weeks ahead; game days are fetched every scrape.
+    refresh_minutes = 120
     description = "Professional Women's Hockey League games, free on YouTube (not in Canada)."
 
     def _schedule(self, scraper) -> list[dict]:

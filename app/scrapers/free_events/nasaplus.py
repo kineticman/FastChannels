@@ -52,6 +52,8 @@ def _epoch(v) -> datetime | None:
 class NASAPlus(EventNetwork):
     key = 'nasaplus'
     name = 'NASA+'
+    # Launches slip, so hourly; within 3h of a start it is every scrape.
+    refresh_minutes = 60
     description = 'NASA mission coverage: launches, spacewalks, dockings, briefings.'
 
     def _get(self, scraper, url: str, **params):

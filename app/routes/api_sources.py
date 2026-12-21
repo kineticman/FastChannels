@@ -512,6 +512,10 @@ def get_source_config(source_id):
         # credentials stored (it used to be mandatory) — reflect the mode
         # that's actually in effect rather than the field's schema default.
         values['auth_mode'] = 'login' if (saved.get('username') and saved.get('password')) else 'anonymous'
+    if source.name == 'free_events':
+        # The checklist shows what is off now, opt-in networks included.
+        from ..scrapers.free_events import FreeEventsScraper
+        values['disabled_networks'] = ','.join(sorted(FreeEventsScraper.disabled_networks(saved)))
     if source.name == 'fox_one' and not values.get('home_zip_code'):
         # Older installs kept FOX One's home ZIP on the shared TV-provider
         # account (Settings > TV Everywhere); the scraper still falls back to
@@ -824,6 +828,12 @@ def save_source_config(source_id):
             current.pop(key, None)
         else:
             current[key] = val
+    if source.name == 'free_events' and 'disabled_networks' in data:
+        # The checklist sends every unticked network; opt-in networks are
+        # stored as the ones ticked (FreeEventsScraper.disabled_networks).
+        from ..scrapers.free_events import FreeEventsScraper
+        FreeEventsScraper.store_networks(current, {
+            k.strip() for k in str(data.get('disabled_networks') or '').split(',') if k.strip()})
     if source.name == 'espn' and 'event_filter' in data:
         from ..scrapers.espn import clean_event_filter
         try:
