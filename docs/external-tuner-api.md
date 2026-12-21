@@ -180,7 +180,7 @@ the user's FastChannels Player settings.
 |---|---|
 | 200 | Ready to launch |
 | 400 | Body wasn't JSON with exactly `source` and `channel_id` (strings, max 512 chars) |
-| 404 | Not a current bridge channel |
+| 404 | Not a current bridge channel, or outside the feed selected under External tuners |
 | 410 | The channel has been retired |
 | 502 | The provider couldn't be resolved right now (sign-in, entitlement, upstream outage). Retry later; the reason is in the FastChannels log, never in the response |
 
