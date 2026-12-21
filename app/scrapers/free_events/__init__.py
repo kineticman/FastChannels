@@ -114,6 +114,7 @@ class FreeEventsScraper(BaseScraper):
         last_good = dict(self.cache.get(_LAST_GOOD_CACHE_KEY) or {})
         changed = False
         out = []
+        counts = []   # "<network> <n>" for the one summary line below
         for net in NETWORKS:
             if net.key in disabled:
                 continue
@@ -130,9 +131,12 @@ class FreeEventsScraper(BaseScraper):
                                f' (keeping its last {len(events)})' if events else '')
             logger.debug('[%s] %s: %d event(s) (%.1fs)', self.source_name, net.name,
                          len(events), time.monotonic() - t0)
+            counts.append(f'{net.name} {len(events)}')
             out.extend((net, e) for e in events if e.end > now and e.start < now + _LOOKAHEAD)
         if changed:
             self._update_cache(_LAST_GOOD_CACHE_KEY, last_good)
+        # One line per scrape; each network's own detail is at debug level.
+        logger.info('[%s] events: %s', self.source_name, ', '.join(counts) or 'no networks on')
         # One channel per event: drop copies another network claims (NASA+
         # names its YouTube stream).
         dupes = {d for _, e in out for d in e.same_as}

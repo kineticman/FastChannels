@@ -167,7 +167,7 @@ class YouTubeChannel(EventNetwork):
         week = time.time() - 7 * 86400
         scraper._update_cache(STARTS_CACHE_KEY, {
             k: v for k, v in starts.items() if v[1] >= week and (k in listed or v[0] >= week)})
-        logger.info('[free_events] %s: %d live event(s) (%d start lookup(s))', self.name, len(out), lookups)
+        logger.debug('[free_events] %s: %d live event(s) (%d start lookup(s))', self.name, len(out), lookups)
         return out
 
     def resolve(self, scraper, ref: str) -> str:

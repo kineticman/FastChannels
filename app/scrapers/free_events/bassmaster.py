@@ -124,7 +124,7 @@ class Bassmaster(EventNetwork):
                     if v.get('at', 0) >= stamp - 14 * 86400}
             kept.update({k: {**v, 'at': stamp} for k, v in streams.items()})
             scraper._update_cache(STREAMS_CACHE_KEY, kept)
-        logger.info('[free_events] Bassmaster: %d event(s) from %d segment(s)', len(out), len(items))
+        logger.debug('[free_events] Bassmaster: %d event(s) from %d segment(s)', len(out), len(items))
         return out
 
     # ── playback ──

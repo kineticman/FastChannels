@@ -111,7 +111,7 @@ class NASAPlus(EventNetwork):
                 live=start <= now < end,
                 same_as=[f'nasa.{yt}'] if yt else [],
             ))
-        logger.info('[free_events] NASA+: %d event(s)', len(out))
+        logger.debug('[free_events] NASA+: %d event(s)', len(out))
         return out
 
     def resolve(self, scraper, ref: str) -> str:

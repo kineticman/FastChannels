@@ -158,7 +158,7 @@ class PWHL(EventNetwork):
             ))
         scraper._update_cache(VIDEOS_CACHE_KEY, keep)
         found = sum(1 for v in keep.values() if v['v'])
-        logger.info('[free_events] PWHL: %d game(s), %d with a YouTube video', len(out), found)
+        logger.debug('[free_events] PWHL: %d game(s), %d with a YouTube video', len(out), found)
         return out
 
     def _video_for(self, scraper, gid: str) -> str:
