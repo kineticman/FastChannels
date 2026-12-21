@@ -35,7 +35,7 @@ def guide_label(url: str) -> str:
 
 def extra_guides(source) -> list[dict]:
     """The playlist's additional guides, in order, each with what its last
-    import listed: {'index', 'url', 'label', 'checked_at', 'channels'}.
+    import listed: {'index', 'url', 'label', 'main', 'checked_at', 'channels'}.
     'channels' is None for a guide not imported since it was added."""
     urls = (source.config or {}).get('extra_epg_urls') or []
     cached = load_source_cache(source.id).get(EXTRA_GUIDES_CACHE_KEY) or {}
@@ -47,10 +47,32 @@ def extra_guides(source) -> list[dict]:
             'index': index,
             'url': url,
             'label': guide_label(url),
+            'main': False,
             'checked_at': cached.get('checked_at') if guide else None,
             'channels': guide.get('channels') if guide else None,
         })
     return out
+
+
+def playlist_guides(source) -> list[dict]:
+    """Every guide a playlist channel can take its listings from: the main
+    guide first (index 0, when the playlist has one), then the additional
+    guides. Picking a main-guide channel corrects a wrong or missing tvg-id."""
+    out = []
+    epg_url = ((source.config or {}).get('epg_url') or '').strip()
+    if epg_url:
+        cached = load_source_cache(source.id).get(EXTRA_GUIDES_CACHE_KEY) or {}
+        main = cached.get('main') or {}
+        ok = main.get('url') == epg_url
+        out.append({
+            'index': 0,
+            'url': epg_url,
+            'label': guide_label(epg_url),
+            'main': True,
+            'checked_at': cached.get('checked_at') if ok else None,
+            'channels': main.get('channels') if ok else None,
+        })
+    return out + extra_guides(source)
 
 
 def _tokens(value: str | None) -> list[str]:
@@ -117,10 +139,17 @@ def rank(name: str, guide_key: str | None, guides: list[dict], *, query: str | N
     q_cf = q.casefold()
     for guide in guides:
         for ch in guide.get('channels') or []:
+            if not ch.get('id'):
+                continue   # a channel without an id can't be pointed at
             if q:
-                text = f"{ch.get('name') or ''} {ch.get('id') or ''}".casefold()
+                cname = (ch.get('name') or '').casefold()
+                text = f"{cname} {ch.get('id') or ''}".casefold()
                 if q_cf in text:
-                    score, reasons = 0.99 if q_cf == (ch.get('id') or '').casefold() else 0.9, []
+                    # Closer to what was typed first: "ESPN" before
+                    # "[ESPN] Patriots at Chiefs - NFL" for "espn".
+                    exact = q_cf in (cname, (ch.get('id') or '').casefold())
+                    score = 0.99 if exact else 0.9 + 0.08 * len(q_cf) / max(len(cname), len(q_cf))
+                    reasons = []
                 else:
                     score, reasons = score_match(q, None, ch.get('name') or '')
             else:
@@ -130,10 +159,11 @@ def rank(name: str, guide_key: str | None, guides: list[dict], *, query: str | N
             out.append({
                 'guide': guide['index'],
                 'guide_label': guide['label'],
+                'main': bool(guide.get('main')),
                 'id': ch.get('id'),
                 'name': ch.get('name') or ch.get('id'),
                 'has_programmes': bool(ch.get('programmes')),
-                'upcoming': ch.get('upcoming') or [],
+                'upcoming': real_programmes(ch.get('upcoming')),
                 'score': score,
                 'confidence': confidence(score),
                 'reasons': reasons,
@@ -142,9 +172,16 @@ def rank(name: str, guide_key: str | None, guides: list[dict], *, query: str | N
     return out[:limit]
 
 
+def real_programmes(upcoming) -> list[dict]:
+    """A guide channel's preview without upstream padding ("This event has
+    not started"), which says nothing about what the channel shows."""
+    from .generators.xmltv import _UPSTREAM_FILLER_RE
+    return [p for p in upcoming or [] if not _UPSTREAM_FILLER_RE.match(p.get('title') or '')]
+
+
 def find_channel(guides: list[dict], guide_index: int | None, xmltv_id: str | None) -> dict | None:
     """The cached entry for a guide channel, matched case-insensitively."""
-    if not guide_index or not xmltv_id:
+    if guide_index is None or not xmltv_id:
         return None
     for guide in guides:
         if guide['index'] != guide_index:
@@ -161,6 +198,8 @@ def set_override(channel, guide_index: int | None, xmltv_id: str | None) -> bool
     shows a mix of both guides; the caller commits and re-imports. Returns
     whether anything changed."""
     from .models import Program
+    if guide_index == 0 and xmltv_id and xmltv_id.casefold() == (channel.guide_key or '').casefold():
+        guide_index = None   # its own tvg-id: that's just the main guide
     if guide_index is None:
         xmltv_id = None
     if (channel.guide_extra, channel.guide_extra_id) == (guide_index, xmltv_id):
@@ -170,33 +209,149 @@ def set_override(channel, guide_index: int | None, xmltv_id: str | None) -> bool
     return True
 
 
+# Words that say nothing about which programme it is.
+_FILLER_WORDS = {'at', 'vs', 'v', 'the', 'of', 'and', 'in', 'on', 'live', 'new'}
+
+
 def _title_words(*parts: str | None) -> set[str]:
-    return {w for w in _normalize_name(' '.join(p for p in parts if p)).split() if len(w) > 1}
+    return {w for w in _normalize_name(' '.join(p for p in parts if p)).split()
+            if len(w) > 1 and w not in _FILLER_WORDS}
+
+
+def _when(value):
+    """An ISO timestamp (or naive UTC datetime) as an aware UTC datetime."""
+    from datetime import datetime, timezone
+    if not value:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 def now_airing(upcoming: list[dict], now) -> dict | None:
-    """The programme on now in a cached preview list, if any."""
-    stamp = now.isoformat()
+    """The programme on now in a schedule list, if any."""
     for p in upcoming or []:
-        if p.get('start', '') <= stamp and (p.get('stop') or '') > stamp:
+        start, stop = _when(p.get('start')), _when(p.get('stop'))
+        if start and stop and start <= now < stop:
             return p
     return None
 
 
-def airing_check(channel_title: str | None, channel_subtitle: str | None, guide_now: dict | None) -> str | None:
-    """Whether a channel and a guide channel are showing the same thing now:
-    'same', 'different', or None when either has nothing on to compare. The
-    best evidence that two like-named channels (US ESPN, NZ ESPN) are the
-    same feed."""
-    if not channel_title or not guide_now:
-        return None
-    mine = _title_words(channel_title, channel_subtitle)
-    theirs = _title_words(guide_now.get('title'), guide_now.get('subtitle'))
+def channel_schedules(channel_ids, now, *, hours: int = 48, limit: int = 6) -> dict[int, list[dict]]:
+    """{channel id: its next few stored programmes (the one on now first)},
+    each {'title', 'subtitle', 'start', 'stop'} with ISO UTC times. An upstream
+    guide's "This event has not started/has ended" padding is left out, as the
+    XMLTV output leaves it out: it isn't a programme."""
+    from datetime import timedelta
+    from .extensions import db
+    from .generators.xmltv import _UPSTREAM_FILLER_RE
+    from .models import Program
+    ids = list(channel_ids)
+    if not ids:
+        return {}
+    naive_now = now.replace(tzinfo=None)
+    rows = (db.session.query(Program.channel_id, Program.title, Program.episode_title,
+                             Program.start_time, Program.end_time, Program.episode_id)
+            .filter(Program.channel_id.in_(ids), Program.end_time > naive_now,
+                    Program.start_time < naive_now + timedelta(hours=hours))
+            .order_by(Program.channel_id, Program.start_time).all())
+    out: dict[int, list[dict]] = {}
+    for cid, title, sub, start, stop, episode_id in rows:
+        if not title or _UPSTREAM_FILLER_RE.match(title):
+            continue
+        items = out.setdefault(cid, [])
+        if len(items) < limit:
+            items.append({'title': title, 'subtitle': sub or None, 'program_id': episode_id or None,
+                          'start': _when(start).isoformat(), 'stop': _when(stop).isoformat()})
+    return out
+
+
+def same_show(a_title, a_sub, b_title, b_sub, hint_words=frozenset()) -> str | None:
+    """Whether two listings are the same programme: 'same', 'similar' (only
+    the kind of programme agrees, e.g. a game's sport), 'different', or None
+    when either says too little to tell."""
+    mine, theirs = _title_words(a_title, a_sub), _title_words(b_title, b_sub)
     if not mine or not theirs:
         return None
-    a, b = _normalize_name(channel_title), _normalize_name(guide_now.get('title'))
-    if a and b and (a == b or a in _normalize_name(f"{guide_now.get('title')} {guide_now.get('subtitle') or ''}")
-                    or b in _normalize_name(f'{channel_title} {channel_subtitle or ""}')):
+    a, b = _normalize_name(a_title), _normalize_name(b_title)
+    if a and b and (a == b or a in _normalize_name(f'{b_title} {b_sub or ""}')
+                    or b in _normalize_name(f'{a_title} {a_sub or ""}')):
         return 'same'
-    shared = len(mine & theirs) / min(len(mine), len(theirs))
-    return 'same' if shared >= 0.6 else 'different'
+    if len(mine & theirs) / min(len(mine), len(theirs)) >= 0.6:
+        return 'same'
+    if hint_words and theirs & hint_words:
+        return 'similar'
+    return 'different'
+
+
+def schedule_check(mine: list[dict], theirs: list[dict], now, *, hint_words=frozenset(),
+                   limit: int = 4) -> dict | None:
+    """Compare a channel's coming programmes with a guide channel's, slot by
+    slot (whichever of theirs is on at the middle of each of mine). Returns
+    None when no slot can be compared, else
+    {'verdict': 'same'|'mixed'|'similar'|'different', 'matched', 'compared',
+     'example': {'at', 'mine', 'theirs'}} -- example is the first slot that
+    agrees for 'same'/'similar', else the first that doesn't."""
+    slots = [(_when(p.get('start')), _when(p.get('stop')), p) for p in theirs or []]
+    slots = [(s, e, p) for s, e, p in slots if s and e and e > now]
+    if not slots or not mine:
+        return None
+    matched = similar = compared = 0
+    agree = disagree = None
+    for p in mine:
+        start, stop = _when(p.get('start')), _when(p.get('stop'))
+        if not start or not stop or stop <= now:
+            continue
+        mid = max(start, now) + (stop - max(start, now)) / 2
+        cand = next((q for s, e, q in slots if s <= mid < e), None)
+        if cand is None:
+            continue
+        verdict = same_show(p.get('title'), p.get('subtitle'), cand.get('title'), cand.get('subtitle'), hint_words)
+        if verdict is None:
+            continue
+        compared += 1
+        example = {'at': max(start, now).isoformat(), 'mine': p.get('title'), 'theirs': cand.get('title'),
+                   'theirs_sub': cand.get('subtitle'), 'on_now': start <= now}
+        if verdict == 'same':
+            matched += 1
+            agree = agree or example
+        elif verdict == 'similar':
+            similar += 1
+            agree = agree or example
+        else:
+            disagree = disagree or example
+        if compared >= limit:
+            break
+    if not compared:
+        return None
+    # Two like-named feeds can share the odd programme (a simulcast game), so
+    # "same" takes at least two thirds of the slots compared.
+    if matched and matched * 3 >= compared * 2:
+        verdict = 'same'
+    elif matched:
+        verdict = 'mixed'
+    elif similar:
+        verdict = 'similar'
+    else:
+        verdict = 'different'
+    return {'verdict': verdict, 'matched': matched, 'compared': compared,
+            'example': agree if verdict in ('same', 'similar') else (disagree or agree)}
+
+
+def hint_words_for(channel) -> frozenset:
+    """For an event: words of its sport and league, so a guide slot that only
+    says "College Football" counts as like the game rather than unlike it."""
+    words = _title_words(getattr(channel, 'sport', None), getattr(channel, 'league', None))
+    if (getattr(channel, 'league', None) or '').upper() in ('NCAAF', 'NCAAB', 'NCAAM', 'NCAAW'):
+        words |= {'college'}
+    return frozenset(words)
+
+
+def airing_verdict(check: dict | None) -> str | None:
+    """The yes/no form of a schedule check, for pre-ticking and the tab pill."""
+    if not check:
+        return None
+    return {'same': 'same', 'different': 'different'}.get(check['verdict'])

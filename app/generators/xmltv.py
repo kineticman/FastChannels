@@ -150,8 +150,11 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
     # game, so its programme gets what the import inferred (app/sports.py):
     # "Sports event", the sport and league as categories, <live/> and <new/>,
     # and the channel logo (often matchup art) when it has no poster.
+    # An event the user pointed at an additional XMLTV guide takes that guide's
+    # schedule as is: none of the game treatment below applies to it.
     playlist_events = {ch.id: ch for ch in channels
-                       if is_playlist_source(ch.source.name) and is_event_channel(ch)}
+                       if is_playlist_source(ch.source.name) and is_event_channel(ch)
+                       and ch.guide_extra is None}
     channel_ids = set(tvg_map.keys())
     # Pre-sorted list for use in SQL IN() — matches exactly the non-gracenote
     # channel set so program fetching is bounded to XMLTV-visible channels only.
@@ -191,7 +194,7 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
     # the full channel-id IN list on every page.  A channel's 5-day window is
     # a few hundred rows, so memory stays bounded per query.
     with_programs: set[int] = set()
-    event_ids = {ch.id for ch in channels if is_event_channel(ch)}
+    event_ids = {ch.id for ch in channels if is_event_channel(ch) and ch.guide_extra is None}
     filler_start = epg_start.replace(minute=0, second=0, microsecond=0)
     for ch_id in channel_id_list:
         programs = (

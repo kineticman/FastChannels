@@ -55,8 +55,16 @@
       el.innerHTML = '<div class="gs-now-missing">Guide preview unavailable</div>';
       return;
     }
-    if (!data.now && !data.next) {
+    if (!data.now && !data.next && !(data.upcoming || []).length) {
       el.innerHTML = '<div class="gs-now-missing">No guide data available</div>';
+      return;
+    }
+    // The station's next few airings, like the XMLTV tab's cards, with how
+    // they compare with this channel's own coming programmes.
+    if ((data.upcoming || []).length) {
+      el.classList.add('gs-now-sched');
+      const items = data.upcoming.map(a => ({ title: a.title, subtitle: a.subtitle, start: a.start, stop: a.end }));
+      el.innerHTML = airingBadge(data.schedule) + renderSchedule(items);
       return;
     }
     const nowTime  = (data.now?.start && data.now?.end)
@@ -83,7 +91,7 @@
 
   // ── Render full suggestions HTML ─────────────────────────────────────────────
 
-  function renderGracenoteSuggestions(ch, payload, previewData) {
+  function renderGracenoteSuggestions(ch, payload, previewData, opts) {
     const results    = Array.isArray(payload?.results) ? payload.results : [];
     const dvrMissing = !!payload?.dvr_missing;
     const currentId  = String(ch?.gracenote_id || '').trim();
@@ -94,7 +102,7 @@
     let channelNowHtml = '';
     const cur = previewData?.current_program;
     const nxt = previewData?.next_program;
-    if (cur?.title || nxt?.title) {
+    if (!opts?.omitNow && (cur?.title || nxt?.title)) {
       const curTime = (cur?.start_time && cur?.end_time)
         ? `${fmtTime(cur.start_time)} – ${fmtTime(cur.end_time)}` : '';
       const nxtTime = nxt?.start_time ? `Starts ${fmtTime(nxt.start_time)}` : '';
@@ -126,7 +134,10 @@
       const [cls, label, title] = badgeMap[gnSource] || [];
       const badge = cls
         ? `<span class="gs-source-badge ${escHtml(cls)}" title="${escHtml(title || '')}">${escHtml(label)}</span>` : '';
-      currentLine = `<div class="gs-current">Current Gracenote ID: <strong>${escHtml(currentId)}</strong>${badge}</div>`;
+      currentLine = `<div class="gs-current-card">
+          <div class="gs-current">Current Gracenote ID: <strong>${escHtml(currentId)}</strong>${badge}</div>
+          <div class="gs-now-playing" id="gs-now-cur-${escHtml(currentId)}"><div class="gs-now-loading">Loading guide data…</div></div>
+        </div>`;
     }
 
     // Community map section
@@ -243,6 +254,16 @@
     .xg-flow-actions { margin-left: auto; display: flex; gap: 0.4rem; align-items: center; }
     .xg-note { color: var(--text-soft); font-size: 0.78rem; line-height: 1.45; margin: 0.45rem 0 0; }
     .xg-note.warn { color: var(--warning-soft); }
+    .xg-scopes { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: -0.25rem 0 0.75rem; }
+    .xg-scope { background: transparent; color: var(--text-soft); border: 1px solid var(--border); border-radius: 999px;
+      padding: 0.22rem 0.7rem; font: inherit; font-size: 0.76rem; cursor: pointer; }
+    .xg-scope span { color: var(--text-dim); font-size: 0.7rem; }
+    .xg-scope:hover { border-color: var(--accent-soft); color: var(--text); }
+    .xg-scope.on { background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: var(--accent-soft); color: var(--text); font-weight: 600; }
+    .xg-scope.on span { color: var(--text-soft); }
+    .xg-main-tag, .xg-own { font-size: 0.66rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; border-radius: 4px; padding: 0.05rem 0.35rem; vertical-align: 1px; }
+    .xg-main-tag { color: var(--text-soft); border: 1px solid var(--border); }
+    .xg-own { color: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); }
     .xg-search { display: flex; align-items: center; gap: 0.5rem; margin: 0.9rem 0 0.6rem; position: relative; }
     .xg-search input { flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
       padding: 0.5rem 0.7rem 0.5rem 2rem; font-size: 0.85rem; }
@@ -252,6 +273,27 @@
       padding: 0.12rem 0.5rem; border-radius: 999px; margin-top: 0.35rem; }
     .xg-airing.same { background: var(--success-bg-2); color: var(--success-soft); }
     .xg-airing.different { background: color-mix(in srgb, var(--warning-bg) 70%, var(--surface)); color: var(--warning-soft); }
+    .xg-airing.mixed { background: var(--surface); color: var(--text-soft); border: 1px solid var(--border); }
+    .xg-airing.similar { background: color-mix(in srgb, var(--accent-bg) 80%, var(--surface)); color: var(--accent-soft); }
+    /* The channel's own coming programmes, above the tabs: what every candidate is compared with. */
+    .gs-now-playing.gs-now-sched { display: block; }
+    .gs-now-playing.gs-now-sched .xg-airing { margin-top: 0; margin-bottom: 0.1rem; }
+    .gs-current-card { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 0.7rem 0.9rem; margin: 0.75rem 0 0.2rem; }
+    .gs-current-card .gs-current { margin: 0; }
+    .gs-mine { margin-top: 0.85rem; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); padding: 0.65rem 0.85rem 0.7rem; }
+    .gs-mine-head { display: flex; align-items: baseline; gap: 0.5rem; margin-bottom: 0.4rem; }
+    .gs-mine-label { color: var(--text-soft); font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; }
+    .gs-mine-src { color: var(--text-muted); font-size: 0.72rem; margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .gs-mine-rows { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 0.8rem; row-gap: 0.28rem; align-items: baseline; }
+    .gs-mine-t { color: var(--text-muted); font-size: 0.74rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .gs-mine-p { color: var(--text-subtle); font-size: 0.82rem; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .gs-mine-p .sub { color: var(--text-muted); }
+    .gs-mine-t.now { color: var(--success-soft); font-weight: 700; }
+    .gs-mine-p.now { color: var(--text); font-weight: 600; }
+    .gs-mine-left { color: var(--text-muted); font-weight: 400; font-size: 0.72rem; margin-left: 0.4rem; }
+    .gs-mine-bar { grid-column: 2; height: 3px; border-radius: 999px; background: var(--surface); overflow: hidden; margin: -0.05rem 0 0.15rem; }
+    .gs-mine-bar i { display: block; height: 100%; background: var(--success); border-radius: inherit; }
+    .gs-mine-empty { color: var(--text-muted); font-size: 0.8rem; }
     .xg-sched { margin-top: 0.5rem; display: grid; grid-template-columns: auto 1fr; column-gap: 0.65rem; row-gap: 0.2rem;
       border-top: 1px solid var(--surface); padding-top: 0.45rem; }
     .xg-sched-t { color: var(--text-muted); font-size: 0.72rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -319,7 +361,7 @@
 
   function renderSchedule(upcoming) {
     const now = new Date();
-    const items = (upcoming || []).filter(p => !p.stop || new Date(p.stop) > now).slice(0, 3);
+    const items = (upcoming || []).filter(p => !p.stop || new Date(p.stop) > now).slice(0, 4);
     if (!items.length) return '<div class="xg-empty-sched">No upcoming listings in this guide at the last import.</div>';
     return '<div class="xg-sched">' + items.map(p => {
       const isNow = new Date(p.start) <= now && (!p.stop || new Date(p.stop) > now);
@@ -329,10 +371,89 @@
     }).join('') + '</div>';
   }
 
-  function airingBadge(airing) {
-    if (airing === 'same') return '<div class="xg-airing same" title="What this guide shows on now matches this channel\'s current listing.">✓ Airing the same thing right now</div>';
-    if (airing === 'different') return '<div class="xg-airing different" title="This guide channel shows something else right now: probably a different feed of a like-named channel.">≠ Showing something else right now</div>';
-    return '';
+  // "now", "at 7:00 PM", "Tue 7:00 PM": when a compared slot is.
+  function fmtWhen(ex) {
+    if (!ex) return '';
+    if (ex.on_now) return 'now';
+    const d = new Date(ex.at), now = new Date();
+    return sameDay(d, now) ? `at ${fmtClock(d)}` : `${d.toLocaleDateString([], { weekday: 'short' })} ${fmtClock(d)}`;
+  }
+
+  function quote(t) { return `“${escHtml(t || '')}”`; }
+
+  // What comparing this channel's coming programmes with a guide channel's
+  // found (app/guide_match.py schedule_check), as {cls, text, title}.
+  function scheduleSummary(sc, short) {
+    if (!sc) return null;
+    const ex = sc.example || {};
+    const when = fmtWhen(ex);
+    const n = `${sc.matched} of the next ${sc.compared}`;
+    const detail = ex.mine ? `This channel ${when === 'now' ? 'now' : when}: ${quote(ex.mine)} · this guide channel: ${quote(ex.theirs)}` : '';
+    switch (sc.verdict) {
+      case 'same':
+        return { cls: 'same', title: detail,
+          text: sc.compared === 1 ? `✓ Same programme ${when}` : (short ? `✓ same schedule (${sc.matched}/${sc.compared})` : `✓ Same schedule: ${n} programmes match`) };
+      case 'mixed':
+        return { cls: 'mixed', title: 'Some programmes line up and some don\'t: a related feed, or a coincidence.',
+          text: short ? `~ ${sc.matched}/${sc.compared} match` : `~ Only ${n} programmes match` };
+      case 'similar':
+        return { cls: 'similar', title: `The guide channel's listing doesn't name the game, but it's the same kind of programme. ${detail}`,
+          text: `≈ Shows ${quote(ex.theirs)} ${when}` };
+      case 'source':
+        return { cls: 'mixed', title: 'This channel\'s listings are filled from this Gracenote station, so they always match it. That confirms where they come from, not that the station is right.',
+          text: short ? '= listings from this station' : '= This channel\'s listings come from this station' };
+      default:
+        return { cls: 'different', title: detail,
+          text: sc.compared === 1
+            ? `≠ ${when === 'now' ? 'Now' : when.charAt(0).toUpperCase() + when.slice(1)} it shows ${quote(ex.theirs)}`
+            : (short ? '≠ different schedule' : `≠ Different schedule: none of the next ${sc.compared} programmes match`) };
+    }
+  }
+
+  // A name match whose schedule doesn't argue against it: the same schedule,
+  // or nothing to compare. "Only some match" is not good enough to recommend.
+  function scheduleOk(s) {
+    const v = s && s.schedule && s.schedule.verdict;
+    return !v || v === 'same' || v === 'similar';
+  }
+
+  function airingBadge(sc) {
+    const sum = scheduleSummary(sc);
+    return sum ? `<div class="xg-airing ${sum.cls}" title="${escHtml(sum.title)}">${sum.text}</div>` : '';
+  }
+
+  // The channel's own next programmes, shown above the tabs so every
+  // candidate on either tab can be read against it.
+  function renderChannelSchedule(preview, sourceLabel) {
+    let items = Array.isArray(preview?.upcoming) ? preview.upcoming : [];
+    if (!items.length) {
+      items = [preview?.current_program, preview?.next_program].filter(p => p && p.title)
+        .map(p => ({ title: p.title, subtitle: p.episode_title, start: p.start_time, stop: p.end_time }));
+    }
+    const now = new Date();
+    items = items.filter(p => !p.stop || new Date(p.stop) > now).slice(0, 4);
+    const head = `<div class="gs-mine-head"><span class="gs-mine-label">This channel · coming up</span>${
+      sourceLabel ? `<span class="gs-mine-src">${escHtml(sourceLabel)}</span>` : ''}</div>`;
+    if (!items.length) return `<div class="gs-mine">${head}<div class="gs-mine-empty">No listings for the next 48 hours.</div></div>`;
+    const nothingNow = !items.some(p => new Date(p.start) <= now);
+    const span = mins => mins < 60 ? `${mins}m` : `${Math.floor(mins / 60)}h${mins % 60 ? ` ${mins % 60}m` : ''}`;
+    const rows = items.map((p, i) => {
+      const start = new Date(p.start), stop = p.stop ? new Date(p.stop) : null;
+      const isNow = start <= now && (!stop || stop > now);
+      const sub = p.subtitle ? ` <span class="sub">— ${escHtml(p.subtitle)}</span>` : '';
+      let left = '', bar = '';
+      // Nothing on yet (an event before its game): say how soon the first one starts.
+      if (nothingNow && i === 0) left = `<span class="gs-mine-left">starts in ${span(Math.max(1, Math.round((start - now) / 60000)))}</span>`;
+      if (isNow && stop) {
+        const mins = Math.max(1, Math.round((stop - now) / 60000));
+        left = `<span class="gs-mine-left">${span(mins)} left</span>`;
+        const pct = Math.min(100, Math.max(0, (now - start) / (stop - start) * 100));
+        bar = `<div class="gs-mine-bar"><i style="width:${pct.toFixed(0)}%"></i></div>`;
+      }
+      return `<div class="gs-mine-t${isNow ? ' now' : ''}">${isNow ? 'On now' : escHtml(fmtSlot(p, now))}</div>` +
+             `<div class="gs-mine-p${isNow ? ' now' : ''}" title="${escHtml(p.title + (p.subtitle ? ' — ' + p.subtitle : ''))}">${escHtml(p.title)}${sub}${left}</div>` + (bar ? `<span></span>${bar}` : '');
+    }).join('');
+    return `<div class="gs-mine">${head}<div class="gs-mine-rows">${rows}</div></div>`;
   }
 
   function confPill(conf) {
@@ -341,35 +462,53 @@
     return `<span class="preview-conf ${escHtml(cls)}">${escHtml(conf || 'weak')}</span>`;
   }
 
-  function guideCountLabel(guides) {
-    const imported = guides.filter(g => g.imported);
+  function guideCountLabel(guides, only) {
+    const imported = guides.filter(g => g.imported && (only == null || g.index === only));
     const total = imported.reduce((n, g) => n + g.channel_count, 0);
     const where = imported.length === 1 ? imported[0].label : `${imported.length} guides`;
     return `Search ${total} channel${total === 1 ? '' : 's'} in ${where}…`;
   }
 
+  // Which guides to search: all, or one. The playlist's own guide is one of
+  // them, for a channel whose tvg-id points at the wrong channel (or none).
+  function renderGuideScope(d) {
+    const imported = d.guides.filter(g => g.imported);
+    if (imported.length < 2) return '';
+    const chip = (idx, label, sub) => `<button class="xg-scope${d.guide === idx ? ' on' : ''}" data-xg="scope" data-guide="${idx === null ? '' : idx}">${escHtml(label)}${sub ? ` <span>${escHtml(sub)}</span>` : ''}</button>`;
+    return `<div class="xg-scopes" role="group" aria-label="Guides to search">
+        ${chip(null, 'All guides', '')}
+        ${imported.map(g => chip(g.index, g.label, g.main ? 'playlist guide' : `${g.channel_count} ch`)).join('')}
+      </div>`;
+  }
+
   function renderFlow(d) {
     const cur = d.current;
     const mainLabel = d.main_guide ? `Playlist guide · ${d.main_guide}` : 'Playlist guide (none set)';
+    const ownId = d.channel.guide_key;
     let from, note = '';
     if (cur) {
       const warn = cur.found === false;
       from = `<div class="xg-node ${warn ? 'warn' : 'active'}">
-          <span class="xg-node-k">${escHtml(cur.guide_label)} · id ${escHtml(cur.id)}</span>
+          <span class="xg-node-k">${cur.main ? 'Playlist guide · ' : ''}${escHtml(cur.guide_label)} · id ${escHtml(cur.id)}</span>
           <span class="xg-node-v">${warn ? '⚠ ' : ''}${escHtml(cur.name)}</span></div>`;
-      if (warn) note = `<p class="xg-note warn">This guide had no listings for id <strong>${escHtml(cur.id)}</strong> at the last import, so the channel shows placeholder blocks. Pick another channel below, or switch back to the playlist guide.</p>`;
+      if (warn) note = `<p class="xg-note warn">This guide had no listings for id <strong>${escHtml(cur.id)}</strong> at the last import, so the channel shows placeholder blocks. Pick another channel below, or switch back to ${ownId ? 'its own tvg-id' : 'the playlist guide'}.</p>`;
+      else if (cur.main) note = `<p class="xg-note">Listings come from the playlist's own guide, but from channel <strong>${escHtml(cur.id)}</strong> instead of ${ownId ? `its tvg-id <strong>${escHtml(ownId)}</strong>` : 'matching it by name'}.</p>`;
     } else {
-      from = `<div class="xg-node active"><span class="xg-node-k">Main guide</span><span class="xg-node-v">${escHtml(mainLabel)}</span></div>`;
+      from = `<div class="xg-node active"><span class="xg-node-k">Main guide${ownId ? ` · tvg-id ${escHtml(ownId)}` : ' · by name'}</span><span class="xg-node-v">${escHtml(mainLabel)}</span></div>`;
     }
-    const back = cur ? `<button class="xg-btn-ghost" data-xg="use-main">Use the playlist guide instead</button>` : '';
+    const back = cur ? `<button class="xg-btn-ghost" data-xg="use-main">${cur.main && ownId ? `Use its tvg-id (${escHtml(ownId)}) instead` : 'Use the playlist guide instead'}</button>` : '';
     const gn = d.channel.gracenote_id
       ? `<p class="xg-note">This channel also has Gracenote ID <strong>${escHtml(d.channel.gracenote_id)}</strong>. Your Gracenote playlist keeps using that; this choice sets the listings in FastChannels' own guide.</p>` : '';
+    const ev = d.channel.is_event
+      ? `<p class="xg-note">${cur
+          ? 'This is an event channel using a guide you picked, so it shows that channel\'s whole schedule instead of the game listing. Switch back to the playlist guide to get the game listing again.'
+          : `This is an event channel: its guide entry is the game itself, marked live, with its sport and league. Picking a guide replaces that with the guide channel's whole schedule${d.channel.network ? `. Matches below are for <strong>${escHtml(d.channel.network)}</strong>, the network it airs on` : ''}.`}</p>` : '';
     return `<div class="xg-flow">
         <span class="xg-flow-label">Where this channel's listings come from</span>
         ${from}<span class="xg-arrow">→</span>
         <div class="xg-node"><span class="xg-node-k">Channel</span><span class="xg-node-v">${escHtml(d.channel.name)}</span></div>
         <div class="xg-flow-actions">${back}</div>
-      </div>${note}${gn}`;
+      </div>${note}${ev}${gn}`;
   }
 
   function renderSuggestionCards(d) {
@@ -380,27 +519,28 @@
       // and then as a hint rather than a recommendation.
       const good = list.filter(s => s.confidence !== 'weak' || s.current);
       if (good.length) list = good;
-      else if (list.length) lead = `<div class="gs-suggest-empty" style="margin-bottom:0.7rem">No channel in the additional guides has a name like this one. The closest names are below, but they're probably different channels: search above if you know what it's called there.</div>`;
+      else if (list.length) lead = `<div class="gs-suggest-empty" style="margin-bottom:0.7rem">No channel in these guides has a name like this one. The closest names are below, but they're probably different channels: search above if you know what it's called there.</div>`;
     }
     if (!list.length) {
+      const where = d.guides.filter(g => g.imported && (d.guide == null || g.index === d.guide)).map(g => g.label).join(', ');
       return `<div class="gs-suggest-empty">${d.query
-        ? `Nothing in ${escHtml(d.guides.filter(g => g.imported).map(g => g.label).join(', '))} matches “${escHtml(d.query)}”.`
-        : 'No channel in the additional guides has a name like this one. Search for it above.'}</div>`;
+        ? `Nothing in ${escHtml(where)} matches “${escHtml(d.query)}”.`
+        : `No channel in ${escHtml(where)} has a name like this one. Search for it above.`}</div>`;
     }
     return lead + '<div class="gs-suggest-list">' + list.map(s => `
       <div class="gs-suggest-item">
         <div class="gs-suggest-main">
           <div class="gs-suggest-title">${escHtml(s.name)}</div>
-          <div class="gs-suggest-station">${escHtml(s.guide_label)} · id ${escHtml(s.id)}</div>
+          <div class="gs-suggest-station">${s.main ? '<span class="xg-main-tag">playlist guide</span> ' : ''}${escHtml(s.guide_label)} · id ${escHtml(s.id)}${s.own ? ' <span class="xg-own">its tvg-id</span>' : ''}</div>
           ${s.reasons && s.reasons.length ? `<div class="gs-suggest-reasons">${escHtml(s.reasons.join(' · '))}</div>` : ''}
-          ${airingBadge(s.airing)}
+          ${airingBadge(s.schedule)}
           ${s.has_programmes ? renderSchedule(s.upcoming) : '<div class="xg-empty-sched">This guide lists the channel but has no programmes for it.</div>'}
         </div>
         <div class="gs-suggest-actions">
           ${d.query ? '' : confPill(s.confidence)}
           ${s.current
             ? '<span class="xg-inuse">✓ In use</span>'
-            : `<button class="btn-apply-gn" data-xg="use" data-guide="${Number(s.guide)}" data-id="${escHtml(s.id)}">Use this guide</button>`}
+            : `<button class="btn-apply-gn" data-xg="use" data-guide="${Number(s.guide)}" data-id="${escHtml(s.id)}">${s.own ? 'Use its tvg-id' : s.main ? 'Use this channel' : 'Use this guide'}</button>`}
         </div>
       </div>`).join('') + '</div>';
   }
@@ -426,7 +566,8 @@
     return `
       ${renderFlow(d)}
       <div class="xg-search"><input type="search" id="xg-q" autocomplete="off" spellcheck="false"
-        placeholder="${escHtml(guideCountLabel(d.guides))}" value="${escHtml(d.query || '')}"></div>
+        placeholder="${escHtml(guideCountLabel(d.guides, d.guide))}" value="${escHtml(d.query || '')}"></div>
+      ${renderGuideScope(d)}
       ${pending.length ? `<p class="xg-note">Not read yet: ${escHtml(pending.join(', '))}. Its channels appear after the next import.</p>` : ''}
       <div class="gs-dvr-label" style="margin-top:0.2rem">${d.query ? 'Search results' : 'Best matches'}</div>
       <div id="xg-results">${renderSuggestionCards(d)}</div>
@@ -435,8 +576,11 @@
       </div>`;
   }
 
-  async function xgFetch(channelId, query) {
-    const qs = query ? `?q=${encodeURIComponent(query)}` : '';
+  async function xgFetch(channelId, query, guide) {
+    const p = new URLSearchParams();
+    if (query) p.set('q', query);
+    if (guide != null) p.set('guide', guide);
+    const qs = p.toString() ? `?${p}` : '';
     const r = await fetch(`/api/channels/${channelId}/guide-suggestions${qs}`);
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.json();
@@ -445,7 +589,7 @@
   async function xgRefresh(query) {
     const seq = ++xg.seq;
     try {
-      const d = await xgFetch(xg.channelId, query);
+      const d = await xgFetch(xg.channelId, query, xg.guide);
       if (seq !== xg.seq) return;   // a newer search is on its way
       xg.data = d;
       if (query === undefined) {
@@ -455,6 +599,10 @@
       } else {
         const res = document.getElementById('xg-results');
         if (res) res.innerHTML = renderSuggestionCards(d);
+        document.querySelectorAll('#gs-pane-xml .xg-scope').forEach(b =>
+          b.classList.toggle('on', (b.dataset.guide === '' ? null : Number(b.dataset.guide)) === d.guide));
+        const q = document.getElementById('xg-q');
+        if (q) q.placeholder = guideCountLabel(d.guides, d.guide);
         const label = res?.previousElementSibling;
         if (label) label.textContent = d.query ? 'Search results' : 'Best matches';
       }
@@ -473,9 +621,9 @@
       pill.textContent = d.current.found === false ? 'not found' : 'in use';
       pill.style.display = '';
     } else {
-      const top = (d.suggestions || [])[0];
+      const top = (d.suggestions || []).find(s => !s.main);
       pill.className = 'gs-tab-pill';
-      pill.textContent = top && top.confidence === 'strong' && top.airing !== 'different' ? 'match found' : '';
+      pill.textContent = top && !top.main && !d.channel.is_event && top.confidence === 'strong' && scheduleOk(top) ? 'match found' : '';
       pill.style.display = pill.textContent ? '' : 'none';
     }
   }
@@ -486,13 +634,13 @@
     try {
       const r = await fetch(`/api/channels/${xg.channelId}/guide-override`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(guide ? { guide, channel_id: id } : { guide: null }),
+        body: JSON.stringify(guide != null ? { guide, channel_id: id } : { guide: null }),
       });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
       await xgRefresh();
       const pane = document.getElementById('gs-pane-xml');
-      pane?.insertAdjacentHTML('beforeend', `<div class="xg-toast">${guide
+      pane?.insertAdjacentHTML('beforeend', `<div class="xg-toast">${xg.data.current
         ? `Saved. <strong>${escHtml(xg.data.channel.name)}</strong> now takes its listings from <strong>${escHtml(xg.data.current?.guide_label || '')}</strong>. They fill in after the import that just started.`
         : 'Saved. The channel is back on its playlist guide; its listings fill in after the import that just started.'}</div>`);
       notifyGuideApplied(xg.channelId, xg.data.current);
@@ -541,8 +689,8 @@
         </div>`;
       }
       let evidence = '';
-      if (m.airing === 'same') evidence = `<span class="ok">✓ same programme on now</span>`;
-      else if (m.airing === 'different') evidence = `<span class="bad">≠ now: “${escHtml((r.now || {}).title || '')}” vs “${escHtml((m.now || {}).title || '')}”</span>`;
+      const sum = scheduleSummary(m.schedule, true);
+      if (sum) evidence = `<span class="${sum.cls === 'same' ? 'ok' : sum.cls === 'different' ? 'bad' : ''}" title="${escHtml(sum.title)}">${sum.text}</span>`;
       else if (m.now) evidence = `now: ${escHtml(m.now.title)}`;
       return `<label class="xg-bulk-row">
         <input type="checkbox" data-row="${i}" ${r.suggested ? 'checked' : ''}>
@@ -555,9 +703,10 @@
     }).join('');
     return `<button class="xg-link" data-xg="back">← Back to ${escHtml(xg.data.channel.name)}</button>
       <div class="gs-title" style="margin-top:0.6rem">Match ${escHtml(d.source_label)}'s channels to ${escHtml(guides)}</div>
-      <p class="xg-bulk-intro">Each channel is paired with its closest name in the additional guide. Ticked for you: strong matches that aren't
-        showing something else right now, on channels without a Gracenote ID. Like-named channels from another country (a US channel and
-        its NZ namesake) usually show <span style="color:var(--warning-soft)">≠ something else</span>; leave those unticked.</p>
+      <p class="xg-bulk-intro">Each channel is paired with its closest name in the additional guide, and their next few programmes are
+        compared. Ticked for you: strong matches that aren't on a different schedule, on channels without a Gracenote ID. Like-named
+        channels from another country (a US channel and its NZ namesake) usually show <span style="color:var(--warning-soft)">≠ different schedule</span>;
+        leave those unticked.</p>
       <div class="xg-bulk-tools"><span id="xg-bulk-count"></span>
         <button class="xg-link" data-xg="bulk-none">Untick all</button></div>
       <div class="xg-bulk-list" id="xg-bulk-list">${rows}</div>
@@ -621,6 +770,11 @@
     if (el.dataset.gsTab) { switchTab(el.dataset.gsTab); return; }
     const action = el.dataset.xg;
     if (action === 'use') xgSetOverride(Number(el.dataset.guide), el.dataset.id, el);
+    else if (action === 'scope') {
+      xg.guide = el.dataset.guide === '' ? null : Number(el.dataset.guide);
+      xgRefresh(document.getElementById('xg-q')?.value.trim() || '');
+      document.getElementById('xg-q')?.focus({ preventScroll: true });
+    }
     else if (action === 'use-main') xgSetOverride(null, null, el);
     else if (action === 'bulk') xgOpenBulk();
     else if (action === 'back') xgRefresh();
@@ -670,7 +824,7 @@
     // Freeze any underlying scroll container (e.g. community map overlay) so
     // touch scroll doesn't bleed through on mobile.
     document.getElementById('cm-overlay')?.classList.add('gs-open');
-    xg.channelId = channelId; xg.data = null; xg.bulk = null; xg.seq++;
+    xg.channelId = channelId; xg.data = null; xg.bulk = null; xg.guide = null; xg.seq++;
 
     try {
       const [suggestResp, previewResp, guideData] = await Promise.all([
@@ -688,10 +842,14 @@
       // XMLTV guides. It opens first when it's already in use, or when the
       // channel has no Gracenote ID and a guide has a strong match.
       const hasXml = !!xg.data;
-      const topXml = hasXml ? (xg.data.suggestions || [])[0] : null;
+      const topXml = hasXml ? (xg.data.suggestions || []).find(s => !s.main) : null;
       const tab = opts?.tab || (hasXml && (xg.data.current ||
-        (!ch.gracenote_id && topXml && topXml.confidence === 'strong' && topXml.airing !== 'different')) ? 'xml' : 'gn');
+        (!xg.data.channel.is_event && !ch.gracenote_id && topXml && topXml.confidence === 'strong' && scheduleOk(topXml))) ? 'xml' : 'gn');
 
+      // Where the listings under "This channel" come from.
+      const mineLabel = hasXml
+        ? `from ${xg.data.current ? xg.data.current.guide_label : (xg.data.main_guide || 'the playlist guide')}`
+        : (previewData?.channel?.source_display_name ? `from ${previewData.channel.source_display_name}` : '');
       content.innerHTML = `
         <div class="gs-header">
           <div class="gs-title">${hasXml ? 'Find a guide' : 'Gracenote Suggestions'}</div>
@@ -701,12 +859,13 @@
             ${ch.category    ? ` · ${escHtml(ch.category)}`    : ''}
             ${ch.language    ? ` · ${escHtml(ch.language)}`    : ''}
           </div>
+          ${renderChannelSchedule(previewData, mineLabel)}
           ${hasXml ? `<div class="gs-tabs" role="tablist">
               <button class="gs-tab" data-gs-tab="gn" role="tab">Gracenote</button>
               <button class="gs-tab" data-gs-tab="xml" role="tab">XMLTV guides <span class="gs-tab-pill" id="gs-tab-xml-pill" style="display:none"></span></button>
             </div>` : ''}
         </div>
-        <div id="gs-pane-gn">${renderGracenoteSuggestions(ch, data, previewData)}</div>
+        <div id="gs-pane-gn">${renderGracenoteSuggestions(ch, data, previewData, { omitNow: true })}</div>
         ${hasXml ? `<div id="gs-pane-xml" style="display:none">${renderGuideTab(xg.data)}</div>` : ''}
         <div class="preview-actions" style="margin-top:1rem;margin-bottom:0">
           <button class="btn-cancel-modal" onclick="closeGracenoteSuggestModal()">Close</button>
@@ -715,7 +874,9 @@
 
       // Fire tvtv now-playing lookups — use unique element IDs to avoid duplicate-ID conflicts
       // when the same station appears in both the community map and DVR results.
+      const curId = String(ch.gracenote_id || '').trim();
       const lookups = [
+        ...(curId ? [{ sid: curId, eid: `gs-now-cur-${curId}` }] : []),
         ...(data.channel?.csv_suggestion?.tmsid
           ? [{ sid: String(data.channel.csv_suggestion.tmsid), eid: `gs-now-csv-${data.channel.csv_suggestion.tmsid}` }]
           : []),
@@ -727,7 +888,7 @@
       ];
       lookups.forEach(async ({ sid, eid }) => {
         try {
-          const r = await fetch(`/api/stations/${encodeURIComponent(sid)}/now-playing`);
+          const r = await fetch(`/api/stations/${encodeURIComponent(sid)}/now-playing?channel=${Number(channelId)}`);
           const d = await r.json();
           const el = document.getElementById(eid);
           if (el) renderNowPlayingInto(el, d);

@@ -3,6 +3,7 @@ with an XMLTV guide). Each playlist is its own Source row named `m3u_<slug>`;
 see app/scrapers/playlist.py."""
 import logging
 import os
+import re
 import tempfile
 from datetime import datetime, timezone
 from collections import Counter
@@ -366,7 +367,8 @@ def _remap_guide_overrides(source: Source, old_extras: list[str], new_extras: li
             if url in new_extras:
                 mapping[i] = new_extras.index(url) + 1
     cleared = 0
-    for ch in Channel.query.filter(Channel.source_id == source.id, Channel.guide_extra != None).all():
+    # Guide 0 (the main guide under another id) isn't on this list.
+    for ch in Channel.query.filter(Channel.source_id == source.id, Channel.guide_extra > 0).all():
         new = mapping.get(ch.guide_extra)
         if new is None:
             ch.guide_extra = ch.guide_extra_id = None
@@ -611,6 +613,7 @@ def _guides_summary(source: Source, guides: list[dict]) -> list[dict]:
     return [{
         'index': g['index'],
         'label': g['label'],
+        'main': bool(g.get('main')),
         'imported': g['channels'] is not None,
         'checked_at': g['checked_at'],
         'channel_count': len(g['channels'] or []),
@@ -618,76 +621,88 @@ def _guides_summary(source: Source, guides: list[dict]) -> list[dict]:
     } for g in guides]
 
 
-def _now_on(channel_ids) -> dict[int, dict]:
-    """{channel id: {'title', 'subtitle'}} for what each channel's stored
-    listings say is on now."""
-    ids = list(channel_ids)
-    if not ids:
-        return {}
-    now = datetime.now(timezone.utc)
-    rows = (db.session.query(Program.channel_id, Program.title, Program.episode_title)
-            .filter(Program.channel_id.in_(ids), Program.start_time <= now, Program.end_time > now).all())
-    return {cid: {'title': title, 'subtitle': sub} for cid, title, sub in rows}
-
-
 def _current_guide(ch: Channel, guides: list[dict]) -> dict | None:
-    from ..guide_match import find_channel
-    if not ch.guide_extra:
+    from ..guide_match import find_channel, real_programmes
+    if ch.guide_extra is None:
         return None
     guide = next((g for g in guides if g['index'] == ch.guide_extra), None)
     entry = find_channel(guides, ch.guide_extra, ch.guide_extra_id)
     return {
         'guide': ch.guide_extra,
-        'guide_label': guide['label'] if guide else f'guide {ch.guide_extra}',
+        'main': ch.guide_extra == 0,
+        'guide_label': guide['label'] if guide else ('playlist guide' if ch.guide_extra == 0
+                                                       else f'guide {ch.guide_extra}'),
         'id': ch.guide_extra_id,
         'name': (entry or {}).get('name') or ch.guide_extra_id,
         # Not listed (or listed without programmes) at the last import: the
         # channel gets placeholder blocks until it's pointed elsewhere.
         'found': bool(entry and entry.get('programmes')) if guide and guide['channels'] is not None else None,
-        'upcoming': (entry or {}).get('upcoming') or [],
+        'upcoming': real_programmes((entry or {}).get('upcoming')),
     }
+
+
+_EVENT_NETWORK_RE = re.compile(r'^\s*\[([^\]]+)\]')
 
 
 @playlists_bp.route('/channels/<int:channel_id>/guide-suggestions', methods=['GET'])
 def channel_guide_suggestions(channel_id):
-    """Guide channels from the playlist's additional guides that best match
-    this channel, or a typed search (?q=). For the guide picker."""
-    from ..guide_match import airing_check, extra_guides, guide_label, now_airing, rank
+    """Guide channels from the playlist's guides (its main guide and its
+    additional ones) that best match this channel, or a typed search (?q=);
+    ?guide=<index> keeps to one guide, 0 being the main one. For the guide
+    picker."""
+    from ..guide_match import (airing_verdict, channel_schedules, guide_label, hint_words_for,
+                               now_airing, playlist_guides, rank, schedule_check)
     ch = Channel.query.get_or_404(channel_id)
     source = ch.source
     if not is_playlist_source(source.name):
         return jsonify({'available': False})
     from ..channel_tags import is_event_channel
-    # Event channels come and go with their game; they keep the main guide
-    # (unless one was already pointed elsewhere, which the tab can undo).
-    if is_event_channel(ch) and not ch.guide_extra:
-        return jsonify({'available': False, 'reason': 'event'})
-    guides = extra_guides(source)
+    is_event = is_event_channel(ch)
+    guides = playlist_guides(source)
     query = (request.args.get('q') or '').strip()[:100]
     limit = min(max(request.args.get('limit', 6, type=int), 1), 25)
     current = _current_guide(ch, guides)
-    suggestions = rank(ch.name, ch.guide_key, guides, query=query or None, limit=limit,
+    only = request.args.get('guide', type=int)
+    searched = [g for g in guides if g['index'] == only] if only is not None else guides
+    # An event is named after its game; the channel it airs on is the bracketed
+    # network in front ("[ESPN] W Michigan at Texas St"), so match on that.
+    match_name, match_key = ch.name, ch.guide_key
+    network = _EVENT_NETWORK_RE.match(ch.name or '') if is_event else None
+    if network:
+        match_name, match_key = network.group(1), None
+    suggestions = rank(match_name, match_key, searched, query=query or None, limit=limit,
                        min_score=0.5 if query else 0.35)
-    # What the channel shows now per its main guide, to check each candidate
-    # against. A channel already on an additional guide has that guide's
-    # listings stored, which would only ever agree with itself.
+    # The channel's own coming programmes per its main guide, to check each
+    # candidate's schedule against. A channel already on an additional guide
+    # has that guide's listings stored, which would only agree with itself.
     now = datetime.now(timezone.utc)
-    on_now = None if ch.guide_extra else _now_on([ch.id]).get(ch.id)
+    mine = [] if ch.guide_extra is not None else channel_schedules([ch.id], now).get(ch.id, [])
+    hints = hint_words_for(ch) if is_event else frozenset()
+    own_id = (ch.guide_key or '').casefold()
     for s in suggestions:
-        s['current'] = bool(current and s['guide'] == current['guide']
-                            and (s['id'] or '').casefold() == (current['id'] or '').casefold())
+        sid = (s['id'] or '').casefold()
+        if current:
+            s['current'] = s['guide'] == current['guide'] and sid == (current['id'] or '').casefold()
+        else:
+            # On no override, the main guide's channel under its own tvg-id is in use.
+            s['current'] = bool(s['guide'] == 0 and own_id and sid == own_id)
+        s['own'] = bool(s['guide'] == 0 and own_id and sid == own_id)
         s['now'] = now_airing(s['upcoming'], now)
-        s['airing'] = airing_check((on_now or {}).get('title'), (on_now or {}).get('subtitle'), s['now'])
+        # The channel in use would only agree with itself.
+        s['schedule'] = None if s['current'] else schedule_check(mine, s['upcoming'], now, hint_words=hints)
+        s['airing'] = airing_verdict(s['schedule'])
     epg_url = (source.config or {}).get('epg_url')
     return jsonify({
         'available': True,
         'channel': {'id': ch.id, 'name': ch.name, 'guide_key': ch.guide_key,
+                    'is_event': is_event, 'network': network.group(1) if network else None,
                     'source_id': source.id, 'source_label': source.display_name or source.name,
-                    'gracenote_id': ch.gracenote_id or None, 'now': on_now},
+                    'gracenote_id': ch.gracenote_id or None, 'schedule': mine},
         'main_guide': guide_label(epg_url) if epg_url else None,
         'guides': _guides_summary(source, guides),
         'current': current,
         'query': query,
+        'guide': only,
         'suggestions': suggestions,
     })
 
@@ -698,9 +713,13 @@ def playlist_guide_matches(source_id):
     guides, for pointing many channels at once. Channels already pointed at a
     guide are listed with it; channels with no plausible match are left out."""
     from ..channel_tags import is_event_channel
-    from ..guide_match import LIKELY, STRONG, airing_check, extra_guides, now_airing, rank
+    from ..guide_match import (LIKELY, STRONG, airing_verdict, channel_schedules, extra_guides,
+                               now_airing, playlist_guides, rank, schedule_check)
     source = _playlist_source_or_404(source_id)
-    guides = extra_guides(source)
+    all_guides = playlist_guides(source)
+    # Matching by name is for the additional guides: in the main guide a
+    # channel's best name match is normally the channel it already uses.
+    guides = [g for g in all_guides if not g['main']]
     only = request.args.get('guide', type=int)
     if only:
         guides = [g for g in guides if g['index'] == only]
@@ -710,30 +729,31 @@ def playlist_guide_matches(source_id):
                               .order_by(Channel.name).all())
                 if not is_event_channel(ch)]
     now = datetime.now(timezone.utc)
-    on_now = _now_on(ch.id for ch in channels if not ch.guide_extra)
+    schedules = channel_schedules((ch.id for ch in channels if ch.guide_extra is None), now)
     for ch in channels:
-        current = _current_guide(ch, guides) if ch.guide_extra else None
+        current = _current_guide(ch, all_guides) if ch.guide_extra is not None else None
         best = rank(ch.name, ch.guide_key, guides, limit=1, min_score=0.72)
         if not best and not current:
             continue
         match = best[0] if best else None
         if match:
             match['now'] = now_airing(match['upcoming'], now)
-            mine = on_now.get(ch.id) or {}
-            match['airing'] = airing_check(mine.get('title'), mine.get('subtitle'), match['now'])
+            match['schedule'] = schedule_check(schedules.get(ch.id, []), match['upcoming'], now)
+            match['airing'] = airing_verdict(match['schedule'])
         rows.append({
             'channel_id': ch.id,
             'name': ch.name,
             'enabled': bool(ch.is_enabled),
             'group': ch.playlist_group,
             'gracenote_id': ch.gracenote_id or None,
-            'now': on_now.get(ch.id),
+            'now': now_airing(schedules.get(ch.id, []), now),
             'current': current,
             'match': match,
-            # Pre-ticked: a strong name match not contradicted by what's on,
-            # on a channel that has no Gracenote guide to fall back on.
+            # Pre-ticked: a strong name match whose schedule doesn't argue
+            # against it, on a channel with no Gracenote guide to fall back on.
             'suggested': bool(match and not current and match['confidence'] == STRONG
-                              and match['airing'] != 'different' and not ch.gracenote_id),
+                              and (match['schedule'] or {}).get('verdict') in (None, 'same', 'similar')
+                              and not ch.gracenote_id),
         })
     rows.sort(key=lambda r: (r['current'] is not None, not r['suggested'],
                              {STRONG: 0, LIKELY: 1}.get((r['match'] or {}).get('confidence'), 2),
@@ -765,8 +785,9 @@ def set_playlist_guide_overrides(source_id):
             return jsonify({'error': 'Every item needs a channel_id from this playlist'}), 400
         guide, xmltv_id = item.get('guide'), item.get('id')
         if guide is not None:
-            if isinstance(guide, bool) or not isinstance(guide, int) or not 1 <= guide <= len(extras):
-                return jsonify({'error': f'guide must be 1 to {len(extras)}'}), 400
+            lowest = 0 if ((source.config or {}).get('epg_url') or '').strip() else 1
+            if isinstance(guide, bool) or not isinstance(guide, int) or not lowest <= guide <= len(extras):
+                return jsonify({'error': f'guide must be {lowest} to {len(extras)}'}), 400
             if not isinstance(xmltv_id, str) or not xmltv_id.strip() or len(xmltv_id.strip()) > 256:
                 return jsonify({'error': "id must be the guide's channel id"}), 400
             xmltv_id = xmltv_id.strip()

@@ -1063,18 +1063,19 @@ def sources():
 def _guide_chips(page_channels) -> dict:
     """{channel id: chip} for channels on this page that take their listings
     from one of their playlist's additional guides (app/guide_match.py)."""
-    from ..guide_match import extra_guides, find_channel
+    from ..guide_match import find_channel, playlist_guides
     chips, guides_by_source = {}, {}
     for ch in page_channels:
-        if not ch.guide_extra:
+        if ch.guide_extra is None:
             continue
         if ch.source_id not in guides_by_source:
-            guides_by_source[ch.source_id] = extra_guides(ch.source)
+            guides_by_source[ch.source_id] = playlist_guides(ch.source)
         guides = guides_by_source[ch.source_id]
         guide = next((g for g in guides if g['index'] == ch.guide_extra), None)
         entry = find_channel(guides, ch.guide_extra, ch.guide_extra_id)
         chips[ch.id] = {
-            'label': guide['label'] if guide else f'guide {ch.guide_extra}',
+            'label': guide['label'] if guide else ('playlist guide' if ch.guide_extra == 0
+                                                   else f'guide {ch.guide_extra}'),
             'name': (entry or {}).get('name') or ch.guide_extra_id,
             'id': ch.guide_extra_id,
             'missing': bool(guide and guide['channels'] is not None and not (entry and entry.get('programmes'))),

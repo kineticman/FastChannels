@@ -71,8 +71,8 @@ EXTRA_GUIDES_CACHE_KEY = 'extra_guide_channels'
 EXTRA_GUIDE_CHANNELS_MAX = 5000
 # Each listed channel keeps its next few programmes, so a channel's guide can
 # be previewed when choosing it.
-EXTRA_GUIDE_PREVIEW_PROGRAMMES = 4
-EXTRA_GUIDE_PREVIEW_HOURS = 36
+EXTRA_GUIDE_PREVIEW_PROGRAMMES = 10
+EXTRA_GUIDE_PREVIEW_HOURS = 48
 
 EPG_PAST_HOURS = 2
 EPG_FUTURE_DAYS = 7
@@ -513,14 +513,16 @@ class PlaylistScraper(BaseScraper):
             return []
 
         # Channels the user pointed at an additional guide take their listings
-        # from it alone; the main guide skips them.
+        # from it alone; the main guide skips them. Guide 0 is the main guide
+        # itself under another of its channel ids (the tvg-id is wrong).
         wanted_ids = {ch.source_channel_id for ch in wanted}
-        overrides = {sid: o for sid, o in self._guide_overrides(len(extra_urls)).items()
+        overrides = {sid: o for sid, o in self._guide_overrides(len(extra_urls), bool(epg_url)).items()
                      if sid in wanted_ids}
 
         now = datetime.now(timezone.utc)
         window = (now - timedelta(hours=EPG_PAST_HOURS), now + timedelta(days=EPG_FUTURE_DAYS))
         programs: list[ProgramData] = []
+        main_listing = None
 
         if epg_url:
             # XMLTV channel id → our channel ids. Several playlist entries can
@@ -529,14 +531,26 @@ class PlaylistScraper(BaseScraper):
             by_name: dict[str, list[str]] = {}
             for ch in wanted:
                 if ch.source_channel_id in overrides:
+                    guide, xmltv_id = overrides[ch.source_channel_id]
+                    if guide == 0:
+                        by_guide_id.setdefault(xmltv_id.casefold(), []).append(ch.source_channel_id)
                     continue
                 if ch.guide_key:
                     by_guide_id.setdefault(ch.guide_key.casefold(), []).append(ch.source_channel_id)
                 else:
                     # No tvg-id: fall back to matching the guide's display-name.
                     by_name.setdefault(ch.name.casefold(), []).append(ch.source_channel_id)
+            # Its channel list is saved too, for pointing a channel at another
+            # of its channels in the guide picker.
+            seen: dict[str, dict] = {}
             programs += self._import_guide(validate_url(epg_url, 'Guide URL'), 'Guide',
-                                           by_guide_id, by_name, window)
+                                           by_guide_id, by_name, window, channels_seen=seen)
+            main_listing = {'url': epg_url, 'channels': list(seen.values())[:EXTRA_GUIDE_CHANNELS_MAX]}
+            listed = {xid.casefold() for xid, info in seen.items() if info['programmes']}
+            remapped = {o[1].casefold() for o in overrides.values() if o[0] == 0}
+            for xmltv_id in sorted(remapped - listed):
+                logger.warning('[%s] the guide has no programmes for channel id %r, which a channel '
+                               'points at; it gets placeholder blocks', self.source_name, xmltv_id)
 
         # Every additional guide is read even when no channel uses it yet: its
         # channel list is saved for picking which channel to point at.
@@ -557,11 +571,11 @@ class PlaylistScraper(BaseScraper):
                     logger.warning('[%s] %s has no programmes for channel id %r, which %d channel(s) '
                                    'point at; they get placeholder blocks', self.source_name, label,
                                    xmltv_id, len(sids))
-        if extra_urls:
-            self._update_cache(EXTRA_GUIDES_CACHE_KEY, {
-                'checked_at': now.isoformat(),
-                'guides': listings,
-            })
+        self._update_cache(EXTRA_GUIDES_CACHE_KEY, {
+            'checked_at': now.isoformat(),
+            'main': main_listing,
+            'guides': listings,
+        })
 
         programs = [p for p in close_open_ends(programs) if p.end_time >= window[0]]
         matched = len({p.source_channel_id for p in programs})
@@ -570,10 +584,11 @@ class PlaylistScraper(BaseScraper):
                     f' ({len(overrides)} from additional guides)' if overrides else '')
         return programs
 
-    def _guide_overrides(self, extra_count: int) -> dict[str, tuple[int, str]]:
+    def _guide_overrides(self, extra_count: int, has_main: bool = True) -> dict[str, tuple[int, str]]:
         """{source_channel_id: (guide number, its channel id)} for this
-        playlist's channels pointed at one of its additional guides."""
-        if not extra_count:
+        playlist's channels pointed at one of its additional guides (1…n) or
+        at another channel of its main guide (0)."""
+        if not extra_count and not has_main:
             return {}
         from ..extensions import db
         from ..models import Channel, Source
@@ -583,7 +598,7 @@ class PlaylistScraper(BaseScraper):
                         Channel.guide_extra != None, Channel.guide_extra_id != None)
                 .all())
         return {sid: (guide, xmltv_id) for sid, guide, xmltv_id in rows
-                if sid and xmltv_id and 1 <= guide <= extra_count}
+                if sid and xmltv_id and (1 if not has_main else 0) <= guide <= extra_count}
 
     def _import_guide(self, url: str, label: str, by_guide_id: dict[str, list[str]],
                       by_name: dict[str, list[str]], window, channels_seen: dict | None = None,

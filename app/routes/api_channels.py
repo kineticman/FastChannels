@@ -374,10 +374,12 @@ def set_guide_override(channel_id):
     if guide is None:
         guide, xmltv_id = None, None
     else:
+        # 0: another channel of the playlist's own guide; 1…n: an additional guide.
         extras = (source.config or {}).get('extra_epg_urls') or []
-        if isinstance(guide, bool) or not isinstance(guide, int) or not 1 <= guide <= len(extras):
-            return jsonify({'error': f'guide must be 1 to {len(extras)}, the playlist\'s additional guides'
-                                     if extras else 'This playlist has no additional guides'}), 400
+        lowest = 0 if ((source.config or {}).get('epg_url') or '').strip() else 1
+        if isinstance(guide, bool) or not isinstance(guide, int) or not lowest <= guide <= len(extras):
+            return jsonify({'error': f'guide must be {lowest} to {len(extras)}'
+                                     if extras or not lowest else 'This playlist has no guides'}), 400
         if not isinstance(xmltv_id, str) or not xmltv_id.strip() or len(xmltv_id.strip()) > 256:
             return jsonify({'error': 'channel_id must be the guide\'s channel id'}), 400
         xmltv_id = xmltv_id.strip()
@@ -390,7 +392,9 @@ def set_guide_override(channel_id):
         db.session.rollback()
         return jsonify({'error': 'Database busy — a scrape job is running. Try again in a moment.'}), 503
     logger.info('[%s] channel %s guide: %s', source.name, ch.name,
-                f'additional guide {guide}, channel {xmltv_id!r}' if guide else 'main guide')
+                'main guide' if guide is None else
+                f'main guide channel {xmltv_id!r}' if guide == 0 else
+                f'additional guide {guide}, channel {xmltv_id!r}')
     if source.is_enabled:
         trigger_scrape(source.name)
     _invalidate_and_refresh_xml()

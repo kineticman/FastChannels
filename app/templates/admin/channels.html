@@ -848,7 +848,6 @@
       gap: 0.25rem;
       position: relative;
     }
-    .gn-event-note { color: var(--text-dim); font-size: 0.75rem; font-style: italic; cursor: help; white-space: nowrap; }
     /* The search button, when the channel takes its listings from one of its
        playlist's additional XMLTV guides: same size, says XML instead. */
     .gs-open-btn.xg-on {
@@ -1891,12 +1890,6 @@
             {# ── Gracenote ID cell ── #}
             <td class="gn-cell">
               {% set gn_mode = ch.gracenote_mode or ('manual' if ch.gracenote_locked and ch.gracenote_id else 'auto') %}
-              {# An event channel's listing is its game, built from the event itself;
-                 a Gracenote station would replace it with the network's schedule.
-                 Controls stay only where an ID is already set, so it can be cleared. #}
-              {% if is_event_channel(ch) and not ch.gracenote_id and not ch.guide_extra %}
-              <span class="gn-event-note" title="Event channels take their guide entry from the event itself: the game, its sport and league, live from start to finish. They don't use a Gracenote station or an additional guide.">Game listing</span>
-              {% else %}
               <div class="gn-wrap">
                 <select class="gn-mode" id="gn-mode-{{ ch.id }}" data-channel-id="{{ ch.id }}" data-original-mode="{{ gn_mode }}" onchange="gnModeChanged(this)" style="display:none">
                   <option value="auto" {% if gn_mode == 'auto' %}selected{% endif %}>Auto</option>
@@ -1929,7 +1922,6 @@
                         title="{% if chip and chip.missing %}Listings: {{ chip.label }} had nothing for id {{ chip.id }} at the last import, so this channel shows placeholder blocks. Click to pick another.{% elif chip %}Listings from {{ chip.label }}: {{ chip.name }} (id {{ chip.id }}). Click to change.{% elif ch.source.name.startswith('m3u_') %}Find this channel's guide: Gracenote, or one of its playlist's additional XMLTV guides{% else %}Search and rank Gracenote suggestions{% endif %}">{% if chip %}{% if chip.missing %}XML!{% else %}XML{% endif %}{% else %}🔍{% endif %}</button>
                 <span class="gn-status" id="gn-status-{{ ch.id }}"></span>
               </div>
-              {% endif %}
             </td>
 
             <td id="inspect-cell-{{ ch.id }}" class="actions-col">
