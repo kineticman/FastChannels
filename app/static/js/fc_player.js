@@ -550,14 +550,21 @@
   // Select the best playable variant and keep it: tallest (within the player's
   // maxHeight restriction), then highest frame rate, then bitrate. Re-run on
   // trackschanged, since multi-period streams (ad breaks) bring new variant lists.
+  // Variants are video x audio pairs, so only pairs in one language compete:
+  // English if the stream has it, else whatever Shaka picked. Without that, a
+  // Spanish audio rendition with a higher bitrate (or listed first on a tie)
+  // won, overriding preferredAudioLanguage (Showtime East/West on Paramount+).
   function pinBestVariant(player) {
     try {
-      const tracks = player.getVariantTracks().filter((t) => t.allowedByApplication !== false && t.allowedByKeySystem !== false);
+      let tracks = player.getVariantTracks().filter((t) => t.allowedByApplication !== false && t.allowedByKeySystem !== false);
       if (!tracks.length) return;
+      const isEnglish = (t) => /^en(-|$)/i.test(t.language || '');
+      const active = tracks.find((t) => t.active);
+      if (tracks.some(isEnglish)) tracks = tracks.filter(isEnglish);
+      else if (active) tracks = tracks.filter((t) => t.language === active.language);
       const score = (t) => [t.height || 0, Math.round((t.frameRate || 0) * 100), t.bandwidth || 0];
       const better = (a, b) => { const x = score(a), y = score(b); for (let i = 0; i < 3; i++) { if (x[i] !== y[i]) return x[i] > y[i]; } return false; };
       const best = tracks.reduce((a, b) => (better(b, a) ? b : a));
-      const active = tracks.find((t) => t.active);
       if (!active || active.id !== best.id) player.selectVariantTrack(best, true);
     } catch (e) {
       console.warn('[Shaka] pinBestVariant failed', e);
