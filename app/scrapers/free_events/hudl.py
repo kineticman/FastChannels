@@ -65,6 +65,11 @@ class Conference(EventNetwork):
         # league names, None for high-school networks; league: a fixed league
         # for non-school leagues.
         self.assoc, self.fixed_league = assoc, league
+        self.label, self.title = short, full
+        self.group = ('Hudl: summer baseball' if league else
+                      'Hudl: high schools' if assoc is None else
+                      'Hudl: NCAA conferences' if assoc == 'NCAA' else
+                      'Hudl: NAIA & USCAA conferences')
 
     # ── schedule ──
 

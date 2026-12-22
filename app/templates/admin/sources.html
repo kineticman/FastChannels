@@ -604,6 +604,18 @@
     }
     .config-checklist-item input { margin: 0; flex: none; }
     .config-checklist-count { color: var(--text-muted); font-size: 0.75rem; }
+    .config-checklist-wrap { display: flex; flex-direction: column; gap: 0.5rem; }
+    .config-checklist-wrap [hidden] { display: none !important; }
+    .config-checklist-tools { display: flex; align-items: center; gap: 0.8rem; flex-wrap: wrap; }
+    .field .config-checklist-tools input[type=search] { flex: 1; min-width: 12rem; width: auto; }
+    .config-checklist-tools label.config-checklist-item { white-space: nowrap; color: var(--text-soft); }
+    .config-checklist-group-head {
+      display: flex; align-items: center; gap: 0.5rem; margin: 0.2rem 0 0.25rem;
+    }
+    .config-checklist-group-name { font-size: 0.8rem; font-weight: 600; color: var(--text-soft); }
+    .config-checklist-group-on { font-size: 0.75rem; color: var(--text-muted); margin-right: auto; }
+    .config-checklist-group-head .btn { padding: 0.15rem 0.55rem; }
+    .config-checklist-empty { font-size: 0.8rem; color: var(--text-muted); padding: 0.3rem 0.1rem; }
     .config-list { display: flex; flex-direction: column; gap: 0.4rem; }
     .config-list-row { display: flex; align-items: center; gap: 0.4rem; }
     .config-list-row input { flex: 1; min-width: 0; }
@@ -611,7 +623,8 @@
     .config-list-add { align-self: flex-start; }
     .field input[type=text],
     .field input[type=password],
-    .field input[type=number] {
+    .field input[type=number],
+    .field input[type=search] {
       width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
       padding: 0.5rem 0.7rem; color: var(--text); font-size: 0.84rem; outline: none;
     }
@@ -3719,6 +3732,7 @@
 
         if (container) {
           container.innerHTML = renderConfigFields(sourceId, sourceName, schema, values, cfg);
+          checklistRefreshAll(container);
           container.classList.remove('hidden');
           if (sourceName === 'pbs') pbsLoadManualFeeds(sourceId);
         }
@@ -7842,21 +7856,55 @@
           control = `<select id="cfg-${sourceId}-${f.key}" data-key="${f.key}"${multiple}${size}${toggle}>${opts}</select>`;
         } else if (f.field_type === 'checklist' && Array.isArray(f.options) && f.options.length) {
           // Checked = on. The saved value lists the unchecked options.
+          // Options may carry a group (listed under a heading with All/None)
+          // and a title (hover text, also searched). A long list gets a
+          // search box and a "Ticked only" view.
           const off = new Set(String(val).split(',').map(v => v.trim()).filter(Boolean));
           const counts = (cfg && cfg.option_counts && cfg.option_counts[f.key]) || {};
-          const items = f.options.map(o => {
+          const itemHtml = o => {
             const v = String(o.value);
             const n = counts[v];
+            const find = `${o.label} ${o.title || ''} ${o.group || ''}`.toLowerCase();
             return `
-              <label class="config-checklist-item">
+              <label class="config-checklist-item" data-find="${escapeHtml(find)}"${o.title ? ` title="${escapeHtml(o.title)}"` : ''}>
                 <input type="checkbox" data-key="${f.key}" data-checklist="true" value="${escapeHtml(v)}"${off.has(v) ? '' : ' checked'}>
                 <span>${escapeHtml(o.label)}${n ? ` <span class="config-checklist-count">${n}</span>` : ''}</span>
               </label>`;
-          }).join('');
+          };
+          let body;
+          if (f.options.some(o => o.group)) {
+            const order = [];
+            const byGroup = {};
+            f.options.forEach(o => {
+              const g = o.group || '';
+              if (!byGroup[g]) { byGroup[g] = []; order.push(g); }
+              byGroup[g].push(o);
+            });
+            body = order.map(g => `
+              <div class="config-checklist-group">
+                <div class="config-checklist-group-head">
+                  <span class="config-checklist-group-name">${escapeHtml(g)}</span>
+                  <span class="config-checklist-group-on"></span>
+                  <button type="button" class="btn btn-configure" onclick="checklistSetGroup(this, true)">All</button>
+                  <button type="button" class="btn btn-configure" onclick="checklistSetGroup(this, false)">None</button>
+                </div>
+                <div class="config-checklist">${byGroup[g].map(itemHtml).join('')}</div>
+              </div>`).join('');
+          } else {
+            body = `<div class="config-checklist">${f.options.map(itemHtml).join('')}</div>`;
+          }
+          const tools = f.options.length > 15 ? `
+              <div class="config-checklist-tools">
+                <input type="search" placeholder="Find…" aria-label="Find in ${escapeHtml(f.label)}" oninput="checklistRefresh(this)">
+                <label class="config-checklist-item"><input type="checkbox" class="config-checklist-ticked" onchange="checklistRefresh(this)"> Ticked only</label>
+              </div>` : '';
           return `
             <div class="field field-full">
               <label>${escapeHtml(f.label)}${req}</label>
-              <div class="config-checklist">${items}</div>
+              <div class="config-checklist-wrap" onchange="checklistRefresh(this)">
+                ${tools}${body}
+                <div class="config-checklist-empty" hidden>Nothing matches.</div>
+              </div>
               ${help}
             </div>`;
         } else if (f.field_type === 'list') {
@@ -8078,6 +8126,44 @@
       }
     }
 
+    // Checklist (config_schema field_type 'checklist'): search, "Ticked
+    // only", per-group All/None and the "n of m on" counts.
+    function checklistRefresh(el) {
+      const wrap = el.closest('.config-checklist-wrap');
+      if (!wrap) return;
+      const search = wrap.querySelector('.config-checklist-tools input[type=search]');
+      const ticked = wrap.querySelector('.config-checklist-ticked');
+      const q = (search ? search.value : '').trim().toLowerCase();
+      const onlyTicked = !!(ticked && ticked.checked);
+      let shown = 0;
+      wrap.querySelectorAll('label.config-checklist-item[data-find]').forEach(item => {
+        const box = item.querySelector('input');
+        const hide = (q && !item.dataset.find.includes(q)) || (onlyTicked && !box.checked);
+        item.hidden = !!hide;
+        if (!hide) shown++;
+      });
+      wrap.querySelectorAll('.config-checklist-group').forEach(group => {
+        const boxes = [...group.querySelectorAll('input[data-checklist]')];
+        const on = boxes.filter(b => b.checked).length;
+        group.querySelector('.config-checklist-group-on').textContent = `${on} of ${boxes.length} on`;
+        group.hidden = !group.querySelector('label.config-checklist-item[data-find]:not([hidden])');
+      });
+      const empty = wrap.querySelector('.config-checklist-empty');
+      if (empty) empty.hidden = shown > 0;
+    }
+
+    function checklistSetGroup(btn, on) {
+      // All/None act on the boxes the current search shows.
+      const group = btn.closest('.config-checklist-group');
+      group.querySelectorAll('label.config-checklist-item[data-find]:not([hidden]) input[data-checklist]')
+        .forEach(b => { b.checked = on; });
+      checklistRefresh(btn);
+    }
+
+    function checklistRefreshAll(root) {
+      (root || document).querySelectorAll('.config-checklist-wrap').forEach(w => checklistRefresh(w));
+    }
+
     function clearConfigFields(sourceId) {
       document.querySelectorAll(`#source-config-${sourceId} .config-list`).forEach(list => {
         list.querySelectorAll('.config-list-row').forEach((row, i) => { if (i) row.remove(); });
@@ -8093,6 +8179,7 @@
           field.value = '';
         }
       });
+      checklistRefreshAll(document.getElementById(`source-config-${sourceId}`));
     }
 
     function toggleAdvanced(button) {

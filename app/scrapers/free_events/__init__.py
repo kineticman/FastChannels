@@ -94,6 +94,24 @@ def parse_url(raw_url: str) -> tuple[str, str, int | None, int | None]:
     return key, ref, num('start'), num('end')
 
 
+_GROUP_ORDER = ['Networks', 'Hudl: NCAA conferences', 'Hudl: NAIA & USCAA conferences',
+                'Hudl: high schools', 'Hudl: summer baseball']
+
+
+def _checklist_options() -> list[dict]:
+    """The Networks checklist, grouped under headings on the source card."""
+    def order(n):
+        g = n.group if n.group in _GROUP_ORDER else 'Networks'
+        return (_GROUP_ORDER.index(g), (n.label or n.name).lower())
+    out = []
+    for n in sorted(NETWORKS, key=order):
+        o = {'value': n.key, 'label': n.label or n.name, 'group': n.group}
+        if n.title:
+            o['title'] = n.title
+        out.append(o)
+    return out
+
+
 class FreeEventsScraper(BaseScraper):
     """
     Free live events from the leagues' and organizations' own streams, one
@@ -126,7 +144,7 @@ class FreeEventsScraper(BaseScraper):
     config_schema = [
         ConfigField(
             'disabled_networks', 'Networks', field_type='checklist',
-            options=[{'value': n.key, 'label': n.name} for n in sorted(NETWORKS, key=lambda n: n.name.lower())],
+            options=_checklist_options(),
             help_text=('Untick a network to drop its events. New networks start out on, '
                        'except the Hudl conferences: tick the ones you follow.'),
         ),

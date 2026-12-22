@@ -51,6 +51,11 @@ class EventNetwork:
     # False: the network starts unticked; the user opts in (the Hudl
     # conferences, of which there are dozens).
     default_on = True
+    # Heading the network is listed under on the source card's checklist,
+    # and its name there (defaults to name).
+    group = 'Networks'
+    label = ''
+    title = ''   # hover text / search terms on the checklist
 
     def events(self, scraper) -> list[Event]:
         raise NotImplementedError
