@@ -8,12 +8,13 @@ from datetime import datetime, timedelta, timezone
 
 from ..base import BaseScraper, ChannelData, ConfigField, ProgramData, StreamDeadError, EVENT_CHANNEL_TAG
 from ._common import Event, EventNotUp
-from . import bassmaster, gideo, hudl, nasaplus, pwhl, youtube
+from . import bassmaster, gideo, hudl, mltt, nasaplus, pwhl, youtube
 
 logger = logging.getLogger(__name__)
 
 NETWORKS = [
     pwhl.PWHL(),
+    mltt.MLTT(),
     nasaplus.NASAPlus(),
     bassmaster.Bassmaster(),
     *youtube.CHANNELS,
