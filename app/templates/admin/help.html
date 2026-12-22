@@ -141,6 +141,7 @@
           <li>Create custom feeds to filter by source, category, language, country, or Gracenote, or pin hand-picked channels.</li>
           <li><code>Include</code> chooses events and 24/7 channels, events only, or 24/7 channels only. With events included, tick sports to keep only those. <code>Unknown sport</code> picks up events that couldn't be matched to a sport.</li>
           <li>Each feed has its own stable <code>/feeds/&lt;slug&gt;/m3u</code> and <code>/epg.xml</code> — cached for fast delivery.</li>
+          <li>The plain <code>/m3u</code> playlists leave out every channel that has a Gracenote ID. In Jellyfin, Emby, TiviMate and other players, use the feed's <code>/native/m3u</code> with <code>/native/epg.xml</code> to get every channel.</li>
           <li>For Channels DVR (2026.08.25 or newer), a feed's <code>/m3u/mixed</code> playlist matches channels with a Gracenote ID to Gracenote and guides the rest from the feed's <code>epg.xml</code>. The separate <code>/m3u/gracenote</code> playlists are being retired.</li>
           <li><code>Add to Channels DVR</code> registers the feed directly in your DVR. Configure the DVR URL in <code>Settings</code> first.</li>
         </ul>

@@ -245,6 +245,8 @@ A built-in **Default** feed is created automatically and includes all enabled ch
 /feeds/sports/native/epg.xml
 ```
 
+**Which playlist to use:** a feed's plain `/m3u` (and the main `/m3u`) leaves out every channel that has a Gracenote ID. In Channels DVR, use `/m3u/mixed`. In Jellyfin, Emby, TiviMate and other players, use the feed's `/native/m3u` with `/native/epg.xml` to get every channel.
+
 Native M3U playlists name their guide in the `#EXTM3U` header (`url-tvg` / `x-tvg-url`), so TiviMate and similar players load the EPG without a separate URL.
 
 Feed outputs are cached and served from disk — fast for players polling on a schedule.
@@ -279,7 +281,7 @@ As you set filters, the feed modal shows a live count of matching channels.
 
 ### Using with Plex (unsupported)
 
-Jellyfin, Emby, and Channels DVR accept a feed's M3U + EPG URLs directly — paste and go. **Plex**
+Jellyfin, Emby, and Channels DVR accept a feed's M3U + EPG URLs directly — paste and go. Use the native pair for Jellyfin and Emby, and the mixed playlist for Channels DVR (see [Feeds](#feeds)). **Plex**
 is the exception: its Live TV & DVR only ingests from HDHomeRun-style tuners, so it needs a bridge
 (Channels DVR's Plex-tuner mode, or Threadfin) in front of FastChannels. It works but we **don't
 officially support it** — if you have the choice, use one of the apps above instead. For power users
