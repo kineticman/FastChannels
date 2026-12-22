@@ -881,10 +881,13 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
 
 
 def _free_network_name(ch) -> str | None:
-    if not ch.source or ch.source.name != 'free_networks':
+    """The network a Free Networks or Free Events channel comes from (its
+    channel id is "<network key>.<id>"), shown after the source's name."""
+    from .. import folded_sources
+    if not ch.source or ch.source.name not in folded_sources.NETWORK_HOSTS:
         return None
-    from ..scrapers.free_networks import network_name
-    return network_name(ch.source_channel_id)
+    key = (ch.source_channel_id or '').split('.', 1)[0]
+    return folded_sources.network_display_names(ch.source.name).get(key) if key else None
 
 
 @playback_bp.route('/channels/<int:channel_id>/preview', methods=['GET'])
