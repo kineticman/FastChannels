@@ -331,28 +331,30 @@ def _category_clause(values):
 
 
 def _network_clause(source_name, network):
-    """SQLAlchemy filter for one Free Networks network, or None.
+    """SQLAlchemy filter for one network of Free Networks or Free Events, or None.
 
-    Free Networks bundles dozens of networks under one source; its channel IDs
-    are "<network>.<id>", so a network is a prefix match on source_channel_id.
+    Both bundle many networks under one source; their channel IDs are
+    "<network>.<id>", so a network is a prefix match on source_channel_id.
     Ignored for any other source, so a leftover ?network= never empties a view.
     Shared by the Channels and Guide pages and the bulk API.
     """
-    if source_name != 'free_networks' or not network:
+    if source_name not in folded_sources.NETWORK_HOSTS or not network:
         return None
     return Channel.source_channel_id.startswith(f'{network}.', autoescape=True)
 
 
-def _network_facets(source_channel_ids):
-    """(key, name, count) per Free Networks network present in the given
-    source_channel_ids, sorted by name."""
-    from ..scrapers.free_networks import NETWORKS
+def _network_facets(source_name, source_channel_ids):
+    """(key, name, count) per network of a Free Networks / Free Events source
+    present in the given source_channel_ids, sorted by name."""
+    if source_name not in folded_sources.NETWORK_HOSTS:
+        return []
+    names = folded_sources.network_display_names(source_name)
     counts = {}
     for scid in source_channel_ids:
         key = (scid or '').split('.', 1)[0]
         counts[key] = counts.get(key, 0) + 1
     return sorted(
-        ((n.key, n.name, counts[n.key]) for n in NETWORKS if n.key in counts),
+        ((key, names[key], n) for key, n in counts.items() if key in names),
         key=lambda n: n[1].lower(),
     )
 
@@ -1425,9 +1427,10 @@ def channels():
         sports.append((UNKNOWN_SPORT, unknown_events))
 
     networks = []
-    if source_filter == 'free_networks':
+    if source_filter in folded_sources.NETWORK_HOSTS:
         networks = _network_facets(
-            scid for (scid,) in q_before_network.with_entities(Channel.source_channel_id)
+            source_filter,
+            (scid for (scid,) in q_before_network.with_entities(Channel.source_channel_id)),
         )
 
     page_names = {(ch.name or '').strip() for ch in channels.items if (ch.name or '').strip()}
@@ -1600,12 +1603,12 @@ def guide():
         cat_count_q = cat_count_q.filter(event_clause)
     categories = cat_count_q.group_by(Channel.category).order_by(Channel.category).all()
 
-    # Free Networks: a second dropdown narrows the guide to one network.
+    # Free Networks / Free Events: a second dropdown narrows the guide to one network.
     network  = request.args.get('network', type=str, default='').strip()
     networks = []
     selected_source = next((s for s in sources if s.id == source_id), None) if source_id else None
     source_name = selected_source.name if selected_source else None
-    if source_name == 'free_networks':
+    if source_name in folded_sources.NETWORK_HOSTS:
         net_q = (
             db.session.query(Channel.source_channel_id)
             .filter(Channel.source_id == source_id, Channel.is_active == True)
@@ -1614,7 +1617,7 @@ def guide():
             net_q = net_q.filter(Channel.is_enabled == True)
         elif state == 'disabled':
             net_q = net_q.filter(Channel.is_enabled == False)
-        networks = _network_facets(scid for (scid,) in net_q)
+        networks = _network_facets(source_name, (scid for (scid,) in net_q))
     else:
         network = ''
 
