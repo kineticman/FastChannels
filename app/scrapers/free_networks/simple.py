@@ -229,4 +229,14 @@ NETWORKS = [
                    'https://livestream.telvue.com/jacksonenergy1/f7b44cfafd5c52223d5498196c8a2e7b.sdp/playlist.m3u8',
                    logo='/static/logos/eplustv6/eplustv6.png', category='Local News', gracenote_id='44861'),
     ]),
+    # Plex-only elsewhere (sheet 12-21): the stream gotraveler.com plays on its
+    # homepage; Gracenote 124225 is the station DirecTV and Sling carry.
+    # Checked 2026-12-22.
+    StaticNetwork('gotraveler', 'GoTraveler', [
+        NetChannel('gotraveler', 'GoTraveler',
+                   'https://amg09501-amg09501c1-ottera-us-2535.playouts.now.amagi.tv/playlist/'
+                   'amg09501-quester-gotraveler-otteraus/playlist.m3u8',
+                   logo=_TMS_LOGO.format('124225'), category='Travel', gracenote_id='124225',
+                   description='Travel series and documentaries from around the world.'),
+    ]),
 ]
