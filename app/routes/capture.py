@@ -125,6 +125,8 @@ def m3u_capture_gracenote():
     from ..generators.m3u import generate_capture_m3u, _MASTER_GRACENOTE_START
     from .output import _filters
     if (filters := _filters()):
+        from ..xml_cache import note_filtered_gracenote_request
+        note_filtered_gracenote_request('master-capture-gracenote-m3u')
         return Response(generate_capture_m3u(filters, base_url=public_base_url(), gracenote=True,
                                              namespace_start=_MASTER_GRACENOTE_START),
                         mimetype='application/x-mpegurl',

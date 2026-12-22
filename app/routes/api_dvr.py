@@ -128,8 +128,7 @@ def _mixed_guide_unsupported(dvr_url: str):
     if parsed < _MIXED_GUIDE_MIN_DVR_VERSION:
         error = (f'Channels DVR {version} is too old for mixed guide mode, which needs '
                  '2026.08.25 or newer. Gracenote channels in this feed would show no guide. '
-                 'Update Channels DVR, or switch this feed back to separate standard + '
-                 'Gracenote playlists.')
+                 'Update Channels DVR first.')
     else:
         return None
     return jsonify({

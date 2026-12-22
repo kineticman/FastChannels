@@ -227,6 +227,38 @@ def sweep_unused_artifacts(live_keys: set[str], *, min_age_seconds: int = 600,
 _gracenote_fetch_logged: dict[str, float] = {}
 
 
+def _note_client_fetch(cache_key: str, now: float) -> None:
+    """Stamp the .requested marker, which only client fetches set."""
+    requested = _requested_path(cache_key)
+    try:
+        last_request = requested.stat().st_mtime
+    except OSError:
+        last_request = 0
+    if now - last_request > 60:
+        _touch(requested)
+    # About once a day per playlist (per worker process), so the Logs page
+    # shows who still uses the separate Gracenote playlists being retired (#122).
+    if cache_key.endswith('-gracenote-m3u') and now - _gracenote_fetch_logged.get(cache_key, 0) > 86400:
+        _gracenote_fetch_logged[cache_key] = now
+        import logging
+        logging.getLogger(__name__).info(
+            '[gracenote] separate Gracenote playlist fetched: %s (being retired; '
+            'switch to one mixed playlist)', gracenote_playlist_path(cache_key) or cache_key)
+
+
+def note_filtered_gracenote_request(cache_key: str) -> None:
+    """Record a client fetch of a main /gracenote playlist with filters
+    (/m3u/gracenote?source=...). Those are generated live, with no artifact, so
+    note_artifact_request never sees them. All filters of one playlist share a
+    marker: 'master-gracenote-m3u' is recorded as 'master-filtered-gracenote-m3u'.
+    Never fails the request it is recording."""
+    try:
+        _ensure_cache_dir()
+        _note_client_fetch(cache_key[:-len('gracenote-m3u')] + 'filtered-gracenote-m3u', time.time())
+    except OSError:
+        pass
+
+
 def note_artifact_request(cache_key: str) -> bool:
     """Record that a client just requested this artifact.
 
@@ -242,21 +274,7 @@ def note_artifact_request(cache_key: str) -> bool:
     # client requests stamp (.used is also stamped when an output is first
     # built). The Gracenote one feeds the dashboard's split-retirement notice.
     if cache_key.endswith(('-native', '-native-m3u', '-gracenote-m3u')):
-        requested = _requested_path(cache_key)
-        try:
-            last_request = requested.stat().st_mtime
-        except OSError:
-            last_request = 0
-        if now - last_request > 60:
-            _touch(requested)
-        # About once a day per playlist (per worker process), so the Logs page
-        # shows who still uses the separate Gracenote playlists being retired (#122).
-        if cache_key.endswith('-gracenote-m3u') and now - _gracenote_fetch_logged.get(cache_key, 0) > 86400:
-            _gracenote_fetch_logged[cache_key] = now
-            import logging
-            logging.getLogger(__name__).info(
-                '[gracenote] separate Gracenote playlist fetched: %s (being retired; '
-                'switch to one mixed playlist)', gracenote_playlist_path(cache_key) or cache_key)
+        _note_client_fetch(cache_key, now)
     try:
         age = now - marker.stat().st_mtime
     except FileNotFoundError:
@@ -314,8 +332,12 @@ def gracenote_playlist_path(cache_key: str) -> str | None:
     stem = cache_key[:-len('-gracenote-m3u')]
     if stem == 'master' or stem.startswith('master-'):
         part = stem[len('master-'):] if stem != 'master' else ''
+        # See note_filtered_gracenote_request.
+        filtered = part == 'filtered' or part.endswith('-filtered')
+        if filtered:
+            part = part[:-len('filtered')].rstrip('-')
         suffix = _GRACENOTE_PLAYLIST_SUFFIXES.get(part)
-        return f'/m3u{suffix}' if suffix else None
+        return f'/m3u{suffix}{"?..." if filtered else ""}' if suffix else None
     if not stem.startswith('feed-'):
         return None
     stem = stem[len('feed-'):]

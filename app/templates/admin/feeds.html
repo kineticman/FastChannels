@@ -2232,8 +2232,9 @@ async function saveFeed() {
     }
 
     // Fire prewarm requests before reload so cache is warm when page returns
-    const prewarmUrls = [saved.m3u_url, saved.epg_url, saved.gracenote_url].filter(Boolean);
-    if (saved.slug === 'default') prewarmUrls.push('/m3u', '/epg.xml', '/m3u/gracenote');
+    // (not the /gracenote ones: a fetch from here would count as a client still using them)
+    const prewarmUrls = [saved.m3u_url, saved.epg_url].filter(Boolean);
+    if (saved.slug === 'default') prewarmUrls.push('/m3u', '/epg.xml');
     await Promise.allSettled(prewarmUrls.map(u => fetch(u)));
     closeModal();
     location.reload();
@@ -2753,10 +2754,11 @@ function copyChip(e, chip, url) {
 
 // ── Post-save cache prewarm ───────────────────────────────────────────────
 function _prewarmFeed(feedData, statusEl) {
-  const urls = [feedData.m3u_url, feedData.epg_url, feedData.gracenote_url].filter(Boolean);
+  // Not the /gracenote ones: a fetch from here would count as a client still using them.
+  const urls = [feedData.m3u_url, feedData.epg_url].filter(Boolean);
   // For the default feed also prewarm the top-level /m3u and /epg.xml routes
   if (feedData.slug === 'default') {
-    urls.push('/m3u', '/epg.xml', '/m3u/gracenote');
+    urls.push('/m3u', '/epg.xml');
   }
   if (statusEl) { statusEl.textContent = '↻ Regenerating…'; statusEl.className = 'save-status'; }
   let done = 0;

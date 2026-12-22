@@ -156,9 +156,10 @@ avoids that with a single source.
 **Adding it by hand:** copy the URLs from the Built-in tab and add them as a
 custom channels source with stream format **HLS**, the feed's EPG URL as the
 XMLTV guide (optionally, a stream limit equal to your number of tuners).
-Without a feed, `/m3u/capture` (with `/epg.xml`) and `/m3u/capture/gracenote`
-cover every DRM channel; both take the same filters as the regular playlist, for example
-`/m3u/capture?source=paramount&source=pbs`.
+To cover every DRM channel, use the Default feed's
+`/feeds/default/m3u/capture/mixed` with `/feeds/default/epg.xml`; for only some of them,
+make a feed. The older `/m3u/capture` and `/m3u/capture/gracenote` pair still works
+for now, but its Gracenote half is [being retired](gracenote-mixed-guide.md).
 
 **What to expect:**
 

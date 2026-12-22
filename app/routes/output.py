@@ -16,7 +16,8 @@ from ..generators.xmltv import feed_xml_artifact_key, generate_xmltv_stream
 from ..models import AppSettings, Feed
 from ..url import public_base_url
 from ..xml_cache import (
-    get_artifact, get_xml_artifact, note_artifact_request, xml_artifact_path,
+    get_artifact, get_xml_artifact, note_artifact_request, note_filtered_gracenote_request,
+    xml_artifact_path,
     _xml_stale_path, _GLOBAL_XML_STALE,
 )
 
@@ -192,6 +193,7 @@ def m3u_gracenote():
     base_url     = public_base_url()
     filters      = _filters()
     if filters:
+        note_filtered_gracenote_request('master-gracenote-m3u')
         # namespace_start without a feed numbers from the master Gracenote rows.
         gn_start     = _MASTER_GRACENOTE_START
         content = generate_gracenote_m3u(filters, base_url=base_url, namespace_start=gn_start)
@@ -460,6 +462,7 @@ def m3u_prismcast_gracenote():
     base_url = public_base_url()
     filters  = _filters()
     if filters:
+        note_filtered_gracenote_request('master-prismcast-gracenote-m3u')
         inner        = (settings.effective_prismcast_inner_url() or base_url).strip().rstrip('/')
         gn_start     = _MASTER_GRACENOTE_START
         content = generate_prismcast_m3u(filters, base_url=base_url,
@@ -670,6 +673,7 @@ def m3u_fc_player_ah4c_gracenote():
     base_url = public_base_url()
     filters  = _filters()
     if filters:
+        note_filtered_gracenote_request('master-fc-player-ah4c-gracenote-m3u')
         gn_start     = _MASTER_GRACENOTE_START
         content = generate_fc_player_m3u(filters, base_url=base_url, ah4c_base_url=ah4c_url,
                                           namespace_start=gn_start, gracenote=True)
@@ -700,6 +704,7 @@ def m3u_fc_player_gracenote():
     base_url = public_base_url()
     filters  = _filters()
     if filters:
+        note_filtered_gracenote_request('master-fc-player-gracenote-m3u')
         gn_start     = _MASTER_GRACENOTE_START
         content = generate_fc_player_m3u(filters, base_url=base_url,
                                           namespace_start=gn_start, gracenote=True)

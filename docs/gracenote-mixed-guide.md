@@ -74,8 +74,10 @@ If you added playlists to Channels DVR by hand instead of using the button:
 | --- | --- |
 | `/m3u` and `/m3u/gracenote` | `/m3u/mixed` |
 | `/feeds/<name>/m3u` and `/feeds/<name>/m3u/gracenote` | `/feeds/<name>/m3u/mixed` |
+| the same pair with filters, e.g. `/m3u?source=pluto` and `/m3u/gracenote?source=pluto` | `/m3u/mixed` with the same filters, e.g. `/m3u/mixed?source=pluto` |
 | a feed bridge playlist and its `/gracenote` partner, e.g. `/feeds/<name>/m3u/fc-player/ah4c` | the same path ending in `/mixed`, e.g. `/feeds/<name>/m3u/fc-player/ah4c/mixed` |
 | a main bridge playlist and its `/gracenote` partner, e.g. `/m3u/fc-player/ah4c` | the Default feed's version, e.g. `/feeds/default/m3u/fc-player/ah4c/mixed` |
+| a main bridge pair with filters, e.g. `/m3u/capture?source=pbs` | a feed with those channels, and that feed's `/mixed` bridge playlist |
 
 Keep the same XMLTV guide URL (`/epg.xml` or `/feeds/<name>/epg.xml`). In the
 Channels DVR source settings, turn on **Use Gracenote IDs from M3U**. The
@@ -98,5 +100,7 @@ can take it into account.
 ## What happens if I do nothing?
 
 In FastChannels 6.6.0, split feeds will be switched to mixed automatically, and the old `/gracenote` URLs will stop working.
-Channels DVR will then show an error on the old Gracenote source, and its
-channels will drop out until you push the feed again (step 3 above).
+Channels DVR doesn't remove a source when that happens. The old Gracenote
+source can stay behind with an out-of-date channel list, or its channels can
+show up twice, until you push the feed again and remove that source (step 3
+above).
