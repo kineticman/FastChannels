@@ -25,6 +25,14 @@ UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
 _ENDED = ('archived', 'finished', 'unavailable')
 
 
+def is_free(b: dict) -> bool:
+    """Free to watch with no sign-in, published and available. A pay-per-view
+    broadcast (require_login "ppv") still gets a stream URL from its VMAP,
+    so sources must not list or play one."""
+    return (str(b.get('require_login') or '').lower() == 'no'
+            and b.get('available') is not False and not b.get('hidden'))
+
+
 def live_url(session, broadcast_id: str, label: str, *, status: str | None = None,
              not_live: type[Exception] = RuntimeError) -> str:
     """The live HLS master for a broadcast.

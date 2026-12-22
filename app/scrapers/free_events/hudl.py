@@ -298,8 +298,7 @@ def _site_ids(scraper, confs: list[Conference]) -> tuple[dict[str, list], int]:
 
 def is_free(b: dict) -> bool:
     """Free with no sign-in, published and not over."""
-    return (str(b.get('require_login') or '').lower() == 'no'
-            and b.get('available') is not False and not b.get('hidden')
+    return (hudl_vcloud.is_free(b)
             and str(b.get('status') or '').lower() not in ('archived', 'finished', 'unavailable'))
 
 

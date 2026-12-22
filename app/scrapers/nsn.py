@@ -11,7 +11,9 @@ WordPress proxies the broadcast list:
 Playback is the broadcast's VMAP (vcloud.hudl.com/api/broadcast/vmap/<id>):
 its <Content type="live" streaming="true"> is a clear HLS URL, no sign-in.
 
-Published, available broadcasts are carried regardless of require_login.
+Only free broadcasts (require_login "no", published, available) are carried:
+pay-per-view games (postseason) are skipped when listing and refused at play
+time after re-checking NSN's record, since their VMAP hands out a URL too.
 """
 from __future__ import annotations
 
@@ -49,8 +51,8 @@ def _headers() -> dict:
 
 
 def is_available(b: dict) -> bool:
-    """Published and available, regardless of payment or login requirements."""
-    return b.get('available') is not False and not b.get('hidden')
+    """Free with no sign-in, published and available (hudl_vcloud.is_free)."""
+    return hudl_vcloud.is_free(b)
 
 
 def sport_and_gender(b: dict) -> tuple[str | None, str | None]:
@@ -375,5 +377,5 @@ class NSNScraper(BaseScraper):
         if not b:
             raise StreamDeadError('NSN: broadcast not found')
         if not is_available(b):
-            raise StreamDeadError('NSN: broadcast is unavailable')
+            raise StreamDeadError('NSN: broadcast is pay-per-view or unavailable')
         return hudl_vcloud.live_url(self.session, bid, 'NSN', status=b.get('status'))
