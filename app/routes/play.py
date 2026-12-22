@@ -1158,8 +1158,16 @@ def _browser_relay_mapper(source_name: str, channel_id: str, scraper_cls):
     base = f'/play/{_url_quote(source_name, safe="")}/{_url_quote(channel_id, safe="")}/relay?url='
 
     def mapper(url: str, kind: str) -> str:
-        return base + _url_quote(url, safe='') if urlsplit(url).hostname in hosts else url
+        return base + _url_quote(url, safe='') if _relay_host_ok(urlsplit(url).hostname, hosts) else url
     return mapper
+
+
+def _relay_host_ok(host: str | None, hosts) -> bool:
+    """host is one of a source's browser_relay_hosts; an entry starting with
+    '.' matches its subdomains."""
+    if not host:
+        return False
+    return host in hosts or any(h.startswith('.') and host.endswith(h) for h in hosts)
 
 
 @play_bp.route('/play/<source_name>/<channel_id>/relay')
@@ -1170,7 +1178,7 @@ def browser_relay(source_name: str, channel_id: str):
     url = request.args.get('url', '')
     parts = urlsplit(url)
     if (not scraper_cls or not getattr(scraper_cls, 'browser_master_proxy', False) or parts.scheme != 'https'
-            or parts.hostname not in getattr(scraper_cls, 'browser_relay_hosts', frozenset())):
+            or not _relay_host_ok(parts.hostname, getattr(scraper_cls, 'browser_relay_hosts', frozenset()))):
         abort(403)
     try:
         r = _requests.get(url, timeout=(5, 20), stream=True)

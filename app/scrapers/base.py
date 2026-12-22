@@ -647,6 +647,8 @@ class BaseScraper(ABC):
     # CDN hosts that also refuse the page's own Origin. With browser_master_proxy,
     # playlists and segments on these hosts are relayed through
     # /play/<source>/<id>/relay too (and only these hosts — it isn't an open proxy).
+    # An entry starting with '.' matches that domain's subdomains
+    # ('.googlevideo.com' for YouTube's many segment hosts).
     browser_relay_hosts: frozenset = frozenset()
     channel_refresh_hours: int = 0   # 0 = refresh channels every run; >0 = only refresh channels after N hours
     # True when fetch_epg returns a channel's whole schedule: its earlier

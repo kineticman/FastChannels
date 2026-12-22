@@ -140,6 +140,11 @@ class FreeEventsScraper(BaseScraper):
     max_scrape_interval = 60
     # YouTube networks make one ~2s lookup per new upcoming stream.
     phase_timeouts = {'init': 30, 'bootstrap': 60, 'channels': 300, 'epg': 300}
+    # The admin player can't load YouTube's googlevideo CDN (no CORS for our
+    # page, Shaka error 1002): its preview gets a same-origin master, with
+    # googlevideo playlists and segments relayed. M3U clients keep the 302.
+    browser_master_proxy = True
+    browser_relay_hosts = frozenset({'.googlevideo.com'})
     # Every channel is an event; an upcoming one has no stream to audit.
     stream_audit_enabled = False
     # One program per channel: a moved event must not keep its old slot.
