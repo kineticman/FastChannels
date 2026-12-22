@@ -1056,19 +1056,24 @@ def save_source_config(source_id):
             db.session.delete(ch)
             event_deleted += 1
 
-    # Free Networks: an unticked network's channels go now, not after the
-    # reconcile grace period (same reasoning as PBS above); ticking one back on
-    # queues a full scrape below to bring them back.
+    # Free Networks / Free Events: an unticked network's channels go now, not
+    # after the reconcile grace period or the next scrape (same reasoning as PBS
+    # above); ticking one on queues a full scrape below to bring its channels in.
     networks_reenabled = False
-    if source.name == 'free_networks':
+    if source.name in ('free_networks', 'free_events'):
         from ..models import FeedChannelNumber
         from ..chnum import delete_channel_rows
-        from ..scrapers.free_networks import FreeNetworksScraper
-        old_off = FreeNetworksScraper.disabled_networks(old)
-        new_off = FreeNetworksScraper.disabled_networks(current)
+        if source.name == 'free_events':
+            from ..scrapers.free_events import FreeEventsScraper as _NetScraper
+        else:
+            from ..scrapers.free_networks import FreeNetworksScraper as _NetScraper
+        old_off = _NetScraper.disabled_networks(old)
+        new_off = _NetScraper.disabled_networks(current)
         networks_reenabled = bool(old_off - new_off)
         for key in new_off - old_off:
-            for ch in source.channels.filter(Channel.source_channel_id.like(f'{key}.%')).all():
+            # startswith, not LIKE: "_" in a key (hudl_wjob) is a LIKE wildcard.
+            for ch in source.channels.filter(
+                    Channel.source_channel_id.startswith(f'{key}.', autoescape=True)).all():
                 FeedChannelNumber.query.filter_by(channel_id=ch.id).delete(synchronize_session=False)
                 delete_channel_rows([ch.id])
                 db.session.delete(ch)

@@ -135,6 +135,7 @@ class FreeEventsScraper(BaseScraper):
     # showing it. The source runs every 30 minutes, but each network fetches
     # on its own refresh_minutes, and every scrape only while one of its
     # events is live or near (_fetch_due).
+    added_in = '6.5.0'
     scrape_interval = 30
     # Event channels only: a slower scrape misses moved start times and new
     # games, and the per-network refresh already keeps idle runs cheap.
