@@ -157,6 +157,7 @@ CONFERENCES = [
     Conference('MAC', 'Middle Atlantic', 'Middle Atlantic Conferences'),
     Conference('midwestconference', 'Midwest Conference', 'Midwest Conference'),
     Conference('MIAC', 'MIAC', 'Minnesota Intercollegiate Athletic Conference'),
+    Conference('nec', 'NEC', 'Northeast Conference (NEC Front Row)'),
     Conference('NEWMAC', 'NEWMAC', "New England Women's and Men's Athletic Conference"),
     Conference('ncac', 'NCAC', 'North Coast Athletic Conference'),
     Conference('pbc', 'Peach Belt', 'Peach Belt Conference'),
