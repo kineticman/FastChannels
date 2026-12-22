@@ -22,6 +22,8 @@ from __future__ import annotations
 import logging
 import re
 import time
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from ...sports import _ALIASES as _SPORT_ALIASES, _CANONICAL_SPORTS
@@ -36,9 +38,10 @@ SITES_CACHE_KEY = 'free_events_hudl_sites'   # {slug: [fetched epoch, [site ids]
 _SITES_TTL = 7 * 86400
 _LOOKAHEAD = timedelta(hours=48)
 _LOOKBEHIND = timedelta(hours=6)      # games that started earlier and are still on
-_IDS_PER_REQUEST = 120                # keeps the URL to a few KB
+_IDS_PER_REQUEST = 500              # all 34 conferences are ~460 ids, a ~3.4 KB URL: one request
 _PER_PAGE = 100
 _MAX_PAGES = 10
+_CONFIG_WORKERS = 6                   # parallel portal-config reads
 _REQUEST_GAP = 1.0                    # seconds between Hudl requests in one scrape
 _DEFAULT_HOURS = 2.5
 _SPORT_HOURS = {'Basketball': 2.25, 'Hockey': 2.75, 'Football': 3.25, 'Volleyball': 2.0,
@@ -186,9 +189,10 @@ def _batch(scraper) -> dict[str, list[dict]] | Exception:
 
 
 def _fetch_batch(scraper) -> dict[str, list[dict]]:
+    started = time.monotonic()
     disabled = scraper.disabled_networks(scraper.config)
     confs = [c for c in CONFERENCES if c.key not in disabled]
-    sites = _site_ids(scraper, confs)
+    sites, config_reads = _site_ids(scraper, confs)
     owner: dict[str, str] = {}          # site id -> first ticked conference listing it
     for c in confs:
         for sid in sites.get(c.slug) or []:
@@ -230,30 +234,54 @@ def _fetch_batch(scraper) -> dict[str, list[dict]]:
                     break
         if key:
             out.setdefault(key, []).append(b)
-    logger.debug('[free_events] Hudl: %d free broadcast(s) of %d for %d conference(s), %d request(s)',
-                 sum(map(len, out.values())), len(seen), len(confs), requests_made)
+    # The batch runs inside whichever ticked conference is listed first, so
+    # that conference's own timing line carries this time too.
+    logger.debug('[free_events] Hudl: %d free broadcast(s) of %d for %d conference(s), '
+                 '%d request(s), %d config read(s) (%.1fs)',
+                 sum(map(len, out.values())), len(seen), len(confs), requests_made,
+                 config_reads, time.monotonic() - started)
     return out
 
 
-def _site_ids(scraper, confs: list[Conference]) -> dict[str, list]:
-    """{slug: [vCloud site ids]} from each conference's portal config, kept a
-    week; a stale list is used if the config can't be read."""
+def _site_ids(scraper, confs: list[Conference]) -> tuple[dict[str, list], int]:
+    """({slug: [vCloud site ids]}, configs read) from each conference's portal config, kept
+    about a week; a stale list is used if the config can't be read.
+
+    The configs are static files on Hudl's app CDN, not the vCloud API, so
+    the missing ones are read in parallel with no gap: ticking every
+    conference costs a second or two once, not a second per conference.
+    Each entry's week is stretched by up to 3 days by its slug, so entries
+    saved together don't all expire on the same scrape."""
     cache = dict(scraper.cache.get(SITES_CACHE_KEY) or {})
-    changed = False
-    out = {}
+    out, todo = {}, []
+    now = time.time()
     for c in confs:
         kept = cache.get(c.slug)
-        if kept and time.time() - float(kept[0]) < _SITES_TTL:
+        ttl = _SITES_TTL + zlib.crc32(c.slug.encode()) % (3 * 86400)
+        if kept and now - float(kept[0]) < ttl:
             out[c.slug] = kept[1]
-            continue
+        else:
+            todo.append(c)
+    if not todo:
+        return out, 0
+
+    def read(c: Conference) -> list[str]:
+        r = scraper.session.get(_CONFIG.format(c.slug), timeout=20,
+                                headers={'User-Agent': hudl_vcloud.UA, 'Accept': 'application/json'})
+        r.raise_for_status()
+        ids = [str(s) for s in ((r.json() or {}).get('vCloud') or {}).get('siteIds') or []]
+        if not ids:
+            raise ValueError('no site ids in config')
+        return ids
+
+    changed = False
+    with ThreadPoolExecutor(max_workers=min(_CONFIG_WORKERS, len(todo))) as pool:
+        futures = {c: pool.submit(read, c) for c in todo}
+    for c, fut in futures.items():
+        kept = cache.get(c.slug)
         try:
-            r = scraper.session.get(_CONFIG.format(c.slug), timeout=20,
-                                    headers={'User-Agent': hudl_vcloud.UA, 'Accept': 'application/json'})
-            r.raise_for_status()
-            ids = [str(s) for s in ((r.json() or {}).get('vCloud') or {}).get('siteIds') or []]
-            if not ids:
-                raise ValueError('no site ids in config')
-            cache[c.slug] = [int(time.time()), ids]
+            ids = fut.result()
+            cache[c.slug] = [int(now), ids]
             changed = True
             out[c.slug] = ids
         except Exception as exc:
@@ -261,10 +289,9 @@ def _site_ids(scraper, confs: list[Conference]) -> dict[str, list]:
                         ' (using the last list)' if kept else '')
             if kept:
                 out[c.slug] = kept[1]
-        time.sleep(_REQUEST_GAP)
     if changed:
         scraper._update_cache(SITES_CACHE_KEY, cache)
-    return out
+    return out, len(todo)
 
 
 # ── broadcast fields ──
