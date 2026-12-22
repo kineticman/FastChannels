@@ -135,6 +135,9 @@ class FreeEventsScraper(BaseScraper):
     # on its own refresh_minutes, and every scrape only while one of its
     # events is live or near (_fetch_due).
     scrape_interval = 30
+    # Event channels only: a slower scrape misses moved start times and new
+    # games, and the per-network refresh already keeps idle runs cheap.
+    max_scrape_interval = 60
     # YouTube networks make one ~2s lookup per new upcoming stream.
     phase_timeouts = {'init': 30, 'bootstrap': 60, 'channels': 300, 'epg': 300}
     # Every channel is an event; an upcoming one has no stream to audit.
