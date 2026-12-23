@@ -29,6 +29,11 @@ _VERSION_LINE_RE = re.compile(r'^SCRIPTS_VERSION="(\d{4}\.\d{2}\.\d{2})"$', re.M
 # bmitune.sh's argument parsing; the exported default URL goes right after it.
 _URL_ANCHOR = 'TUNERIP="$2"\n'
 SCRIPTS_VERSION_RE = re.compile(r'^\d{4}\.\d{2}\.\d{2}$')
+# Upstream reconnects adb only when TUNERIP has a port. ah4c also takes a plain
+# IP (adb then uses 5555), so exports reconnect that too. A no-op once upstream
+# does it itself; drop it then.
+_HAS_PORT = '[[ "$TUNERIP" == *:* ]]'
+_HAS_PORT_OR_IP = '[[ "$TUNERIP" == *:* || "$TUNERIP" =~ ^[0-9]+([.][0-9]+){3}$ ]]'
 # The URL lands inside a double-quoted shell string in bmitune.sh.
 _SHELL_UNSAFE_RE = re.compile(r'["$`\\\s]')
 
@@ -60,7 +65,7 @@ def build_ah4c_scripts_tarball(fastchannels_url: str) -> bytes:
     mtime = int(time.time())
     with tarfile.open(fileobj=buf, mode='w:gz') as tar:
         for name in _SCRIPT_NAMES:
-            content = _read(name)
+            content = _read(name).replace(_HAS_PORT, _HAS_PORT_OR_IP)
             if name == 'bmitune.sh':
                 if _URL_ANCHOR not in content:
                     raise RuntimeError('bundled bmitune.sh has no TUNERIP="$2" line')
