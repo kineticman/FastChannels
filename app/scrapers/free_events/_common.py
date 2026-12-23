@@ -39,6 +39,28 @@ class Event:
     same_as: list[str] = field(default_factory=list)
 
 
+# The source's cache of each network's last good fetch:
+# {network key: {'at': epoch, 'events': [event dicts], 'retry': bool}}.
+LAST_GOOD_CACHE_KEY = 'free_events_last_good'
+
+
+class PartialList(list):
+    """events() result with some of the schedule missing after a failed
+    request: used as it is, but fetched again on the next scrape instead of
+    after refresh_minutes."""
+
+
+def event_from_dict(d: dict) -> Event:
+    return Event(**{**d, 'start': datetime.fromisoformat(d['start']),
+                    'end': datetime.fromisoformat(d['end'])})
+
+
+def last_good_events(scraper, key: str) -> list[Event]:
+    """A network's events from its last good fetch."""
+    kept = (scraper.cache.get(LAST_GOOD_CACHE_KEY) or {}).get(key) or {}
+    return [event_from_dict(d) for d in kept.get('events') or []]
+
+
 class EventNetwork:
     key = ''
     name = ''

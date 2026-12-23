@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 
-from ._common import UA, Event, EventNetwork, EventNotUp
+from ._common import UA, Event, EventNetwork, EventNotUp, PartialList, last_good_events
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +157,7 @@ class RedBullEvents(EventNetwork):
 
     def events(self, scraper) -> list[Event]:
         now = datetime.now(timezone.utc)
-        out = []
+        out, kept, partial = [], [], False
         for card in self._upcoming_events(scraper):
             start, end = _time(card.get('start_time')), _time(card.get('end_time'))
             if start and start > now + _EVENT_HORIZON:
@@ -170,6 +170,11 @@ class RedBullEvents(EventNetwork):
                 programs = self._get(scraper, _COLLECTION.format(f"{card['id']}:live_programs")).get('cards') or []
             except Exception as exc:
                 logger.warning('[free_events] Red Bull TV: %s schedule failed: %s', card.get('title'), exc)
+                # Leaving a live event out would hide its channel at once.
+                partial = True
+                title = str(card.get('title') or '').strip()
+                kept.extend(e for e in last_good_events(scraper, self.key)
+                            if title and e.league == title and e.end > now)
                 continue
             tags: list[str] = []
             if programs:
@@ -179,6 +184,8 @@ class RedBullEvents(EventNetwork):
                     pass
             out.extend(build_events(card, programs, tags, now))
         logger.debug('[free_events] Red Bull TV: %d stream(s)', len(out))
+        if partial:
+            return PartialList({e.id: e for e in kept + out}.values())
         return out
 
     def resolve(self, scraper, ref: str) -> str:

@@ -132,24 +132,28 @@ class YouTubeChannel(EventNetwork):
             # Channel-membership, Premium or sign-in streams don't play for us.
             if e.get('availability') in _RESTRICTED:
                 continue
-            start = None
+            start = last = None
             cached = starts.get(vid)
+            if cached:   # used if a fresh lookup isn't possible
+                last = datetime.fromtimestamp(cached[0], timezone.utc)
             if cached and time.time() - cached[1] < _START_CACHE_TTL:
                 start = datetime.fromtimestamp(cached[0], timezone.utc)
                 if status == 'is_upcoming' and start - now < _START_RECHECK:
                     start = None
             if start is None:
-                if lookups >= _MAX_LOOKUPS:
+                if lookups < _MAX_LOOKUPS:
+                    lookups += 1
+                    try:
+                        start = video_start(vid)
+                    except Exception as exc:
+                        logger.info('[free_events] %s: start time for %s failed: %s%s', self.name, vid, exc,
+                                    ' (using the last one)' if last else '')
+                if start:
+                    starts[vid] = [int(start.timestamp()), int(time.time())]
+                elif last:
+                    start = last
+                else:
                     continue
-                lookups += 1
-                try:
-                    start = video_start(vid)
-                except Exception as exc:
-                    logger.info('[free_events] %s: start time for %s failed: %s', self.name, vid, exc)
-                    continue
-                if not start:
-                    continue
-                starts[vid] = [int(start.timestamp()), int(time.time())]
             end = start + self.length
             if status == 'is_live' and end <= now:
                 end = now + _LIVE_EXTENSION

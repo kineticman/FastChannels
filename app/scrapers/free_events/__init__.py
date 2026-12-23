@@ -7,7 +7,9 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 
 from ..base import BaseScraper, ChannelData, ConfigField, ProgramData, StreamDeadError, EVENT_CHANNEL_TAG
-from ._common import Event, EventNotUp
+from ._common import (
+    LAST_GOOD_CACHE_KEY, Event, EventNotUp, PartialList, event_from_dict,
+)
 from . import bassmaster, gideo, hudl, mltt, nasaplus, pwhl, redbull, youtube
 
 logger = logging.getLogger(__name__)
@@ -33,7 +35,6 @@ EVENT_END_GRACE_SECONDS = 3600
 _EARLY_TUNE_SECONDS = 45 * 60
 # Each network's last good event list, used when its fetch fails: a refresh
 # that leaves an event out hides its channel at once (hide_missing_event_channels).
-_LAST_GOOD_CACHE_KEY = 'free_events_last_good'
 _LAST_GOOD_MAX_AGE = 6 * 3600
 
 
@@ -50,7 +51,7 @@ def _fetch_due(net, kept: dict, now: datetime) -> bool:
     """Whether a network's schedule is fetched this scrape, given its last
     good fetch ({'at': epoch, 'events': [...]})."""
     at = float(kept.get('at') or 0)
-    if not at or time.time() - at >= net.refresh_minutes * 60 - _DUE_SLACK_SECONDS:
+    if not at or kept.get('retry') or time.time() - at >= net.refresh_minutes * 60 - _DUE_SLACK_SECONDS:
         return True
     for d in kept.get('events') or []:
         try:
@@ -66,11 +67,6 @@ def _event_to_dict(e: Event) -> dict:
     d = asdict(e)
     d['start'], d['end'] = e.start.isoformat(), e.end.isoformat()
     return d
-
-
-def _event_from_dict(d: dict) -> Event:
-    return Event(**{**d, 'start': datetime.fromisoformat(d['start']),
-                    'end': datetime.fromisoformat(d['end'])})
 
 
 def network_name(source_channel_id: str | None) -> str | None:
@@ -190,7 +186,7 @@ class FreeEventsScraper(BaseScraper):
         """[(network, event)] live now or starting within the lookahead, soonest first."""
         now = datetime.now(timezone.utc)
         disabled = self.disabled_networks(self.config)
-        last_good = dict(self.cache.get(_LAST_GOOD_CACHE_KEY) or {})
+        last_good = dict(self.cache.get(LAST_GOOD_CACHE_KEY) or {})
         changed = False
         out = []
         counts = []   # (network, events) for the one summary line below
@@ -200,7 +196,7 @@ class FreeEventsScraper(BaseScraper):
                 continue
             kept = last_good.get(net.key) or {}
             if not _fetch_due(net, kept, now):
-                events = [_event_from_dict(d) for d in kept.get('events') or []]
+                events = [event_from_dict(d) for d in kept.get('events') or []]
                 skipped += 1
                 logger.debug('[%s] %s: %d event(s) from its last fetch', self.source_name, net.name, len(events))
                 counts.append((net.name, len(events)))
@@ -210,10 +206,12 @@ class FreeEventsScraper(BaseScraper):
             try:
                 events = net.events(self)
                 last_good[net.key] = {'at': time.time(), 'events': [_event_to_dict(e) for e in events]}
+                if isinstance(events, PartialList):
+                    last_good[net.key]['retry'] = True
                 changed = True
             except Exception as exc:
                 fresh = time.time() - float(kept.get('at') or 0) < _LAST_GOOD_MAX_AGE
-                events = [_event_from_dict(d) for d in kept.get('events') or []] if fresh else []
+                events = [event_from_dict(d) for d in kept.get('events') or []] if fresh else []
                 logger.warning('[%s] %s events failed: %s%s', self.source_name, net.name, exc,
                                f' (keeping its last {len(events)})' if events else '')
             logger.debug('[%s] %s: %d event(s) (%.1fs)', self.source_name, net.name,
@@ -221,7 +219,7 @@ class FreeEventsScraper(BaseScraper):
             counts.append((net.name, len(events)))
             out.extend((net, e) for e in events if e.end > now and e.start < now + _LOOKAHEAD)
         if changed:
-            self._update_cache(_LAST_GOOD_CACHE_KEY, last_good)
+            self._update_cache(LAST_GOOD_CACHE_KEY, last_good)
         # One line per scrape; each network's own detail is at debug level.
         # Networks with no events are only counted: dozens can be on.
         if counts:

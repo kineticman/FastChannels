@@ -80,9 +80,12 @@ class Conference(EventNetwork):
         batch = _batch(scraper)
         if isinstance(batch, Exception):
             raise batch
+        games = batch.get(self.key, [])
+        if games is None:   # an empty list would count as a good fetch
+            raise RuntimeError('its school list could not be read')
         now = datetime.now(timezone.utc)
         out = []
-        for b in batch.get(self.key, []):
+        for b in games:
             e = self._event(b, now)
             if e:
                 out.append(e)
@@ -175,8 +178,9 @@ CONFERENCES = [
 
 # ── one fetch per scrape for every ticked conference ──
 
-def _batch(scraper) -> dict[str, list[dict]] | Exception:
-    """{conference key: [free broadcasts]} for every ticked conference,
+def _batch(scraper) -> dict[str, list[dict] | None] | Exception:
+    """{conference key: [free broadcasts]} for every ticked conference (None
+    for one whose site ids couldn't be read),
     fetched once per scrape and kept on the scraper instance."""
     hit = getattr(scraper, _BATCH_ATTR, None)
     if hit is not None and time.monotonic() - hit[0] < _BATCH_TTL:
@@ -189,7 +193,7 @@ def _batch(scraper) -> dict[str, list[dict]] | Exception:
     return result
 
 
-def _fetch_batch(scraper) -> dict[str, list[dict]]:
+def _fetch_batch(scraper) -> dict[str, list[dict] | None]:
     started = time.monotonic()
     disabled = scraper.disabled_networks(scraper.config)
     confs = [c for c in CONFERENCES if c.key not in disabled]
@@ -198,9 +202,10 @@ def _fetch_batch(scraper) -> dict[str, list[dict]]:
     for c in confs:
         for sid in sites.get(c.slug) or []:
             owner.setdefault(str(sid), c.key)
+    unread = {c.key: None for c in confs if c.slug not in sites}
     ids = list(owner)
     if not ids:
-        return {}
+        return unread
     now = datetime.now(timezone.utc)
     params = {'viewer_status': 3, 'per_page': _PER_PAGE,
               'after': int((now - _LOOKBEHIND).timestamp()),
@@ -241,7 +246,7 @@ def _fetch_batch(scraper) -> dict[str, list[dict]]:
                  '%d request(s), %d config read(s) (%.1fs)',
                  sum(map(len, out.values())), len(seen), len(confs), requests_made,
                  config_reads, time.monotonic() - started)
-    return out
+    return {**out, **unread}
 
 
 def _site_ids(scraper, confs: list[Conference]) -> tuple[dict[str, list], int]:
