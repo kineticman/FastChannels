@@ -164,6 +164,7 @@ class AmazonPrimeFreeScraper(BaseScraper):
     _NATIVE_MAX_VIDEO_RESOLUTION = '1080p'
     _PRS_WORKERS = 20        # parallel HTTP workers for bulk resolution
     _PRS_TIMEOUT = 10        # per-request timeout (seconds)
+    _PE_MISS_LIMIT = 3       # same as the worker's grace for missing channels
     _LIVE_TV_ATTEMPTS = 3
     _LIVE_TV_RETRY_SECONDS = 5
 
@@ -224,6 +225,8 @@ class AmazonPrimeFreeScraper(BaseScraper):
             raw_cpe if isinstance(raw_cpe, dict) else {}
         )
         self._harvested_channel_pe_ids: set[str] = set()
+        # Set when station pagination stopped before Amazon said it was done.
+        self._listing_cut_short = False
 
     # ------------------------------------------------------------------
     # DRM / license support
@@ -519,15 +522,29 @@ class AmazonPrimeFreeScraper(BaseScraper):
             logger.debug("[%s] skipped stations: %s", self.source_name, preview)
         logger.debug("[%s] %d channels", self.source_name, len(channels))
 
-        # Persist the per-channel playback envelopes harvested from the carousel. Prune entries
-        # for channels no longer present so the map doesn't grow unbounded.
+        # A listing that was cut short is worth another try soon.
+        self.retry_soon = self._listing_cut_short
+
+        # Persist the per-channel playback envelopes harvested from the carousel. A channel
+        # missing from this listing stays active for a few scrapes, so its last envelope stays
+        # too; it goes after the same number of misses, so the map doesn't grow unbounded.
         if self._channel_pe:
             live_ids = {c.source_channel_id for c in channels}
-            self._channel_pe = {k: v for k, v in self._channel_pe.items() if k in live_ids}
-            self._update_cache("channel_pe", dict(self._channel_pe))
-            logger.log(logging.DEBUG if len(self._channel_pe) >= len(channels) else logging.INFO,
-                        "[%s] harvested playback envelopes for %d/%d channels",
-                        self.source_name, len(self._channel_pe), len(channels))
+            kept: dict[str, dict[str, Any]] = {}
+            carried = 0
+            for station_id, entry in self._channel_pe.items():
+                if station_id in live_ids:
+                    kept[station_id] = entry
+                elif station_id not in self.excluded_channel_ids:
+                    # A cut-short listing says nothing about what it left out.
+                    missed = int(entry.get("missed") or 0) + (0 if self._listing_cut_short else 1)
+                    if missed < self._PE_MISS_LIMIT:
+                        kept[station_id] = {**entry, "missed": missed}
+                        carried += 1
+            self._channel_pe = kept
+            self._update_cache("channel_pe", dict(kept))
+            logger.debug("[%s] harvested playback envelopes for %d/%d channels, kept %d for channels not listed",
+                         self.source_name, len(kept) - carried, len(channels), carried)
 
         # Stream URLs are resolved lazily at play time in resolve() via GetLivePlaybackResources
         # (the only endpoint whose manifest KID the Widevine license path entitles). No bulk
@@ -955,6 +972,7 @@ class AmazonPrimeFreeScraper(BaseScraper):
         service_token = seed["service_token"]
         has_more = True
         page_no = 0
+        self._listing_cut_short = False
 
         while has_more and page_no < 200:
             params = dict(self.PAGINATE_DEFAULT_PARAMS)
@@ -968,12 +986,14 @@ class AmazonPrimeFreeScraper(BaseScraper):
 
             response = self.get(self.PAGINATE_URL, params=params, headers=self.PAGINATE_HEADERS)
             if not response:
+                self._listing_cut_short = True
                 break
 
             try:
                 payload = response.json()
             except ValueError:
                 if self._cookie_header:
+                    self._listing_cut_short = True
                     logger.warning("[%s] non-JSON paginateCollection response at startIndex=%s — cookies may be expired", self.source_name, start_index)
                 else:
                     logger.info("[%s] pagination requires auth (no cookie configured) — using %d channels from initial page only", self.source_name, len(stations))
@@ -1005,6 +1025,7 @@ class AmazonPrimeFreeScraper(BaseScraper):
                 else:
                     start_index += len(entities)
                     if not entities:
+                        self._listing_cut_short = True
                         break
             page_no += 1
 
