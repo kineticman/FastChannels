@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from difflib import SequenceMatcher
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 from .config_store import load_source_cache_key
@@ -22,6 +23,9 @@ _REGION_WORDS = {
     'nz', 'au', 'aus', 'uk', 'gb', 'us', 'usa', 'ca', 'can', 'ie', 'za', 'in', 'mx', 'de', 'fr',
     'es', 'it', 'nl', 'east', 'west', 'sd', 'hd', 'fhd', 'uhd', '4k', 'hevc', 'h265', 'backup',
 }
+# A West feed runs 3 hours behind, so these must agree, also in brackets
+# ("HBO (West)"). East needn't: a feed that names neither is the East one.
+_WEST_WORDS = {'west', 'pacific'}
 _BRACKET_RE = re.compile(r'\[[^\]]*\]|\([^)]*\)')
 
 STRONG, LIKELY, WEAK = 'strong', 'likely', 'weak'
@@ -76,6 +80,15 @@ def playlist_guides(source) -> list[dict]:
     return out + extra_guides(source, cached)
 
 
+@lru_cache(maxsize=65536)
+def _name_parts(value: str | None) -> tuple[tuple[str, ...], frozenset, frozenset, bool]:
+    """(tokens, their set, the numbers among them, is a West feed). Cached:
+    matching a playlist compares each name with thousands of others."""
+    tokens = tuple(_tokens(value))
+    west = not _WEST_WORDS.isdisjoint(_normalize_name(value).split())
+    return tokens, frozenset(tokens), frozenset(t for t in tokens if t.isdigit()), west
+
+
 def _tokens(value: str | None) -> list[str]:
     text = _BRACKET_RE.sub(' ', value or '')
     return [t for t in _normalize_name(text, strip_generic_words=True).split() if t not in _REGION_WORDS]
@@ -90,37 +103,43 @@ def _guide_key_words(guide_key: str | None) -> str:
     return (guide_key or '').replace('.', ' ').replace('_', ' ')
 
 
-def score_match(name: str, guide_key: str | None, candidate_name: str) -> tuple[float, list[str]]:
+def score_match(name: str, guide_key: str | None, candidate_name: str,
+                min_score: float = 0.0) -> tuple[float, list[str]]:
     """How well a guide channel's name matches a playlist channel, 0–1, and
-    why. Numbers must agree: Sky Sport 4 is never Sky Sport 5."""
-    cand = _tokens(candidate_name)
-    mine = _tokens(name)
+    why. Numbers must agree: Sky Sport 4 is never Sky Sport 5; nor is a West
+    feed its East one. A match that can't reach min_score may score 0."""
+    cand, cand_set, cand_numbers, cand_west = _name_parts(candidate_name)
+    mine, mine_set, my_numbers, my_west = _name_parts(name)
     if not cand or not mine:
         return 0.0, []
-    if mine != cand and ''.join(mine) == ''.join(cand):
+    if my_west == cand_west and mine != cand and ''.join(mine) == ''.join(cand):
         return 0.97, ['Same name, spaced differently']
-    if {w for w in mine if w.isdigit()} != {w for w in cand if w.isdigit()}:
+    if my_numbers != cand_numbers or my_west != cand_west:
         # Different channel numbers, or one has a number and the other doesn't.
+        if min_score > 0.45:
+            return 0.0, []
         same_words = SequenceMatcher(None, ' '.join(mine), ' '.join(cand)).ratio()
         return min(0.45, same_words * 0.5), []
     if mine == cand:
-        dropped = [w for w in _normalize_name(name).split() if w not in mine]
+        dropped = [w for w in _normalize_name(name).split() if w not in mine and w not in _WEST_WORDS]
         return 1.0, ['Same name' + (f' once "{" ".join(dropped).upper()}" is dropped' if dropped else '')]
     if guide_key and _compact(_guide_key_words(guide_key)) == ''.join(cand):
         return 0.95, ["Matches the playlist's tvg-id"]
-    if set(mine) == set(cand):
+    if mine_set == cand_set:
         return 0.93, ['Same words in a different order']
+    common = mine_set & cand_set
+    if not common and min_score > 0.6:
+        return 0.0, []   # capped below; skip the slow comparison
     ratio = SequenceMatcher(None, ' '.join(mine), ' '.join(cand)).ratio()
-    common = set(mine) & set(cand)
-    overlap = len(common) / len(set(mine) | set(cand))
+    overlap = len(common) / len(mine_set | cand_set)
     score = max(ratio, overlap) * 0.9
     reasons = []
-    smaller = min(set(mine), set(cand), key=len)
-    if (set(cand) < set(mine) or set(mine) < set(cand)) and any(not w.isdigit() for w in smaller):
+    smaller = min(mine_set, cand_set, key=len)
+    if (cand_set < mine_set or mine_set < cand_set) and any(not w.isdigit() for w in smaller):
         reasons.append('One name contains the other')
         score = max(score, 0.78)
     elif common:
-        reasons.append(f'{len(common)} of {len(set(mine) | set(cand))} words in common')
+        reasons.append(f'{len(common)} of {len(mine_set | cand_set)} words in common')
     else:
         # Only spelled alike ("CBC" / "CNBC"): never more than a guess.
         score = min(score, 0.6)
@@ -154,7 +173,7 @@ def rank(name: str, guide_key: str | None, guides: list[dict], *, query: str | N
                 else:
                     score, reasons = score_match(q, None, ch.get('name') or '')
             else:
-                score, reasons = score_match(name, guide_key, ch.get('name') or '')
+                score, reasons = score_match(name, guide_key, ch.get('name') or '', min_score)
             if score < min_score:
                 continue
             out.append({

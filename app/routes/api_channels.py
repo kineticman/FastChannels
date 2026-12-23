@@ -396,7 +396,8 @@ def set_guide_override(channel_id):
                 f'main guide channel {xmltv_id!r}' if guide == 0 else
                 f'additional guide {guide}, channel {xmltv_id!r}')
     if source.is_enabled:
-        trigger_scrape(source.name)
+        # Forced, so a pick made during an import gets one of its own after it.
+        trigger_scrape(source.name, force_full=True)
     _invalidate_and_refresh_xml()
     return jsonify(ch.to_dict())
 

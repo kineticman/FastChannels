@@ -516,8 +516,8 @@ class PlaylistScraper(BaseScraper):
         # from it alone; the main guide skips them. Guide 0 is the main guide
         # itself under another of its channel ids (the tvg-id is wrong).
         wanted_ids = {ch.source_channel_id for ch in wanted}
-        overrides = {sid: o for sid, o in self._guide_overrides(len(extra_urls), bool(epg_url)).items()
-                     if sid in wanted_ids}
+        all_overrides = self._guide_overrides(len(extra_urls), bool(epg_url))
+        overrides = {sid: o for sid, o in all_overrides.items() if sid in wanted_ids}
 
         now = datetime.now(timezone.utc)
         window = (now - timedelta(hours=EPG_PAST_HOURS), now + timedelta(days=EPG_FUTURE_DAYS))
@@ -554,7 +554,11 @@ class PlaylistScraper(BaseScraper):
 
         # Every additional guide is read even when no channel uses it yet: its
         # channel list is saved for picking which channel to point at.
+        # One that fails is skipped, keeping its last channel list and its
+        # channels' stored listings: it must not cost the playlist the guides
+        # that did load.
         listings = []
+        failed: list[PlaylistError] = []
         for index, url in enumerate(extra_urls, 1):
             label = f'Additional guide {index}'
             by_guide_id = {}
@@ -562,8 +566,16 @@ class PlaylistScraper(BaseScraper):
                 if guide == index:
                     by_guide_id.setdefault(xmltv_id.casefold(), []).append(sid)
             seen: dict[str, dict] = {}
-            programs += self._import_guide(validate_url(url, label), label, by_guide_id, {}, window,
-                                           channels_seen=seen)
+            try:
+                programs += self._import_guide(validate_url(url, label), label, by_guide_id, {}, window,
+                                               channels_seen=seen)
+            except PlaylistError as exc:
+                logger.warning('[%s] %s skipped, keeping what its last import listed: %s',
+                               self.source_name, label, exc)
+                failed.append(exc)
+                last = self.load_lazy_cache_key(EXTRA_GUIDES_CACHE_KEY) or {}
+                listings += [g for g in last.get('guides') or [] if g.get('url') == url][:1]
+                continue
             listings.append({'url': url, 'channels': list(seen.values())[:EXTRA_GUIDE_CHANNELS_MAX]})
             listed = {xid.casefold() for xid, info in seen.items() if info['programmes']}
             for xmltv_id, sids in by_guide_id.items():
@@ -571,11 +583,21 @@ class PlaylistScraper(BaseScraper):
                     logger.warning('[%s] %s has no programmes for channel id %r, which %d channel(s) '
                                    'point at; they get placeholder blocks', self.source_name, label,
                                    xmltv_id, len(sids))
+        if failed and not epg_url and len(failed) == len(extra_urls):
+            raise failed[0]   # nothing loaded at all: show it on the source
         self._update_cache(EXTRA_GUIDES_CACHE_KEY, {
             'checked_at': now.isoformat(),
             'main': main_listing,
             'guides': listings,
         })
+
+        # A guide picked while this import ran: its channel's listings here are
+        # from the old guide, and the import queued behind this one has the new.
+        latest = self._guide_overrides(len(extra_urls), bool(epg_url))
+        changed = {sid for sid in all_overrides.keys() | latest.keys()
+                   if all_overrides.get(sid) != latest.get(sid)}
+        if changed:
+            programs = [p for p in programs if p.source_channel_id not in changed]
 
         programs = [p for p in close_open_ends(programs) if p.end_time >= window[0]]
         matched = len({p.source_channel_id for p in programs})

@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 from datetime import datetime, timezone
 from collections import Counter
 
@@ -750,6 +751,7 @@ def playlist_guide_matches(source_id):
     now = datetime.now(timezone.utc)
     schedules = channel_schedules((ch.id for ch in channels if ch.guide_extra is None), now)
     for ch in channels:
+        time.sleep(0)   # name matching is all CPU: let this worker's streams run
         current = _current_guide(ch, all_guides) if ch.guide_extra is not None else None
         best = rank(ch.name, ch.guide_key, guides, limit=1, min_score=0.72)
         if not best and not current:
@@ -821,6 +823,7 @@ def set_playlist_guide_overrides(source_id):
             raise
         logger.info('[%s] guide picker: %d channel(s) changed guide', source.name, changed)
         if source.is_enabled:
-            trigger_scrape(source.name)
+            # Forced, so a pick made during an import gets one of its own after it.
+            trigger_scrape(source.name, force_full=True)
         _invalidate_and_refresh_xml()
     return jsonify({'changed': changed, 'scrape_queued': bool(changed and source.is_enabled)})
