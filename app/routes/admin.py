@@ -78,10 +78,17 @@ def _soft_duplicate_name(name: str) -> str:
     return s
 
 
+def _source_on_clause():
+    """Channels whose source is switched on. Playlists and Custom Channels keep
+    their channels while off, so the admin lists leave those out unless that
+    source is asked for by name."""
+    return Channel.source_id.in_(select(Source.id).where(Source.is_enabled == True))
+
+
 def _duplicate_name_sets() -> tuple[set[str], set[str], set[int]]:
     name_rows = (
         db.session.query(Channel.name, Channel.source_id, Channel.country)
-        .filter(Channel.name != None, Channel.name != '')
+        .filter(Channel.name != None, Channel.name != '', _source_on_clause())
         .all()
     )
     # strict_by_key → list of (name, source_id, country) tuples
@@ -130,7 +137,7 @@ def _duplicate_name_sets() -> tuple[set[str], set[str], set[int]]:
     # multiple sources but with different names (missed by name normalizers).
     gn_rows = (
         db.session.query(Channel.id, Channel.name, Channel.gracenote_id, Channel.source_id)
-        .filter(Channel.gracenote_id != None, Channel.gracenote_id != '')
+        .filter(Channel.gracenote_id != None, Channel.gracenote_id != '', _source_on_clause())
         .all()
     )
     gn_by_id: dict[str, list] = defaultdict(list)
@@ -1173,6 +1180,9 @@ def channels():
     all_duplicate_names = exact_duplicate_names | possible_duplicate_names
 
     q = channels_for_ui(Channel.query.join(Source))
+    # Same rule in _apply_channel_filters, for the bulk actions.
+    if not source_filter:
+        q = q.filter(_source_on_clause())
 
     selected_feed = None
     if feed_filter == '__none__':
@@ -1595,6 +1605,8 @@ def guide():
         .filter(Channel.is_active == True, Channel.category != None)
     )
     cat_count_q = channels_for_ui(cat_count_q)
+    if not source_id:
+        cat_count_q = cat_count_q.filter(_source_on_clause())
     if state == 'enabled':
         cat_count_q = cat_count_q.filter(Channel.is_enabled == True)
     elif state == 'disabled':
@@ -1626,6 +1638,8 @@ def guide():
         Channel.is_enabled, Channel.tags,  # tags: is_event_channel() in the template
     )).filter(Channel.is_active == True)
     q = channels_for_ui(q)
+    if not source_id:
+        q = q.filter(_source_on_clause())
     if state == 'enabled':
         q = q.filter(Channel.is_enabled == True)
     elif state == 'disabled':
