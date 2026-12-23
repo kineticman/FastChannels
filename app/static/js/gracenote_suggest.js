@@ -1095,7 +1095,12 @@
 
   // ── Open / close modal ────────────────────────────────────────────────────────
 
+  // Counts opens and closes: responses for a window since closed or reopened
+  // on another channel must not fill it, or a pick would go to that channel.
+  let openSeq = 0;
+
   async function openGracenoteSuggestModal(channelId, opts) {
+    const opened = ++openSeq;
     const modal   = document.getElementById('gs-suggest-modal');
     const content = document.getElementById('gs-suggest-modal-content');
     xgInjectStyles();
@@ -1121,6 +1126,7 @@
       const data = await suggestResp.json();
       if (!suggestResp.ok) throw new Error(data.error || `HTTP ${suggestResp.status}`);
       const previewData = previewResp.ok ? await previewResp.json() : null;
+      if (opened !== openSeq) return;
       const ch = data.channel || {};
       xg.data = guideData.available ? guideData : null;
 
@@ -1169,6 +1175,7 @@
       if (opts?.onApplied) { global._gsOnApplied = opts.onApplied; }
 
     } catch (err) {
+      if (opened !== openSeq) return;
       content.innerHTML = `
         <div class="gs-header"><div class="gs-title">Gracenote Suggestions</div></div>
         <div class="gs-suggest-error">${escHtml(String(err.message || err))}</div>
@@ -1179,6 +1186,7 @@
   }
 
   function closeGracenoteSuggestModal() {
+    openSeq++;
     document.getElementById('gs-suggest-modal')?.classList.remove('open');
     document.getElementById('cm-overlay')?.classList.remove('gs-open');
     global._gsOnApplied = null;
