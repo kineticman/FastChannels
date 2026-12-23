@@ -416,7 +416,7 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
     # ── discovery ──
 
     def _candidates(self) -> dict[str, dict]:
-        response = self.get(self.SPORTS_URL)
+        response = self._get_page(self.SPORTS_URL)
         if not response or response.status_code != 200:
             raise RuntimeError('Amazon sports page unavailable')
         debug = debug_logging_enabled('FC_AMAZON_SPORTS_DEBUG')
@@ -526,7 +526,7 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
                                     'short' if best['entities'] else 'empty',
                                     container.get('title') or target, index, attempt)
                         time.sleep(2 ** (attempt - 1))
-                    page = self.get(self.PAGINATE_URL, params=query, headers=headers)
+                    page = self._get_page(self.PAGINATE_URL, params=query, headers=headers)
                     if not page or page.status_code != 200:
                         raise RuntimeError('Amazon sports pagination failed; refusing a partial scrape')
                     try:
@@ -714,6 +714,7 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
         try:
             html = self._live_tv_html()
             if not html:
+                self._listing_cut_short = True
                 return {}
             stations = self._extract_initial_stations(html)
             seed = self._extract_pagination_seed(html)
@@ -1045,7 +1046,9 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
         # One with events left out can't: their channels stay, and so does what
         # playback reads about them, until a soon rescrape lists them again.
         self.hide_missing_event_channels = not self._listing_gap
-        self.retry_soon = self._listing_gap
+        # Without every station's schedule, an event that is a slot on one of
+        # them can't be matched to it: also worth another try soon.
+        self.retry_soon = self._listing_gap or self._listing_cut_short
         kept_ids = set()
         if self._listing_gap:
             group_ids = {**previous_ids, **group_ids}

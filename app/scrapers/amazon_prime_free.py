@@ -12,6 +12,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from typing import Any
 
+import requests as _requests
+
 from . import stream_pin
 from .base import BaseScraper, ChannelData, ConfigField, ProgramData, ScrapeRetrySoonError, infer_language_from_metadata
 from .category_utils import infer_category_from_name
@@ -167,6 +169,7 @@ class AmazonPrimeFreeScraper(BaseScraper):
     _PE_MISS_LIMIT = 3       # same as the worker's grace for missing channels
     _LIVE_TV_ATTEMPTS = 3
     _LIVE_TV_RETRY_SECONDS = 5
+    _PAGE_RETRY_SECONDS = (3, 8)   # waits between tries of one listing page
 
     def __init__(self, config: dict | None = None):
         super().__init__(config)
@@ -834,6 +837,45 @@ class AmazonPrimeFreeScraper(BaseScraper):
     # HTML / JSON extraction helpers
     # ------------------------------------------------------------------
 
+    def _try_get(self, url: str, **kwargs) -> tuple[_requests.Response | None, str, bool]:
+        """(response, error, worth another try) for one GET."""
+        try:
+            r = self.session.get(url, timeout=30, **kwargs)
+        except _requests.RequestException as exc:
+            return None, type(exc).__name__, isinstance(
+                exc, (_requests.exceptions.ConnectionError, _requests.exceptions.Timeout))
+        if r.status_code < 400:
+            return r, '', False
+        return None, f'HTTP {r.status_code}', r.status_code == 429 or r.status_code >= 500
+
+    def get(self, url: str, **kwargs) -> _requests.Response | None:
+        """BaseScraper.get, but its log line leaves out the query string:
+        Amazon's is over 2 KB and carries session tokens."""
+        r, error, _again = self._try_get(url, **kwargs)
+        if r is None:
+            logger.warning('[%s] GET %s failed: %s', self.source_name, url.split('?')[0], error)
+        return r
+
+    def _get_page(self, url: str, **kwargs) -> _requests.Response | None:
+        """GET for a listing page. Amazon answers 503 now and then and is fine
+        moments later, so errors like that are retried; one that lasts raises
+        ScrapeRetrySoonError. None for an error that won't clear by itself."""
+        path = url.split('?')[0]
+        attempts = len(self._PAGE_RETRY_SECONDS) + 1
+        for attempt in range(1, attempts + 1):
+            r, error, again = self._try_get(url, **kwargs)
+            if r is not None:
+                if attempt > 1:
+                    logger.info('[%s] %s answered on attempt %d', self.source_name, path, attempt)
+                return r
+            logger.warning('[%s] GET %s failed: %s (attempt %d/%d)', self.source_name, path, error,
+                           attempt, attempts if again else attempt)
+            if not again:
+                return None
+            if attempt < attempts:
+                time.sleep(self._PAGE_RETRY_SECONDS[attempt - 1])
+        raise ScrapeRetrySoonError(f'Amazon did not answer ({error}), so this scrape was skipped.')
+
     def _live_tv_html(self) -> str | None:
         """The Live TV page, or None. Amazon now and then answers with a small
         "Amazon.com" page (HTTP 200, no channels) in its place; the same
@@ -984,7 +1026,10 @@ class AmazonPrimeFreeScraper(BaseScraper):
                 }
             )
 
-            response = self.get(self.PAGINATE_URL, params=params, headers=self.PAGINATE_HEADERS)
+            try:
+                response = self._get_page(self.PAGINATE_URL, params=params, headers=self.PAGINATE_HEADERS)
+            except ScrapeRetrySoonError:
+                response = None   # keep the stations read so far
             if not response:
                 self._listing_cut_short = True
                 break
