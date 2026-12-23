@@ -1,11 +1,10 @@
 """
 tennis_site.py — the rebuilt tennischannel.com: playback, a short guide, and
-signing in with a subscription bought there. Traced 2026-12-23;
+signing in with a TV provider or a subscription bought there. Traced 2026-12-23;
 dev/tennis/SCOPED.md has the details.
 
-Not a scraper of its own: tennis_tve.py uses it for the free channels, for
-Tennis Channel when 'sign_in_method' is 'subscription', and for the guide when
-the older API has none.
+Not a scraper of its own: tennis_tve.py uses it for playback, and for the guide
+when the older API has none; app/tve/link_login.py for the TV-provider link.
 
 - The site was rebuilt (Next.js) beside the Sportradar API the TV-provider
   path uses. Its sign-in is Auth0's hosted email + password form, which takes
@@ -17,6 +16,12 @@ the older API has none.
   READY, stream: {dash, drm: {token, systems}}} or {status: BLOCKED, gate:
   login | subscribe | geo | ...}. Widevine through EZDRM, with the token in the
   license URL's CustomData. The free channels need no cookies.
+- TV provider: POST /api/mvpd/start {mvpd, deviceId} → an Adobe link that works
+  on any device; POST /api/mvpd/status with the same body then answers
+  authorized or not_entitled with the session cookies (30 days). While the
+  link is unused it answers HTTP 502 "error". The device id is one we make up;
+  asking again with it, without cookies, issues new ones, which is how the
+  sign-in renews.
 - Guide: only embedded in the /live page, about a day ahead, with Gracenote
   program ids.
 
@@ -32,6 +37,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from html import unescape
 from urllib.parse import quote, urlsplit
 
@@ -45,6 +51,7 @@ SITE = 'https://www.tennischannel.com'
 LOGIN_HOST = 'login.tennischannel.com'
 UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 SESSION_KEY = 'tennis_direct'
+PROVIDER_SESSION_KEY = 'tennis_provider_session'
 # The site's id for Tennis Channel: "channel:<uuid>", base64url.
 CONTENT_ID = 'Y2hhbm5lbDplMDkxNTAwYS0xMTEwLTQ1ODEtODc2OC02ZjYwZjVkYzIyZjM'
 # Our channel id (the older API's EPG channel) → the site's id.
@@ -144,6 +151,90 @@ def _expiry(token: str) -> float:
         return float(json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))['exp'])
     except (IndexError, KeyError, TypeError, ValueError):
         return time.time() + 3600
+
+
+def new_device_id() -> str:
+    return base64.b64encode(str(uuid.uuid4()).encode()).decode()
+
+
+def _mvpd_post(path: str, mso_id: str, device_id: str) -> requests.Response:
+    return requests.post(f'{SITE}/api/mvpd/{path}', json={'mvpd': mso_id, 'deviceId': device_id}, timeout=30,
+                         headers={'User-Agent': UA, 'Origin': SITE, 'Referer': f'{SITE}/login/mvpd',
+                                  'x-mvpd-flow': '1'})
+
+
+def mvpd_start(mso_id: str, device_id: str) -> str | None:
+    """The TV provider sign-in link, or None if this device is signed in."""
+    r = _mvpd_post('start', mso_id, device_id)
+    body = _json_dict(r)
+    if r.ok and body.get('authenticated'):
+        return None
+    if not r.ok or not body.get('authUrl'):
+        raise TVEAuthError(f'Tennis Channel: the site gave no sign-in link (HTTP {r.status_code} '
+                           f'{str(body.get("error") or "")[:80]}).')
+    return body['authUrl']
+
+
+def mvpd_status(mso_id: str, device_id: str) -> tuple[str, str, dict]:
+    """(status, the provider's own message, session cookies)."""
+    r = _mvpd_post('status', mso_id, device_id)
+    body = _json_dict(r)
+    return str(body.get('status') or f'HTTP {r.status_code}'), str(body.get('providerMessage') or ''), \
+        _session_cookies(r.cookies)
+
+
+def _json_dict(r: requests.Response) -> dict:
+    try:
+        body = r.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+class ProviderSession:
+    """A TV-provider sign-in made through the site. `save` stores new cookies
+    at once, as in DirectSession."""
+
+    def __init__(self, mso_id: str, device_id: str, saved: dict | None, save):
+        self.mso_id, self.device_id, self._save = mso_id, device_id, save
+        self.key = f'{mso_id}:{device_id}'
+        self.cookies = (saved or {}).get('cookies') if (saved or {}).get('key') == self.key else None
+
+    def store(self, cookies: dict) -> None:
+        self.cookies = cookies
+        self._save({'key': self.key, 'cookies': cookies, 'at': int(time.time())})
+
+    def renew(self) -> None:
+        status, message, cookies = mvpd_status(self.mso_id, self.device_id)
+        if status == 'authorized' and cookies:
+            self.store(cookies)
+        elif status == 'not_entitled':
+            raise TVENotAuthorizedError(f'Tennis Channel: your TV provider ({self.mso_id}) doesn\'t include Tennis '
+                                        f'Channel. {message}'.strip())
+        elif status in ('none', 'expired', 'denied'):
+            raise SignInRefused(status)
+        # "error" can be an outage or a sign-in that has lapsed. Only for a
+        # device that isn't signed in does the site offer a new link.
+        elif mvpd_start(self.mso_id, self.device_id):
+            raise SignInRefused('expired')
+        else:
+            raise RuntimeError(f'Tennis Channel: could not renew the {self.mso_id} sign-in ({status}).')
+
+    def playback(self) -> dict:
+        fresh = not self.cookies
+        if fresh:
+            self.renew()
+        body, kept = request_playback(self.cookies)
+        if body['status'] != 'READY' and body.get('gate') == 'login' and not fresh:
+            self.renew()
+            body, kept = request_playback(self.cookies)
+        if body['status'] == 'READY':
+            if kept and kept != self.cookies:
+                self.store(kept)
+            return {**stream_entry(body), 'session': PROVIDER_SESSION_KEY}
+        if body.get('gate') == 'geo':
+            raise TVENotAuthorizedError('Tennis Channel: not available in your location.')
+        raise RuntimeError(f'Tennis Channel: the site refused the stream ({body.get("gate") or body["status"]}).')
 
 
 def free_stream(channel_id: str) -> dict:

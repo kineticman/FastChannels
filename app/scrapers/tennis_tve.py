@@ -30,9 +30,11 @@ Key facts established by probing:
 - Subscribers who pay Tennis Channel directly choose that in the source
   settings and sign in with email + password (tennis_site.py).
 - tennischannel.com was rebuilt in 2026 and no longer uses the API above,
-  which still answers. The free channels play from the new site first and
-  fall back to it; the guide does the reverse, since the new site's covers
-  only about a day.
+  which still answers. New TV-provider sign-ins go through the new site; ones
+  made before that (tennis_mvpd_auth has a 'device_identifier', no
+  'site_device') keep using the API above until they're redone. The free
+  channels play from the new site first and fall back to the API; the guide
+  does the reverse, since the new site's covers only about a day.
 
 Not verified for Tennis Channel itself: the test account's provider doesn't
 carry it, so its check-access response shape comes from the site's code.
@@ -48,8 +50,8 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 from .base import BaseScraper, ChannelData, ConfigField, ProgramData
-from .tennis_site import (CONTENT_ID, CONTENT_IDS, SESSION_KEY, DirectSession, free_stream, live_guide,
-                          request_playback, stream_entry)
+from .tennis_site import (CONTENT_ID, CONTENT_IDS, PROVIDER_SESSION_KEY, SESSION_KEY, DirectSession,
+                          ProviderSession, SignInRefused, free_stream, live_guide, request_playback, stream_entry)
 from ..gracenote_map import resolve_gracenote
 from ..tve.accounts import tve_account_for
 from ..tve.adobe_pass import MvpdCooldownMixin, TVEAuthError, TVENotAuthorizedError
@@ -270,15 +272,16 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
         if not epg or not content:
             raise ValueError(f'Unsupported Tennis Channel stream URL: {raw_url}')
         if 'free=1' not in query and self._subscriber():
-            return self._resolve_direct(epg)
+            return self._keep(epg, self.direct_session().playback())
+        if 'free=1' not in query and (session := self._provider_session()):
+            return self._keep(epg, self._provider_stream(session))
         if 'free=1' in query and epg in CONTENT_IDS:
             try:
                 entry = free_stream(epg)
             except (requests.RequestException, RuntimeError) as exc:
                 logger.warning('[tennis_tve] %s: falling back to the older API: %s', epg, exc)
             else:
-                self._update_cache('tennis_streams', {**(self.cache.get('tennis_streams') or {}), epg: entry})
-                return entry['stream']
+                return self._keep(epg, entry)
         streams = dict(self.cache.get('tennis_streams') or {})
         cached = streams.get(epg)
         if cached and cached.get('content') == content and float(cached.get('exp') or 0) - time.time() > _STREAM_MIN_LIFE:
@@ -303,8 +306,7 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
     def _subscriber(self) -> bool:
         return self.config.get('sign_in_method') == 'subscription'
 
-    def _resolve_direct(self, epg: str) -> str:
-        entry = self.direct_session().playback()
+    def _keep(self, epg: str, entry: dict) -> str:
         self._update_cache('tennis_streams', {**(self.cache.get('tennis_streams') or {}), epg: entry})
         return entry['stream']
 
@@ -313,15 +315,33 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
         if not email or not password:
             raise TVEAuthError('Tennis Channel: not signed in yet — enter your Tennis Channel email and password '
                                'in the source settings.')
-        return DirectSession(email, password, self.cache.get(SESSION_KEY), self._save_direct_session)
+        return DirectSession(email, password, self.cache.get(SESSION_KEY),
+                             lambda session: self._save_session(SESSION_KEY, session))
 
-    def _save_direct_session(self, session: dict) -> None:
+    def _save_session(self, cache_key: str, session: dict) -> None:
         from ..config_store import persist_source_cache_updates
         from ..models import Source
-        self.cache[SESSION_KEY] = session
+        self.cache[cache_key] = session
         source = Source.query.filter_by(name=self.source_name).first()
         if source:
-            persist_source_cache_updates(source.id, {SESSION_KEY: session})
+            persist_source_cache_updates(source.id, {cache_key: session})
+
+    # ── TV provider, through the new site (tennis_site.py) ───────────────────
+
+    def _provider_session(self) -> ProviderSession | None:
+        """The sign-in made through the new site, or None for one from before."""
+        auth = self._auth()
+        if not auth.get('site_device'):
+            return None
+        return ProviderSession(auth['mso_id'], auth['site_device'], self.cache.get(PROVIDER_SESSION_KEY),
+                               lambda session: self._save_session(PROVIDER_SESSION_KEY, session))
+
+    def _provider_stream(self, session: ProviderSession) -> dict:
+        try:
+            return session.playback()
+        except SignInRefused as exc:
+            raise self._sign_in_needed(f'Tennis Channel: the {session.mso_id} sign-in has expired — sign in again '
+                                       'under Settings → TV Everywhere.') from exc
 
     def _access_code(self, content: str, media_token: str) -> str:
         r = self.session.post(f'{SITE}/api/v3/contents/{content}/check-access', json={'type': 'mvpd'}, timeout=20,
@@ -343,7 +363,7 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
         if entry['license_exp'] - time.time() < 60:
             try:
                 free_id = entry.get('content_id')
-                cookies = {} if free_id else (config.get(SESSION_KEY) or {}).get('cookies') or {}
+                cookies = {} if free_id else (config.get(entry.get('session') or SESSION_KEY) or {}).get('cookies') or {}
                 body, _ = request_playback(cookies, free_id or CONTENT_ID)
                 return stream_entry(body)['license_url']
             except (requests.RequestException, RuntimeError) as exc:
@@ -369,7 +389,7 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
     def _auth(self) -> dict:
         account = tve_account_for(self.source_name)
         auth = ((account.config or {}).get('tennis_mvpd_auth') or {}) if account else {}
-        if not auth.get('device_identifier') or not auth.get('mso_id'):
+        if not (auth.get('site_device') or auth.get('device_identifier')) or not auth.get('mso_id'):
             raise self._sign_in_needed(
                 'Tennis Channel: not signed in yet — sign in from its card on the Sources page.')
         return auth

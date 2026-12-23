@@ -279,6 +279,7 @@ def tve_reset():
                                             'univision_user', 'univision_qpat_user',
                                             'univision_media_tokens', 'disney_adobe_tokens',
                                             'disney_streams', 'tennis_client', 'tennis_streams', 'tennis_direct',
+                                            'tennis_provider_session',
                                             'newsmax_client', 'newsmax_authz',
                                             'bein_session', 'bein_streams',
                                             'dazn_session', 'dazn_streams',
