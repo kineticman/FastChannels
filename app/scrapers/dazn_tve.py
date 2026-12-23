@@ -299,7 +299,7 @@ class DaznTVEScraper(BaseScraper):
         auth = ((account.config or {}).get('dazn_auth') or {}) if account else {}
         if not auth.get('token') or not auth.get('device_id'):
             raise self._sign_in_needed(
-                'DAZN: not signed in yet — use "Sign in" for DAZN under Settings → TV Everywhere.')
+                'DAZN: not signed in yet — sign in from its card on the Sources page.')
         return auth
 
     def _direct_auth(self) -> dict:

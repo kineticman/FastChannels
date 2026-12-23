@@ -7155,13 +7155,18 @@
     // when, and a quiet Sign out. Redrawn after a sign-in or sign-out.
     function _tveSigninStatusHtml(info, sourceId) {
       const provider = _tveSigninProviderName(info);
+      // Said once, on the first network not signed in yet.
+      let hint = !provider ? ' Choose a TV provider to start.'
+        : info.mode === 'separate' ? ` This source is set to its own TV provider, ${escapeHtml(provider)}.`
+        : ` Use your shared TV provider (${escapeHtml(provider)}), or a different one just for this source.`;
       const row = n => {
         const signedIn = !!n.last_signed_in_at && !n.needs_signin;
         const dot = n.unsupported ? 'off' : (signedIn && !n.last_error_message ? 'ok' : 'warn');
-        const chip = provider && !n.unsupported
+        const chip = provider && !n.unsupported && !n.never_signed_in
           ? `<span class="tve-st-chip" title="The TV provider this sign-in goes through">${signedIn ? 'via ' : ''}${escapeHtml(provider)}</span>` : '';
         let when = '';
         if (n.unsupported) when = escapeHtml(n.unsupported);
+        else if (n.never_signed_in) { when = `Not signed in yet.${hint}`; hint = ''; }
         else if (n.needs_signin) when = `<span class="warn">Sign in again — ${escapeHtml(n.last_error_message || 'the saved sign-in stopped working.')}</span>`;
         else if (n.last_signed_in_at) when = `Signed in ${_tveSigninAgo(n.last_signed_in_at)}`;
         else when = 'Not signed in yet';

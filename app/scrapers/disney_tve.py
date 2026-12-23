@@ -412,7 +412,7 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
         auth = self._mvpd_auth().get(requestor) or {}
         if not auth.get('client_id'):
             raise self._sign_in_needed(
-                'Disney TVE: not signed in yet — use "Sign in" for Disney under Settings → TV Everywhere.')
+                'Disney TVE: not signed in yet — sign in from its card on the Sources page.')
         mrss = ("<rss version='2.0' xmlns:media='http://search.yahoo.com/mrss/'><channel>"
                 f"<title>{escape(resource)}</title></channel></rss>")
         fingerprint = base64.b64encode(auth['device_fingerprint'].encode()).decode()

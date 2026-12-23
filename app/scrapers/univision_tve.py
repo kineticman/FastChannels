@@ -351,7 +351,7 @@ class UnivisionTVEScraper(MvpdCooldownMixin, BaseScraper):
         auth = (account.config or {}).get('univision_mvpd_auth') or {}
         if not auth.get('client_id') or not auth.get('device_fingerprint'):
             raise self._sign_in_needed(
-                'Univision TVE: not signed in yet — use "Sign in" for Univision under Settings → TV Everywhere.',
+                'Univision TVE: not signed in yet — sign in from its card on the Sources page.',
                 never_signed_in=True)
         client = self.adobe_client(self._config()['software_statement'], auth)
         profile = self._adobe_profile(client, auth['mso_id'], account)
@@ -390,7 +390,7 @@ class UnivisionTVEScraper(MvpdCooldownMixin, BaseScraper):
         auth = (account.config or {}).get('univision_mvpd_auth') or {}
         if not auth.get('client_id') or not auth.get('mso_id'):
             raise self._sign_in_needed(
-                'Univision TVE: not signed in yet — use "Sign in" for Univision under Settings → TV Everywhere.',
+                'Univision TVE: not signed in yet — sign in from its card on the Sources page.',
                 never_signed_in=True)
         client = self.adobe_client(self._config()['software_statement'], auth)
         url = f'{ADOBE_BASE}/api/v2/{REQUESTOR_ID}/decisions/authorize/{auth["mso_id"]}'

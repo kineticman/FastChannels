@@ -10,6 +10,8 @@ account's "Sign in (browser)" flow re-establishes it.
 """
 from __future__ import annotations
 
+import re
+
 _AMCN_REQUESTOR_IDS = ('AMC', 'BBCA', 'IFC', 'WETV')
 
 
@@ -413,4 +415,16 @@ def tve_network_status(account) -> list[dict]:
             (((acct.config or {}).get('selected_mso_name') or mso_id) if acct else mso_id) if separate else None)
         # ...which only signs in by phone link, whatever the page-wide choice.
         entry['signin_method'] = 'phone' if separate else None
+        # "Never signed in" is not "sign in again": the pages word it
+        # themselves, with the choice of the shared provider or a separate one.
+        message = entry.get('last_error_message') or ''
+        entry['never_signed_in'] = not entry.get('last_signed_in_at') and (
+            not message or 'not signed in yet' in message)
+        if entry['never_signed_in']:
+            entry['last_error_message'] = entry['last_error_at'] = None
+        elif message:
+            # Each row has its own Sign in button, and for a source with its
+            # own provider Settings would be the wrong place.
+            entry['last_error_message'] = re.sub(
+                r'\s*—\s*sign in again under Settings → TV Everywhere\.?$', '.', message)
     return entries

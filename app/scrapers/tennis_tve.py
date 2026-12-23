@@ -336,7 +336,7 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
         auth = ((account.config or {}).get('tennis_mvpd_auth') or {}) if account else {}
         if not auth.get('device_identifier') or not auth.get('mso_id'):
             raise self._sign_in_needed(
-                'Tennis Channel: not signed in yet — use "Sign in" for Tennis Channel under Settings → TV Everywhere.')
+                'Tennis Channel: not signed in yet — sign in from its card on the Sources page.')
         return auth
 
     def _client_token(self, device_identifier: str, force: bool = False) -> str:

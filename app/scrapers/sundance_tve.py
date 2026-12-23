@@ -281,7 +281,7 @@ class SundanceTVEScraper(BaseScraper):
         auth = ((account.config or {}).get('sundance_auth') or {}) if account else {}
         if not auth.get('refresh_token'):
             raise self._sign_in_needed(
-                'SundanceTV: not signed in yet — use "Sign in" for SundanceTV under Settings → TV Everywhere.')
+                'SundanceTV: not signed in yet — sign in from its card on the Sources page.')
         return account, auth
 
     def _stored_session(self, auth: dict) -> dict:
@@ -396,8 +396,7 @@ class SundanceTVEScraper(BaseScraper):
             raise ValueError(f'Unsupported SundanceTV stream URL: {raw_url}')
         _, auth = self._auth()
         if not auth.get('client_id'):
-            raise self._sign_in_needed('SundanceTV: not signed in yet — use "Sign in" for SundanceTV under '
-                                       'Settings → TV Everywhere.')
+            raise self._sign_in_needed('SundanceTV: not signed in yet — sign in from its card on the Sources page.')
         state = dict(self.cache.get('sundance_streams') or {})
         if state.get('signed_in_at') != auth.get('captured_at'):
             state = {'signed_in_at': auth.get('captured_at')}  # a new sign-in: start over

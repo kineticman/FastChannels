@@ -347,7 +347,7 @@ class CNNTVEScraper(MvpdCooldownMixin, BaseScraper):
         auth = ((account.config or {}).get('cnn_mvpd_auth') or {}) if account else {}
         if not auth.get('authn_token') or not auth.get('client_id'):
             raise self._sign_in_needed(
-                'CNN TVE: not signed in yet — use "Sign in" for CNN under Settings → TV Everywhere.')
+                'CNN TVE: not signed in yet — sign in from its card on the Sources page.')
         return account, auth
 
     def _client(self, auth: dict) -> AdobePassCoxClient:

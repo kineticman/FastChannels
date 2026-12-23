@@ -189,7 +189,7 @@ class NewsmaxTVEScraper(MvpdCooldownMixin, BaseScraper):
         auth = ((account.config or {}).get('newsmax_mvpd_auth') or {}) if account else {}
         if not auth.get('client_id') or not auth.get('client_secret') or not auth.get('mso_id'):
             raise self._sign_in_needed(
-                'Newsmax: not signed in yet — use "Sign in" for Newsmax under Settings → TV Everywhere.')
+                'Newsmax: not signed in yet — sign in from its card on the Sources page.')
         return auth
 
     def _client_token(self, auth: dict, force: bool = False) -> str:

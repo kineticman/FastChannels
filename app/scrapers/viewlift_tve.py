@@ -574,8 +574,7 @@ class ViewLiftTVEScraper(MvpdCooldownMixin, BaseScraper):
         auth = (account.config or {}).get(f'{self.key}_mvpd_auth') or {}
         if not auth.get('client_id') or not auth.get('device_fingerprint'):
             raise self._sign_in_needed(
-                f'{self.display_name}: not signed in yet — use "Sign in" for {self.brand} under '
-                'Settings → TV Everywhere.')
+                f'{self.display_name}: not signed in yet — sign in from its card on the Sources page.')
         cache_key = f'{self.key}_session'
         cached = self.cache.get(cache_key) or {}
         if (not force and cached.get('token') and cached.get('adobe_client_id') == auth['client_id']

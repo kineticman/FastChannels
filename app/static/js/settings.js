@@ -1786,7 +1786,7 @@ async function loadTveNetworkStatus() {
       // Generic how-to text only matters before a sign-in; failures always show.
       let note = '';
       if (n.unsupported) note = `<div class="tve-note">${_escapeHtml(n.unsupported)}</div>`;
-      else if (n.needs_signin) note = `<div class="tve-note warn">${_escapeHtml(n.last_error_message || 'The saved sign-in stopped working.')}</div>`;
+      else if (n.needs_signin && !n.never_signed_in) note = `<div class="tve-note warn">${_escapeHtml(n.last_error_message || 'The saved sign-in stopped working.')}</div>`;
       else if (n.last_error_message) note = `<div class="tve-note bad">Last attempt failed ${_tveRelativeTime(n.last_error_at)}: ${_escapeHtml(n.last_error_message)}</div>`;
       else if (n.note && !signedIn) note = `<div class="tve-note">${n.note}</div>`;
       const chip = n.separate_provider
@@ -1798,7 +1798,7 @@ async function loadTveNetworkStatus() {
       let action = '';
       if (n.family && !n.unsupported) {
         if (!signedIn || n.needs_signin) {
-          action = `<button class="btn btn-audit tve-act${n.needs_signin ? ' attn' : ''}" type="button" title="Sign in to just this network. Your saved credentials are reused and no other network is touched." onclick="${signIn}">${n.needs_signin ? 'Sign in again' : 'Sign in'}</button>`;
+          action = `<button class="btn btn-audit tve-act${n.needs_signin ? ' attn' : ''}" type="button" title="Sign in to just this network. Your saved credentials are reused and no other network is touched." onclick="${signIn}">${n.needs_signin && !n.never_signed_in ? 'Sign in again' : 'Sign in'}</button>`;
         } else {
           const label = _escapeHtml(n.label).replace(/'/g, "\\'");
           action = `<details class="tve-menu"><summary title="Options" aria-label="Options for ${_escapeHtml(n.label)}">&#8943;</summary>

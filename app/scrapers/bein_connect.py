@@ -517,7 +517,7 @@ class BeinConnectScraper(BaseScraper):
         auth = ((account.config or {}).get('bein_mvpd_auth') or {}) if account else {}
         if not (auth.get('body') or {}).get('deviceId'):
             raise self._sign_in_needed(
-                'beIN: not signed in yet — use "Sign in" for beIN under Settings → TV Everywhere.')
+                'beIN: not signed in yet — sign in from its card on the Sources page.')
         # `code` is Adobe's short-lived registration code, only good while the
         # sign-in is pending; once it lapses beIN answers HTTP 400 with it.
         body = {k: v for k, v in auth['body'].items() if k != 'code'}
