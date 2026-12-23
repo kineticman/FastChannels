@@ -152,6 +152,8 @@ def _apply_channel_filters(q, filters: dict | None = None):
             q = q.filter(off_mode)
         elif gm == 'auto':
             q = q.filter(not_(or_(manual_mode, off_mode)))
+    if filters.get('guide') == 'extra':
+        q = q.filter(Channel.guide_extra != None)
     if country := filters.get('country'):
         q = q.filter(Channel.country == country)
     if sport := filters.get('sport'):
