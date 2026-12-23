@@ -572,6 +572,8 @@
       font-size: 0.74rem; color: var(--text-soft); }
     .btn-delete-inactive { background: none; border: none; padding: 0; font-size: 0.74rem; color: var(--text-muted); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
     .btn-delete-inactive:hover { color: var(--danger); }
+    .btn-delete-playlist { background: #b91c1c; color: #fff; }
+    .btn-delete-playlist:hover { background: #991b1b; }
     .delete-inactive-status { font-size: 0.74rem; font-weight: 500; }
     .delete-inactive-status.ok { color: var(--success-soft); }
     .delete-inactive-status.error { color: var(--danger); }
@@ -1583,7 +1585,7 @@
                   <span class="delete-inactive-status" id="delete-status-{{ source.id }}"></span>
                   {% if is_playlist %}
                   <span class="srcpl-delete">
-                    <button class="btn-delete-inactive" type="button"
+                    <button class="btn btn-sm btn-delete-playlist" type="button"
                             title="Turning the playlist off (the switch above) pauses it and keeps its channels. Delete removes it and its channels for good."
                             onclick='deletePlaylist({{ source.id }}, {{ source.display_name | tojson }})'>Delete playlist</button>
                     <span class="save-status" id="playlist-status-{{ source.id }}"></span>
