@@ -7470,7 +7470,7 @@
         el.style.display = method === 'subscription' ? '' : 'none');
     }
 
-    // Two-card "how do you get it?" picker (DAZN, Versant).
+    // Two-card "how do you get it?" picker and its sign-in status (DAZN, Tennis Channel).
     const DZ_CHOICE_CSS = `
         <style>
           .dz-choice { display:grid; grid-template-columns:1fr 1fr; gap:.6rem; margin:.7rem 0 1rem; }
@@ -7482,6 +7482,14 @@
           .dz-choice-card.on { border-color:var(--focus-accent); box-shadow:0 0 0 1px var(--focus-accent) inset; }
           .dz-choice-card b { display:block; font-size:.9rem; }
           .dz-sub { display:block; color:var(--text-muted); font-size:.78rem; margin-top:.15rem; font-weight:400; }
+          .dz-status { display:flex; gap:.7rem; align-items:center; padding:.6rem .75rem; border-radius:8px;
+            background:var(--bg); border:1px solid var(--border); }
+          .dz-status b { font-size:.88rem; }
+          .dz-dot { width:.7rem; height:.7rem; border-radius:50%; background:var(--text-muted); flex:none; opacity:.5; }
+          .dz-status.ok .dz-dot { background:var(--success-soft); opacity:1; box-shadow:0 0 0 4px color-mix(in srgb, var(--success-soft) 25%, transparent); }
+          .dz-status.warn .dz-dot { background:var(--warning-soft); opacity:1; }
+          .dz-status.bad .dz-dot { background:var(--danger); opacity:1; }
+          .btn-danger-soft { color:var(--danger); }
         </style>`;
 
     // ── DAZN: pick how you get it, then sign in that way ─────────────────────
@@ -7505,14 +7513,8 @@
       return `
         ${DZ_CHOICE_CSS}
         <style>
-          .dz-status { display:flex; gap:.7rem; align-items:center; padding:.6rem .75rem; border-radius:8px;
-            background:var(--bg); border:1px solid var(--border); }
-          .dz-status b { font-size:.88rem; }
-          .dz-dot { width:.7rem; height:.7rem; border-radius:50%; background:var(--text-muted); flex:none; opacity:.5; }
-          .dz-status.ok .dz-dot { background:var(--success-soft); opacity:1; box-shadow:0 0 0 4px color-mix(in srgb, var(--success-soft) 25%, transparent); }
           .dz-or { display:flex; align-items:center; gap:.6rem; color:var(--text-muted); font-size:.75rem; margin:.8rem 0 .2rem; }
           .dz-or::before, .dz-or::after { content:''; flex:1; border-top:1px solid var(--border); }
-          .btn-danger-soft { color:var(--danger); }
         </style>
         <div class="config-title">DAZN Settings</div>
         <div class="config-note">How do you get DAZN? Either way you get DAZN's free channels; a TV provider adds YES and MSG, a paid DAZN plan adds the rest.</div>
@@ -7613,6 +7615,125 @@
         }
         _daznMsg(sourceId, 'Timed out. Get a new link.');
       } catch (e) { _daznMsg(sourceId, 'Could not reach DAZN.'); }
+    }
+
+    // ── Tennis Channel: a TV provider, or the subscription sold on its site ───
+    function renderTennisConfig(sourceId, values, cfg) {
+      const info = (cfg && cfg.tennis) || {};
+      const direct = values.sign_in_method === 'subscription';
+      const tveSignin = cfg && cfg.tve_signin ? renderTveSigninSection(sourceId, cfg.tve_signin) : '';
+      const who = `Signed in${info.email ? ` as ${escapeHtml(info.email)}` : ''}`;
+      const ago = info.signed_in_at ? ` · signed in ${_epochAgo(info.signed_in_at)}` : '';
+      const [cls, title, text] = info.error
+        ? ['bad', 'Sign-in failed', escapeHtml(_tennisError(info.error))]
+        : !info.signed_in ? ['', 'Not signed in', 'Enter the email and password you use on tennischannel.com.']
+        : info.plan === 'active' ? ['ok', who, `Subscription active${ago}`]
+        : info.plan === 'none' ? ['warn', who, `No active subscription, so Tennis Channel won't play${ago}`]
+        : info.plan === 'geo' ? ['warn', who, `Tennis Channel isn't available in your location${ago}`]
+        : ['ok', who, `Subscription not checked yet${ago}`];
+      const choice = (value, name, about) => `
+        <button type="button" class="dz-choice-card${(direct ? 'subscription' : 'tve') === value ? ' on' : ''}"
+                data-method="${value}" onclick="tennisSetMethod(${sourceId}, '${value}')">
+          <span><b>${name}</b><span class="dz-sub">${about}</span></span>
+        </button>`;
+      return `
+        ${DZ_CHOICE_CSS}
+        <div class="config-title">Tennis Channel Settings</div>
+        <div class="config-note">How do you get Tennis Channel? Tennis Channel 2 and Pickleball TV are free and need no sign-in.</div>
+        <div class="dz-choice">
+          ${choice('tve', 'My TV provider', 'Tennis Channel through cable, satellite or streaming TV.')}
+          ${choice('subscription', 'My own subscription', 'The plan sold on tennischannel.com. No TV provider needed.')}
+        </div>
+        <input type="hidden" id="cfg-${sourceId}-sign_in_method" data-key="sign_in_method" value="${direct ? 'subscription' : 'tve'}">
+
+        <div id="tennis-direct-${sourceId}" style="${direct ? '' : 'display:none'}">
+          <div class="signin-box" style="margin-top:0">
+            <div class="dz-status ${cls}" id="tennis-status-${sourceId}" role="status"><span class="dz-dot"></span><div>
+              <b>${title}</b><div class="dz-sub">${text}</div>
+            </div></div>
+            <div class="fields-grid" style="margin-top:.8rem">
+              <div class="field">
+                <label for="cfg-${sourceId}-email">Email</label>
+                <input type="text" id="cfg-${sourceId}-email" data-key="email" value="${escapeHtml(String(values.email || ''))}"
+                       placeholder="you@example.com" autocomplete="username"
+                       onkeydown="if(event.key==='Enter') tennisSignIn(${sourceId})">
+              </div>
+              <div class="field">
+                <label for="cfg-${sourceId}-password">Password</label>
+                <input type="password" id="cfg-${sourceId}-password" data-key="password" data-secret="true"
+                       value="${escapeHtml(String(values.password || ''))}" autocomplete="current-password"
+                       onkeydown="if(event.key==='Enter') tennisSignIn(${sourceId})">
+              </div>
+            </div>
+            <div class="signin-box-row">
+              <button class="btn btn-run" type="button" id="tennis-signin-btn-${sourceId}" onclick="tennisSignIn(${sourceId})">${info.signed_in ? 'Sign in again' : 'Sign in'}</button>
+              <span class="spacer"></span>
+              <button class="btn btn-cancel btn-danger-soft" type="button" onclick="tennisSignOut(${sourceId})" ${info.signed_in || values.email ? '' : 'disabled'}>Sign out</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tennis-tve-${sourceId}" style="${direct ? 'display:none' : ''}">${tveSignin}</div>
+        <span class="config-status" id="config-status-${sourceId}"></span>`;
+    }
+
+    // The status line already says whose sign-in it is.
+    function _tennisError(message) {
+      const m = message.replace(/^Tennis Channel: /, '');
+      return m.charAt(0).toUpperCase() + m.slice(1);
+    }
+
+    function _tennisStatus(sourceId, cls, title, text) {
+      const el = document.getElementById(`tennis-status-${sourceId}`);
+      if (!el) return;
+      el.className = `dz-status ${cls}`;
+      el.querySelector('b').textContent = title;
+      el.querySelector('.dz-sub').textContent = text;
+    }
+
+    async function tennisSetMethod(sourceId, method) {
+      document.getElementById(`cfg-${sourceId}-sign_in_method`).value = method;
+      document.querySelectorAll(`#source-config-${sourceId} .dz-choice-card`).forEach(c =>
+        c.classList.toggle('on', c.dataset.method === method));
+      document.getElementById(`tennis-direct-${sourceId}`).style.display = method === 'subscription' ? '' : 'none';
+      document.getElementById(`tennis-tve-${sourceId}`).style.display = method === 'subscription' ? 'none' : '';
+      await saveSourceConfig(sourceId);
+    }
+
+    // Saves without saveSourceConfig(), which redraws the card and would wipe
+    // the status while the sign-in is still running.
+    async function tennisSignIn(sourceId) {
+      const btn = document.getElementById(`tennis-signin-btn-${sourceId}`);
+      if (btn.disabled) return;
+      const val = k => document.getElementById(`cfg-${sourceId}-${k}`).value;
+      if (!val('email').trim() || !val('password')) {
+        _tennisStatus(sourceId, 'bad', 'Not signed in', 'Enter both your email and password.');
+        return;
+      }
+      btn.disabled = true;
+      _tennisStatus(sourceId, '', 'Signing in…', 'This takes a few seconds.');
+      try {
+        const saved = await fetch(`/api/sources/${sourceId}/config`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({sign_in_method: 'subscription', email: val('email'), password: val('password')}),
+        });
+        if (!saved.ok) throw new Error('Could not save the email and password.');
+        if ((await saved.json()).auto_enabled) applySourceEnabledState(sourceId, true);
+        const r = await fetch(`/api/sources/${sourceId}/tennis-signin`, {method: 'POST'});
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || 'Try again in a few minutes.');
+        loadSourceConfig(sourceId, 'tennis_tve');
+      } catch (e) {
+        _tennisStatus(sourceId, 'bad', 'Sign-in failed', _tennisError(e.message));
+        btn.disabled = false;
+      }
+    }
+
+    async function tennisSignOut(sourceId) {
+      if (!confirm('Sign out of Tennis Channel? The saved email, password and sign-in are removed.')) return;
+      const r = await fetch(`/api/sources/${sourceId}/tennis-signout`, {method: 'POST'}).catch(() => null);
+      if (!r || !r.ok) { _tennisStatus(sourceId, 'bad', 'Could not sign out', 'Try again.'); return; }
+      loadSourceConfig(sourceId, 'tennis_tve');
     }
 
     // ── Versant: TV provider for every channel, plus MS NOW Membership for one ─
@@ -7834,6 +7955,8 @@
         return renderVersantConfig(sourceId, values, cfg);
       } else if (sourceName === 'dazn_tve') {
         return renderDaznConfig(sourceId, schema, values, cfg);
+      } else if (sourceName === 'tennis_tve') {
+        return renderTennisConfig(sourceId, values, cfg);
       } else if (sourceName === 'pbs') {
         return renderPbsConfig(sourceId, schema, values);
       }
@@ -7947,8 +8070,8 @@
           control = `<input type="${inputType}" id="cfg-${sourceId}-${f.key}" data-key="${f.key}"
                    data-secret="${f.secret}" value="${escapeHtml(String(val))}" ${placeholder} autocomplete="off">`;
         }
-        // beIN, Tennis Channel: email and password belong to a direct subscription only.
-        const directOnly = ['bein_connect', 'tennis_tve'].includes(sourceName) && (f.key === 'email' || f.key === 'password')
+        // beIN: email and password belong to a direct subscription only.
+        const directOnly = sourceName === 'bein_connect' && (f.key === 'email' || f.key === 'password')
           ? ` data-direct-only="${sourceId}"${values.sign_in_method === 'subscription' ? '' : ' style="display:none"'}` : '';
         return `
           <div class="${cls}"${directOnly}>

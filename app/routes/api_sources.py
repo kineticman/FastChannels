@@ -621,6 +621,8 @@ def get_source_config(source_id):
                           'signin_error': saved.get('msnow_signin_error')}
     if source.name == 'dazn_tve':
         extra['dazn'] = _dazn_card_info(source)
+    if source.name == 'tennis_tve':
+        extra['tennis'] = _tennis_card_info(source)
     if source.name == 'directv':
         from ..scrapers import directv_device_auth
         extra['directv'] = {'code_signed_in': directv_device_auth.is_device_session(saved)}
@@ -2157,6 +2159,66 @@ def msnow_signout(source_id):
         return jsonify({'error': 'not the Versant source'}), 400
     versant_msnow.sign_out(source.id)
     return jsonify({'ok': True})
+
+
+# ── Tennis Channel subscription sign-in (app/scrapers/tennis_direct.py) ───────
+
+def _tennis_card_info(source) -> dict:
+    """What the Tennis Channel card shows for a subscriber's sign-in."""
+    from ..scrapers import tennis_direct as td
+    cfg = source.config or {}
+    email, password = (cfg.get('email') or '').strip(), cfg.get('password') or ''
+    saved = (load_source_cache(source.id) or {}).get(td.SESSION_KEY) or {}
+    if not email or not password or saved.get('key') != td.login_key(email, password):
+        return {'signed_in': False}
+    return {'signed_in': bool(saved.get('cookies')), 'email': email, 'plan': saved.get('plan'),
+            'signed_in_at': saved.get('at'), 'error': saved.get('refused')}
+
+
+@sources_bp.route('/sources/<int:source_id>/tennis-signin', methods=['POST'])
+def tennis_signin(source_id):
+    """Sign in now with the saved email and password, so the card can say
+    whether they work and whether the account has a plan."""
+    import requests
+    from ..scrapers.tennis_tve import NETWORK_KEY, TennisTVEScraper
+    from ..tve.accounts import reenable_not_authorized_channels
+    from ..tve.adobe_pass import TVEAuthError
+
+    source = Source.query.get_or_404(source_id)
+    if source.name != 'tennis_tve':
+        return jsonify({'error': 'not the Tennis Channel source'}), 400
+    cfg = source.config or {}
+    if not (cfg.get('email') or '').strip() or not cfg.get('password'):
+        return jsonify({'error': 'Enter your Tennis Channel email and password.'}), 400
+    scraper = TennisTVEScraper(config=dict(cfg))
+    try:
+        scraper.direct_session().sign_in_now()
+    except TVEAuthError as e:
+        return jsonify({'error': str(e)}), 400
+    except (requests.RequestException, RuntimeError) as e:
+        logger.warning('[tennis_tve] sign-in failed: %s', e)
+        return jsonify({'error': 'Could not reach the Tennis Channel sign-in. Try again in a few minutes.'}), 502
+    info = _tennis_card_info(source)
+    if info.get('plan') == 'active':
+        reenable_not_authorized_channels(NETWORK_KEY)
+    return jsonify({'status': 'signed_in', 'tennis': info})
+
+
+@sources_bp.route('/sources/<int:source_id>/tennis-signout', methods=['POST'])
+def tennis_signout(source_id):
+    """Forget the subscriber's sign-in, email and password; keep the choice of
+    sign-in method and any TV-provider sign-in."""
+    from ..config_store import persist_source_cache_updates
+    from ..scrapers.tennis_direct import SESSION_KEY
+
+    source = Source.query.get_or_404(source_id)
+    if source.name != 'tennis_tve':
+        return jsonify({'error': 'not the Tennis Channel source'}), 400
+    source.config = {k: v for k, v in (source.config or {}).items() if k not in ('email', 'password')}
+    db.session.commit()
+    persist_source_cache_updates(source.id, {SESSION_KEY: None, 'tennis_streams': {}})
+    logger.info('[tennis_tve] subscriber signed out')
+    return jsonify({'status': 'signed_out'})
 
 
 def _dazn_card_info(source) -> dict:

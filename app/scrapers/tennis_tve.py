@@ -271,13 +271,16 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
         return self.config.get('sign_in_method') == 'subscription'
 
     def _resolve_direct(self, epg: str) -> str:
+        entry = self.direct_session().playback()
+        self._update_cache('tennis_streams', {**(self.cache.get('tennis_streams') or {}), epg: entry})
+        return entry['stream']
+
+    def direct_session(self) -> DirectSession:
         email, password = (self.config.get('email') or '').strip(), self.config.get('password') or ''
         if not email or not password:
             raise TVEAuthError('Tennis Channel: not signed in yet — enter your Tennis Channel email and password '
                                'in the source settings.')
-        entry = DirectSession(email, password, self.cache.get(SESSION_KEY), self._save_direct_session).playback()
-        self._update_cache('tennis_streams', {**(self.cache.get('tennis_streams') or {}), epg: entry})
-        return entry['stream']
+        return DirectSession(email, password, self.cache.get(SESSION_KEY), self._save_direct_session)
 
     def _save_direct_session(self, session: dict) -> None:
         from ..config_store import persist_source_cache_updates

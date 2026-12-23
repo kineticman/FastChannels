@@ -17,8 +17,9 @@ Not a scraper of its own: tennis_tve.py uses it when 'sign_in_method' is
   login | subscribe | geo | ...}. Widevine through EZDRM, with the token in the
   license URL's CustomData.
 
-Not verified: a signed-in subscriber. Tennis Channel 2, which is free, goes
-through the same playback call signed out.
+Verified with an account that has no plan (gate "subscribe"). Not verified: an
+account with a plan. Tennis Channel 2, which is free, goes through the same
+playback call signed out.
 """
 from __future__ import annotations
 
@@ -85,8 +86,7 @@ def sign_in(email: str, password: str) -> dict:
         if 'name="captcha"' in r.text:
             raise SignInRefused(_CAPTCHA)
         if where.path.startswith('/u/login') and r.status_code == 400:
-            raise SignInRefused('Tennis Channel: the sign-in was rejected. Check the email and password in the '
-                                'source settings.')
+            raise SignInRefused('Tennis Channel: the sign-in was rejected. Check your email and password.')
         raise SignInRefused(f'Tennis Channel: the site asked for an extra sign-in step ({where.path[:60]}), '
                             'which is not supported.')
     cookies = _session_cookies(s.cookies)
@@ -148,7 +148,7 @@ class DirectSession:
         self.saved = saved if saved and saved.get('key') == self.key else {}
 
     def _store(self, **values) -> None:
-        self.saved = {'key': self.key, **values}
+        self.saved = {**values, 'key': self.key}
         self._save(self.saved)
 
     def cookies(self) -> dict:
@@ -164,8 +164,23 @@ class DirectSession:
             self._store(refused=str(exc), at=int(time.time()))
             raise
         self._store(cookies=cookies, at=int(time.time()))
-        logger.info('[tennis_tve] signed in with a Tennis Channel subscription')
+        logger.info('[tennis_tve] signed in to tennischannel.com')
         return cookies
+
+    def sign_in_now(self) -> None:
+        """The card's Sign in button: a fresh sign-in, even if this password was
+        refused before, and a look at whether the account has a plan (which is
+        kept for the card). Raises only if the sign-in itself fails."""
+        self.saved = {}
+        self._sign_in()
+        try:
+            self.playback()
+        except (TVENotAuthorizedError, RuntimeError, requests.RequestException) as exc:
+            logger.info('[tennis_tve] after signing in: %s', exc)
+
+    def _note_plan(self, plan: str) -> None:
+        if self.saved.get('plan') != plan:
+            self._store(**{**self.saved, 'plan': plan})
 
     def playback(self) -> dict:
         """The stream for Tennis Channel, signing in (again) when needed."""
@@ -174,16 +189,19 @@ class DirectSession:
         if body['status'] != 'READY' and body.get('gate') == 'login' and had_session:
             body = self._ask(self._sign_in())
         if body['status'] == 'READY':
+            self._note_plan('active')
             return stream_entry(body)
         gate = body.get('gate')
         if gate == 'subscribe':
+            self._note_plan('none')
             raise TVENotAuthorizedError('Tennis Channel: this account has no active Tennis Channel subscription.')
         if gate == 'geo':
+            self._note_plan('geo')
             raise TVENotAuthorizedError('Tennis Channel: not available in your location.')
         raise RuntimeError(f'Tennis Channel: the site refused the stream ({gate or body["status"]}).')
 
     def _ask(self, cookies: dict) -> dict:
         body, kept = request_playback(cookies)
         if kept and kept != cookies and body.get('gate') != 'login':
-            self._store(cookies=kept, at=int(time.time()))
+            self._store(**{**self.saved, 'cookies': kept})
         return body

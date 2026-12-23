@@ -185,7 +185,7 @@ def tve_network_status(account) -> list[dict]:
             'label': 'Tennis Channel TVE',
             'last_signed_in_at': tennis_last_signed_in_at,
             'note': 'Sign in with a link on your phone or computer. Pay Tennis Channel directly? Choose '
-                    '"Tennis Channel subscription" on its source card; no sign-in is needed here.',
+                    '"My own subscription" on its source card; no sign-in is needed here.',
             'family': 'tennis',
             'requestor_id': None,
             'last_error_message': tennis_error_message,
