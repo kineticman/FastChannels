@@ -6,7 +6,7 @@ import re
 import unicodedata
 from urllib.parse import urlsplit
 from types import SimpleNamespace
-from flask import Blueprint, current_app, jsonify, render_template, request
+from flask import Blueprint, abort, current_app, jsonify, render_template, request
 from sqlalchemy import select, case, func, or_
 from sqlalchemy.orm import load_only, defer
 from ..extensions import db
@@ -2775,6 +2775,20 @@ def channel_changes_report():
         .all()
     )
 
+    # The cards show the first few rows; their Show all dialog fetches the rest.
+    section = request.args.get('section')
+    if section:
+        section_rows = {
+            'new': new_rows,
+            'inactive': inferred_lost_rows,
+            'at_risk': at_risk_rows,
+            'returned': returned_rows,
+            'swapped': content_swap_rows,
+        }.get(section)
+        if section_rows is None:
+            abort(404)
+        return render_template('admin/_channel_change_rows.html', section=section, rows=section_rows)
+
     def _group_counts(rows):
         counts: dict[str, int] = defaultdict(int)
         for _channel, source in rows:
@@ -2854,6 +2868,7 @@ def channel_changes_report():
         content_swap_daily_counts=_daily_counts(content_swap_rows, 'identity_changed_at'),
         source_health=source_health,
         net_change=net_change,
+        card_limit=12,
     )
 
 

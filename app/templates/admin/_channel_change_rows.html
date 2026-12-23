@@ -1,0 +1,2 @@
+{% from 'admin/_channel_change_row.html' import change_row %}
+{% for channel, source in rows %}{{ change_row(section, channel, source) }}{% endfor %}
