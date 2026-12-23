@@ -712,11 +712,11 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
         # this source's own.
         own_envelopes = self._channel_pe
         try:
-            page = self.get(self.LIVE_TV_URL)
-            if not page:
+            html = self._live_tv_html()
+            if not html:
                 return {}
-            stations = self._extract_initial_stations(page.text)
-            seed = self._extract_pagination_seed(page.text)
+            stations = self._extract_initial_stations(html)
+            seed = self._extract_pagination_seed(html)
             if seed:
                 for station in self._paginate_stations(seed).values():
                     station_id = self._station_id(station)

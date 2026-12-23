@@ -13,7 +13,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 
 from . import stream_pin
-from .base import BaseScraper, ChannelData, ConfigField, ProgramData, infer_language_from_metadata
+from .base import BaseScraper, ChannelData, ConfigField, ProgramData, ScrapeRetrySoonError, infer_language_from_metadata
 from .category_utils import infer_category_from_name
 from ..gracenote_map import resolve_gracenote
 
@@ -164,6 +164,8 @@ class AmazonPrimeFreeScraper(BaseScraper):
     _NATIVE_MAX_VIDEO_RESOLUTION = '1080p'
     _PRS_WORKERS = 20        # parallel HTTP workers for bulk resolution
     _PRS_TIMEOUT = 10        # per-request timeout (seconds)
+    _LIVE_TV_ATTEMPTS = 3
+    _LIVE_TV_RETRY_SECONDS = 5
 
     def __init__(self, config: dict | None = None):
         super().__init__(config)
@@ -475,12 +477,12 @@ class AmazonPrimeFreeScraper(BaseScraper):
         # three-miss grace: a short pagination run once dropped 210 at once.
         self.excluded_channel_ids = set()
 
-        page = self.get(self.LIVE_TV_URL)
-        if not page:
-            logger.error("[%s] failed to load Live TV page", self.source_name)
-            return []
+        # Stop here without a real page: going on with no channels would empty
+        # the saved playback envelopes, and the kept channels couldn't play.
+        html = self._live_tv_html()
+        if not html:
+            raise ScrapeRetrySoonError("Amazon did not return its Live TV page, so this scrape was skipped.")
 
-        html = page.text
         stations = self._extract_initial_stations(html)
         self._harvest_pe_from_html(html)
 
@@ -814,6 +816,25 @@ class AmazonPrimeFreeScraper(BaseScraper):
     # ------------------------------------------------------------------
     # HTML / JSON extraction helpers
     # ------------------------------------------------------------------
+
+    def _live_tv_html(self) -> str | None:
+        """The Live TV page, or None. Amazon now and then answers with a small
+        "Amazon.com" page (HTTP 200, no channels) in its place; the same
+        request a few seconds later normally gets the real one."""
+        for attempt in range(1, self._LIVE_TV_ATTEMPTS + 1):
+            if attempt > 1:
+                time.sleep(self._LIVE_TV_RETRY_SECONDS)
+            page = self.get(self.LIVE_TV_URL)
+            if not page:
+                continue
+            html = page.text
+            if self._STATION_NEEDLE in html or self._extract_pagination_seed(html):
+                return html
+            title = re.search(r"<title[^>]*>([^<]*)", html)
+            logger.info("[%s] Live TV page came back without channels (attempt %d/%d, %d chars, title %r)",
+                        self.source_name, attempt, self._LIVE_TV_ATTEMPTS, len(html),
+                        title.group(1).strip()[:80] if title else "")
+        return None
 
     def _extract_initial_stations(self, html: str) -> dict[str, dict[str, Any]]:
         stations: dict[str, dict[str, Any]] = {}
