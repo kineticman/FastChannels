@@ -2161,11 +2161,11 @@ def msnow_signout(source_id):
     return jsonify({'ok': True})
 
 
-# ── Tennis Channel subscription sign-in (app/scrapers/tennis_direct.py) ───────
+# ── Tennis Channel subscription sign-in (app/scrapers/tennis_site.py) ───────
 
 def _tennis_card_info(source) -> dict:
     """What the Tennis Channel card shows for a subscriber's sign-in."""
-    from ..scrapers import tennis_direct as td
+    from ..scrapers import tennis_site as td
     cfg = source.config or {}
     email, password = (cfg.get('email') or '').strip(), cfg.get('password') or ''
     saved = (load_source_cache(source.id) or {}).get(td.SESSION_KEY) or {}
@@ -2209,7 +2209,7 @@ def tennis_signout(source_id):
     """Forget the subscriber's sign-in, email and password; keep the choice of
     sign-in method and any TV-provider sign-in."""
     from ..config_store import persist_source_cache_updates
-    from ..scrapers.tennis_direct import SESSION_KEY
+    from ..scrapers.tennis_site import SESSION_KEY
 
     source = Source.query.get_or_404(source_id)
     if source.name != 'tennis_tve':

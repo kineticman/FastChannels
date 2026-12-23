@@ -1,10 +1,11 @@
 """
-tennis_direct.py — signing in with a Tennis Channel subscription bought from
-tennischannel.com, the second way to get Tennis Channel on the tennis_tve
-source. Traced 2026-12-23; dev/tennis/SCOPED.md has the details.
+tennis_site.py — the rebuilt tennischannel.com: playback, a short guide, and
+signing in with a subscription bought there. Traced 2026-12-23;
+dev/tennis/SCOPED.md has the details.
 
-Not a scraper of its own: tennis_tve.py uses it when 'sign_in_method' is
-'subscription'.
+Not a scraper of its own: tennis_tve.py uses it for the free channels, for
+Tennis Channel when 'sign_in_method' is 'subscription', and for the guide when
+the older API has none.
 
 - The site was rebuilt (Next.js) beside the Sportradar API the TV-provider
   path uses. Its sign-in is Auth0's hosted email + password form, which takes
@@ -15,7 +16,9 @@ Not a scraper of its own: tennis_tve.py uses it when 'sign_in_method' is
 - Playback: POST /api/playback {contentId} with those cookies → {status:
   READY, stream: {dash, drm: {token, systems}}} or {status: BLOCKED, gate:
   login | subscribe | geo | ...}. Widevine through EZDRM, with the token in the
-  license URL's CustomData.
+  license URL's CustomData. The free channels need no cookies.
+- Guide: only embedded in the /live page, about a day ahead, with Gracenote
+  program ids.
 
 Verified with an account that has no plan (gate "subscribe"). Not verified: an
 account with a plan. Tennis Channel 2, which is free, goes through the same
@@ -44,6 +47,12 @@ UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
 SESSION_KEY = 'tennis_direct'
 # The site's id for Tennis Channel: "channel:<uuid>", base64url.
 CONTENT_ID = 'Y2hhbm5lbDplMDkxNTAwYS0xMTEwLTQ1ODEtODc2OC02ZjYwZjVkYzIyZjM'
+# Our channel id (the older API's EPG channel) → the site's id.
+CONTENT_IDS = {
+    '893': CONTENT_ID,
+    '930': 'Y2hhbm5lbDoxMDVmZTgwMS03ZDgwLTRmY2MtYWU3ZS1lYjUwYjFhNjVjMGQ',  # Tennis Channel 2
+    '931': 'Y2hhbm5lbDo4ZWJlYWNjMC00OTRkLTQ3MmEtYmE0NS05ZTFmNTQ5NTQyNjM',  # Pickleball TV
+}
 # After a refused password, wait this long before trying the same one again:
 # Auth0 locks an account after a run of failures.
 _RETRY_REFUSED_AFTER = 6 * 3600
@@ -135,6 +144,35 @@ def _expiry(token: str) -> float:
         return float(json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))['exp'])
     except (IndexError, KeyError, TypeError, ValueError):
         return time.time() + 3600
+
+
+def free_stream(channel_id: str) -> dict:
+    """A free channel's cached-stream record; no sign-in involved."""
+    body, _ = request_playback({}, CONTENT_IDS[channel_id])
+    if body['status'] != 'READY':
+        raise RuntimeError(f'Tennis Channel: the site refused the stream ({body.get("gate") or body["status"]}).')
+    return {**stream_entry(body), 'content_id': CONTENT_IDS[channel_id]}
+
+
+def live_guide() -> dict[str, list[dict]]:
+    """Our channel id → [{title, episode, start, end}] from the /live page,
+    where the schedule sits JSON-escaped in the page's script data."""
+    r = requests.get(f'{SITE}/live', headers={'User-Agent': UA}, timeout=30)
+    r.raise_for_status()
+    # Each push holds one JSON string; together they are the page's data.
+    chunks = re.findall(r'self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)', r.text)
+    data = ''.join(json.loads(c) for c in chunks)
+    channels = {content: cid for cid, content in CONTENT_IDS.items()}
+    guide: dict[str, list[dict]] = {}
+    for m in re.finditer(r'"rows":(?=\[)', data):
+        rows, _ = json.JSONDecoder().raw_decode(data, m.end())
+        for row in rows:
+            cid = channels.get(row.get('contentId')) if isinstance(row, dict) else None
+            if cid and cid not in guide:
+                guide[cid] = [{'title': (e.get('title') or '').strip(), 'episode': (e.get('meta') or '').strip(),
+                               'start': e['startMs'] / 1000, 'end': e['endMs'] / 1000}
+                              for e in row.get('entries') or [] if e.get('startMs') and e.get('endMs')]
+    return guide
 
 
 class DirectSession:
