@@ -1,6 +1,15 @@
 import re
 
 
+def relay_host_ok(host: str | None, hosts) -> bool:
+    """host is one of a browser_relay_hosts list; an entry starting with '.'
+    matches its subdomains."""
+    if not host:
+        return False
+    host = host.lower()
+    return host in hosts or any(h.startswith('.') and host.endswith(h) for h in hosts)
+
+
 # DRM system UUIDs (canonical lowercase form), used to detect ContentProtection /
 # KEYFORMAT in both HLS and DASH manifests. Single source of truth — importers must
 # lowercase the text they scan before matching.

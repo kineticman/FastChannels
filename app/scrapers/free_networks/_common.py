@@ -57,6 +57,7 @@ class Network:
     # CDN hosts whose CORS admits only their own site, playlists and segments
     # alike. The admin player's preview relays them through
     # /play/free_networks/<id>/browser.m3u8; other clients play them directly.
+    # An entry starting with '.' covers its subdomains.
     browser_relay_hosts: tuple[str, ...] = ()
 
     def proxy_allows(self, url: str) -> bool:

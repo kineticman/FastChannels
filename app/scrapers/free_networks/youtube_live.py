@@ -37,6 +37,8 @@ def _streams(handle: str) -> tuple[list[dict], str | None]:
 
 
 class YouTubeLive(Network):
+    browser_relay_hosts = ('.googlevideo.com',)   # no CORS header for our page
+
     def __init__(self, key: str, name: str, handle: str, lineup: list[tuple[str, str, str, str]],
                  category: str = 'Science'):
         self.key, self.name, self.handle = key, name, handle
