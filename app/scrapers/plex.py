@@ -507,9 +507,9 @@ class PlexScraper(BaseScraper):
         # Playback identity (see _PLAYBACK_IDENTITY_KEY), loaded lazily.
         self._pb_client_id: str | None = None
         self._pb_token: str | None = None
-        # Set once any channel passes audit_resolve() on this instance (one
-        # instance per audit): proof Plex is up, so a lasting 500 is one channel.
-        self._audit_ok_seen = False
+        # The last channel to pass audit_resolve() on this instance (one
+        # instance per audit), rechecked to tell a dead channel from an outage.
+        self._audit_ok_channel: str | None = None
 
         if not self.config.get("client_id"):
             self._update_config("client_id",            self._client_id)
@@ -1443,46 +1443,42 @@ class PlexScraper(BaseScraper):
         if not self._ensure_auth():
             raise RuntimeError("[plex] cannot audit_resolve — auth failed")
 
-        manifest_url = (
-            f"{_EPG_HOST}/library/parts/{channel_id}.m3u8"
-            f"?includeAllStreams=1"
-            f"&X-Plex-Product={quote_plus(_PRODUCT)}"
-            f"&X-Plex-Token={quote_plus(self._auth_token)}"
-        )
-        status_code = self._audit_manifest_status(manifest_url)
+        def manifest_status(cid: str) -> int:
+            return self._audit_manifest_status(
+                f"{_EPG_HOST}/library/parts/{cid}.m3u8"
+                f"?includeAllStreams=1"
+                f"&X-Plex-Product={quote_plus(_PRODUCT)}"
+                f"&X-Plex-Token={quote_plus(self._auth_token)}"
+            )
+
+        status_code = manifest_status(channel_id)
 
         if status_code == 200 or status_code in (301, 302, 303, 307, 308):
-            self._audit_ok_seen = True
+            self._audit_ok_channel = channel_id
             return raw_url
 
         # A 500 is usually a hiccup, but Plex also answers 500 for good on a
         # channel it still lists and can no longer play (GH #135: True Crime
         # Now, while its neighbours answered 200). Ask once more after a pause;
-        # a channel still answering 500 is dead, but only once another channel
-        # in this audit has answered 200, so a Plex-wide outage can't disable
-        # every channel. The whole call must fit the audit's 20s per-channel
-        # budget: curl gives up after 8s each try.
+        # a channel still answering 500 is dead, but only while the last channel
+        # that passed this audit still does, so a Plex-wide outage, even one
+        # that starts mid-audit, can't disable every channel.
         if status_code == 500:
             time.sleep(_AUDIT_500_RETRY_SECS)
-            status_code = self._audit_manifest_status(manifest_url)
+            status_code = manifest_status(channel_id)
             if status_code == 200 or status_code in (301, 302, 303, 307, 308):
-                self._audit_ok_seen = True
+                self._audit_ok_channel = channel_id
                 return raw_url
-            if status_code == 500 and self._audit_ok_seen:
+            if (status_code == 500 and self._audit_ok_channel
+                    and manifest_status(self._audit_ok_channel) in (200, 301, 302, 303, 307, 308)):
                 raise StreamDeadError(format_http_reason("[plex] channel not playable", 500, channel_id))
 
         if status_code in (401, 403):
             self._auth_token = None
             if self._ensure_auth(force=True):
-                manifest_url = (
-                    f"{_EPG_HOST}/library/parts/{channel_id}.m3u8"
-                    f"?includeAllStreams=1"
-                    f"&X-Plex-Product={quote_plus(_PRODUCT)}"
-                    f"&X-Plex-Token={quote_plus(self._auth_token)}"
-                )
-                status_code = self._audit_manifest_status(manifest_url)
+                status_code = manifest_status(channel_id)
                 if status_code == 200 or status_code in (301, 302, 303, 307, 308):
-                    self._audit_ok_seen = True
+                    self._audit_ok_channel = channel_id
                     return raw_url
 
         if status_code in (400, 404, 410, 422, 504):
