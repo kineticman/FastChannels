@@ -7947,8 +7947,8 @@
           control = `<input type="${inputType}" id="cfg-${sourceId}-${f.key}" data-key="${f.key}"
                    data-secret="${f.secret}" value="${escapeHtml(String(val))}" ${placeholder} autocomplete="off">`;
         }
-        // beIN: email and password belong to a direct subscription only.
-        const directOnly = sourceName === 'bein_connect' && (f.key === 'email' || f.key === 'password')
+        // beIN, Tennis Channel: email and password belong to a direct subscription only.
+        const directOnly = ['bein_connect', 'tennis_tve'].includes(sourceName) && (f.key === 'email' || f.key === 'password')
           ? ` data-direct-only="${sourceId}"${values.sign_in_method === 'subscription' ? '' : ' style="display:none"'}` : '';
         return `
           <div class="${cls}"${directOnly}>

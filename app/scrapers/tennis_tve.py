@@ -27,6 +27,9 @@ Key facts established by probing:
 - Channel list + guide: /api/v3/epg-channels/ (one per 24/7 feed, each with
   its currentlyPlaying content) and /api/v3/epg-channels/<id>/assets, public.
 
+- Subscribers who pay Tennis Channel directly choose that in the source
+  settings and sign in with email + password; tennis_direct.py has that path.
+
 Not verified for Tennis Channel itself: the test account's provider doesn't
 carry it, so its check-access response shape comes from the site's code.
 """
@@ -40,7 +43,8 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from .base import BaseScraper, ChannelData, ProgramData
+from .base import BaseScraper, ChannelData, ConfigField, ProgramData
+from .tennis_direct import SESSION_KEY, DirectSession, request_playback, stream_entry
 from ..gracenote_map import resolve_gracenote
 from ..tve.accounts import tve_account_for
 from ..tve.adobe_pass import MvpdCooldownMixin, TVEAuthError, TVENotAuthorizedError
@@ -113,6 +117,16 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
     stream_audit_enabled = True
     license_url = _LICENSE_URL
     all_channels_require_drm_bridge = True
+
+    config_schema = [
+        ConfigField('sign_in_method', 'How do you get Tennis Channel?', field_type='select', default='tve',
+                    options=[{'value': 'tve', 'label': 'Through a TV provider'},
+                             {'value': 'subscription', 'label': 'Tennis Channel subscription'}],
+                    help_text='Subscription: the plan sold on tennischannel.com. Beta: not yet tested with a '
+                              'subscriber account.'),
+        ConfigField('email', 'Tennis Channel email', placeholder='email@example.com'),
+        ConfigField('password', 'Tennis Channel password', field_type='password', secret=True),
+    ]
 
     def __init__(self, config: dict | None = None):
         super().__init__(config)
@@ -230,6 +244,8 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
         epg, _, content = path.partition('/')
         if not epg or not content:
             raise ValueError(f'Unsupported Tennis Channel stream URL: {raw_url}')
+        if 'free=1' not in query and self._subscriber():
+            return self._resolve_direct(epg)
         streams = dict(self.cache.get('tennis_streams') or {})
         cached = streams.get(epg)
         if cached and cached.get('content') == content and float(cached.get('exp') or 0) - time.time() > _STREAM_MIN_LIFE:
@@ -249,6 +265,28 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
         self._update_cache('tennis_streams', streams)
         return stream
 
+    # ── Tennis Channel subscription (tennis_direct.py) ───────────────────────
+
+    def _subscriber(self) -> bool:
+        return self.config.get('sign_in_method') == 'subscription'
+
+    def _resolve_direct(self, epg: str) -> str:
+        email, password = (self.config.get('email') or '').strip(), self.config.get('password') or ''
+        if not email or not password:
+            raise TVEAuthError('Tennis Channel: not signed in yet — enter your Tennis Channel email and password '
+                               'in the source settings.')
+        entry = DirectSession(email, password, self.cache.get(SESSION_KEY), self._save_direct_session).playback()
+        self._update_cache('tennis_streams', {**(self.cache.get('tennis_streams') or {}), epg: entry})
+        return entry['stream']
+
+    def _save_direct_session(self, session: dict) -> None:
+        from ..config_store import persist_source_cache_updates
+        from ..models import Source
+        self.cache[SESSION_KEY] = session
+        source = Source.query.filter_by(name=self.source_name).first()
+        if source:
+            persist_source_cache_updates(source.id, {SESSION_KEY: session})
+
     def _access_code(self, content: str, media_token: str) -> str:
         r = self.session.post(f'{SITE}/api/v3/contents/{content}/check-access', json={'type': 'mvpd'}, timeout=20,
                               headers={'Accept': 'application/json', 'X-Mvpd-Token': media_token})
@@ -262,7 +300,17 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
 
     @classmethod
     def get_license_url(cls, config: dict, channel_id: str | None = None) -> str | None:
-        return cls.license_url
+        entry = (config.get('tennis_streams') or {}).get(channel_id or '') or {}
+        if not entry.get('license_url'):
+            return cls.license_url
+        # The license token lasts 6 hours; a longer watch renews with a new one.
+        if entry['license_exp'] - time.time() < 60:
+            try:
+                body, _ = request_playback((config.get(SESSION_KEY) or {}).get('cookies') or {})
+                return stream_entry(body)['license_url']
+            except (requests.RequestException, RuntimeError) as exc:
+                logger.warning('[tennis_tve] could not renew the license token: %s', exc)
+        return entry['license_url']
 
     @classmethod
     def prepare_license_request(

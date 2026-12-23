@@ -176,17 +176,22 @@ def tve_network_status(account) -> list[dict]:
 
     tennis_last_signed_in_at = (_cfg('tennis_tve').get('tennis_mvpd_auth') or {}).get('captured_at')
     tennis_error_message, tennis_error_at = _last_error('tennis', tennis_last_signed_in_at, _errors('tennis_tve'))
-    entries.append({
-        'source': 'tennis_tve',
-        'label': 'Tennis Channel TVE',
-        'last_signed_in_at': tennis_last_signed_in_at,
-        'note': 'Sign in with a link on your phone or computer.',
-        'family': 'tennis',
-        'requestor_id': None,
-        'last_error_message': tennis_error_message,
-        'last_error_at': tennis_error_at,
-        'needs_signin': _needs_signin('tennis', tennis_last_signed_in_at, _errors('tennis_tve')),
-    })
+    # A direct subscriber signs in from the source settings alone, like beIN.
+    from ..models import Source
+    _tennis_source = Source.query.filter_by(name='tennis_tve').first()
+    if ((_tennis_source.config or {}) if _tennis_source else {}).get('sign_in_method') != 'subscription':
+        entries.append({
+            'source': 'tennis_tve',
+            'label': 'Tennis Channel TVE',
+            'last_signed_in_at': tennis_last_signed_in_at,
+            'note': 'Sign in with a link on your phone or computer. Pay Tennis Channel directly? Choose '
+                    '"Tennis Channel subscription" on its source card; no sign-in is needed here.',
+            'family': 'tennis',
+            'requestor_id': None,
+            'last_error_message': tennis_error_message,
+            'last_error_at': tennis_error_at,
+            'needs_signin': _needs_signin('tennis', tennis_last_signed_in_at, _errors('tennis_tve')),
+        })
 
     newsmax_last_signed_in_at = (_cfg('newsmax_tve').get('newsmax_mvpd_auth') or {}).get('captured_at')
     newsmax_error_message, newsmax_error_at = _last_error('newsmax', newsmax_last_signed_in_at, _errors('newsmax_tve'))
