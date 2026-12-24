@@ -21,6 +21,7 @@ fits; 121811 (scripted reruns) and 145680 (TV One's) do not.
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin
 
 import requests
@@ -103,15 +104,20 @@ class Glewed(Network):
         return bool(variant) and fetch(urljoin(master.url, variant)) is not None
 
     def _found(self, s) -> list[NetChannel]:
-        out = []
-        for p in self._posts(s):
+        def check(p):
+            stream = self._stream(s, p['link'])
+            return p, stream, bool(stream) and self._plays(s, stream)
+
+        out, dead = [], []
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            checked = list(pool.map(check, self._posts(s)))
+        for p, stream, plays in checked:
             slug = p['slug']
             name = clean((p.get('title') or {}).get('rendered'))
-            stream = self._stream(s, p['link'])
             if not name or not stream:
                 continue
-            if not self._plays(s, stream):
-                logger.info('[free_networks] Glewed TV %s: stream does not answer, skipped', name)
+            if not plays:
+                dead.append(name)
                 continue
             media = ((p.get('_embedded') or {}).get('wp:featuredmedia') or [{}])[0]
             desc = clean((p.get('excerpt') or {}).get('rendered'))
@@ -124,6 +130,9 @@ class Glewed(Network):
                 gracenote_id=gracenote,
                 description=desc,
             ))
+        if dead:
+            logger.info('[free_networks] Glewed TV: %d listed channel(s) with dead streams, skipped', len(dead))
+            logger.debug('[free_networks] Glewed TV dead streams: %s', ', '.join(dead))
         return out
 
     def channels(self, s):
