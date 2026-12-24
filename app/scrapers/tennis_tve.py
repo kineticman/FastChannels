@@ -54,7 +54,7 @@ from .tennis_site import (CONTENT_ID, CONTENT_IDS, PROVIDER_SESSION_KEY, SESSION
                           ProviderSession, SignInRefused, free_stream, live_guide, request_playback, stream_entry)
 from ..gracenote_map import resolve_gracenote
 from ..tve.accounts import tve_account_for
-from ..tve.adobe_pass import MvpdCooldownMixin, TVEAuthError, TVENotAuthorizedError
+from ..tve.adobe_pass import MvpdCooldownMixin, TVEAuthError, TVENotAuthorizedError, adobe_profile_lapsed
 
 logger = logging.getLogger(__name__)
 
@@ -419,8 +419,7 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
         media_token = (decision.get('token') or {}).get('serializedToken')
         if decision.get('authorized') and media_token:
             return media_token
-        if r.status_code == 401 or (decision.get('error') or {}).get('code') in ('authenticated_profile_missing',
-                                                                                  'authenticated_profile_expired'):
+        if r.status_code == 401 or adobe_profile_lapsed(r):
             raise self._sign_in_needed(
                 f'Tennis Channel: the {auth["mso_id"]} sign-in has expired — sign in again under Settings → TV Everywhere.')
         raise TVENotAuthorizedError(f'Tennis Channel: your TV provider ({auth["mso_id"]}) doesn\'t include Tennis Channel.')

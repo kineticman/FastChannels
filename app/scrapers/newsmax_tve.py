@@ -39,7 +39,8 @@ import requests
 from .base import BaseScraper, ChannelData, ProgramData
 from ..gracenote_map import resolve_gracenote
 from ..tve.accounts import tve_account_for
-from ..tve.adobe_pass import MvpdCooldownMixin, TVEAuthError, TVENotAuthorizedError, refresh_adobe_client_token
+from ..tve.adobe_pass import (MvpdCooldownMixin, TVEAuthError, TVENotAuthorizedError, adobe_profile_lapsed,
+                              refresh_adobe_client_token)
 
 logger = logging.getLogger(__name__)
 
@@ -222,8 +223,7 @@ class NewsmaxTVEScraper(MvpdCooldownMixin, BaseScraper):
             self._update_cache('newsmax_authz', {'mso_id': auth['mso_id'], 'client_id': auth['client_id'],
                                                  'exp': not_after})
             return
-        code = (decision.get('error') or {}).get('code')
-        if r.status_code == 401 or code in ('authenticated_profile_missing', 'authenticated_profile_expired'):
+        if r.status_code == 401 or adobe_profile_lapsed(r):
             raise self._sign_in_needed(
                 f'Newsmax: the {auth["mso_id"]} sign-in has expired — sign in again under Settings → TV Everywhere.')
         if r.status_code >= 500 or (not decision and not r.ok):

@@ -837,6 +837,26 @@ def refresh_adobe_client_token(client_id: str, client_secret: str) -> str:
     return token
 
 
+def adobe_profile_lapsed(r: requests.Response) -> bool:
+    """True when an Adobe Pass v2 decisions reply says the sign-in itself is
+    missing or expired, as opposed to the package not including the network.
+
+    With no sign-in Adobe answers 403 with the code at the top level and no
+    `decisions` at all (confirmed live 2026-12-24); a decision can also carry
+    it in its own `error`."""
+    codes = ('authenticated_profile_missing', 'authenticated_profile_expired')
+    try:
+        data = r.json()
+    except ValueError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    if data.get('code') in codes:
+        return True
+    return any((d.get('error') or {}).get('code') in codes
+               for d in data.get('decisions') or [] if isinstance(d, dict))
+
+
 def adobe_signin_gone(requestor: str, mso_id: str, access_token: str, device_fingerprint: str) -> bool:
     """True only when Adobe Pass v2 answers that this client + device holds no
     current `mso_id` sign-in for `requestor` (it expired or was revoked).
