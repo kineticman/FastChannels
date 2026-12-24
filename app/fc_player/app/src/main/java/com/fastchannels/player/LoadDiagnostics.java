@@ -373,9 +373,33 @@ final class LoadDiagnostics implements AnalyticsListener {
         tickCount++;
         logHighAllocator();
         Log.i(TAG, "tick#" + tickCount + " state=" + stateName(player.getPlaybackState())
-                + " pos=" + player.getCurrentPosition() / 1000 + "s " + where() + " " + decoderProgress() + " " + snapshot()
+                + playState() + " pos=" + player.getCurrentPosition() / 1000 + "s " + where() + " " + decoderProgress() + " " + snapshot()
                 + " rebuffers=" + rebuffers + "(" + rebufferTotalMs + "ms) slowChunks=" + slowChunks
                 + "/" + chunkCount);
+    }
+
+    /** Whether the player is meant to be running. READY covers a paused player too, and a
+     * paused one looks just like a frozen one in every other number here (forum #4566). */
+    private String playState() {
+        int suppressed = player.getPlaybackSuppressionReason();
+        return (player.getPlayWhenReady() ? " play" : " PAUSED")
+                + (suppressed == Player.PLAYBACK_SUPPRESSION_REASON_NONE ? "" : " SUPPRESSED(" + suppressed + ")");
+    }
+
+    @Override
+    public void onPlayWhenReadyChanged(EventTime eventTime, boolean playWhenReady, int reason) {
+        String r = reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ? "USER_REQUEST"
+                : reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ? "AUDIO_FOCUS_LOSS"
+                : reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ? "AUDIO_BECOMING_NOISY"
+                : reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE ? "REMOTE" : String.valueOf(reason);
+        // USER_REQUEST is any setPlayWhenReady call, this app's own included; one that came
+        // through the media session has a "session command" line just before it.
+        trace((playWhenReady ? "PLAY" : "PAUSE") + " reason=" + r + " channel_key=" + key());
+    }
+
+    @Override
+    public void onPlaybackSuppressionReasonChanged(EventTime eventTime, int reason) {
+        trace("suppression reason=" + reason);
     }
 
     private static String stateName(int s) {

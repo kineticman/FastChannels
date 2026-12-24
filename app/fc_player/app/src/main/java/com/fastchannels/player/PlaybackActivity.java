@@ -48,6 +48,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -191,7 +192,12 @@ public class PlaybackActivity extends Activity {
     private final ArrayDeque<JSONObject> statusEvents = new ArrayDeque<>();
     private final Handler stallHandler = new Handler(Looper.getMainLooper());
     private final Runnable checkStall = this::checkStall;
+    // Playhead at the last check that saw it move, measured from the start of its Period.
+    // getCurrentPosition() alone is measured from the start of the live window, which slides
+    // forward: a frozen playhead then "moves" backward and never looked frozen (forum #4566).
+    private static final long PLAYHEAD_MOVED_MS = 250;   // more than rounding, far less than 5 s of play
     private long lastStallPosMs = -1;
+    private Object lastStallPeriodUid;
     private long lastAdvanceAtMs;
     private LoadDiagnostics loadDiagnostics;
     private PlayerView playerView;
@@ -415,7 +421,30 @@ public class PlaybackActivity extends Activity {
         // Hulu/YouTube TV, instead of always reading "not playing".
         // Built once here and left wrapping the same ExoPlayer instance across retunes
         // (see onNewIntent), so it needs no per-retune handling.
-        mediaSession = new MediaSession.Builder(this, player).build();
+        // The callback only logs who asked: a stray pause (remote, HDMI-CEC, Alexa, another
+        // app) freezes the picture with nothing else to show for it (forum #4566).
+        mediaSession = new MediaSession.Builder(this, player)
+                .setCallback(new MediaSession.Callback() {
+                    @Override
+                    public int onPlayerCommandRequest(MediaSession session,
+                                                      MediaSession.ControllerInfo controller, int command) {
+                        if (command == Player.COMMAND_PLAY_PAUSE || command == Player.COMMAND_STOP) {
+                            Log.i(LoadDiagnostics.TAG, "session command "
+                                    + (command == Player.COMMAND_STOP ? "STOP" : "PLAY_PAUSE")
+                                    + " from " + controller.getPackageName());
+                        }
+                        return MediaSession.Callback.super.onPlayerCommandRequest(session, controller, command);
+                    }
+
+                    @Override
+                    public boolean onMediaButtonEvent(MediaSession session,
+                                                      MediaSession.ControllerInfo controller, Intent intent) {
+                        Log.i(LoadDiagnostics.TAG, "media button from " + controller.getPackageName()
+                                + ": " + intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT));
+                        return MediaSession.Callback.super.onMediaButtonEvent(session, controller, intent);
+                    }
+                })
+                .build();
 
         loadStatusEvents();
         playFromIntent(getIntent());
@@ -699,6 +728,24 @@ public class PlaybackActivity extends Activity {
         return true;
     }
 
+    /** True when the playhead is somewhere else than at the last check that saw it move
+     * (or there is nothing to compare with yet), and remembers the new place. */
+    private boolean playheadMoved(long pos) {
+        Timeline timeline = player.getCurrentTimeline();
+        Object uid = null;
+        if (!timeline.isEmpty() && !player.isPlayingAd()) {
+            uid = timeline.getUidOfPeriod(player.getCurrentPeriodIndex());
+            pos -= timeline.getPeriodByUid(uid, new Timeline.Period()).getPositionInWindowMs();
+        }
+        if (lastStallPosMs != -1 && Objects.equals(uid, lastStallPeriodUid)
+                && Math.abs(pos - lastStallPosMs) < PLAYHEAD_MOVED_MS) {
+            return false;
+        }
+        lastStallPosMs = pos;
+        lastStallPeriodUid = uid;
+        return true;
+    }
+
     private void checkStall() {
         if (player == null || activeStreamUrl == null) return;
         long now = System.currentTimeMillis();
@@ -753,8 +800,7 @@ public class PlaybackActivity extends Activity {
             stallHandler.postDelayed(checkStall, STALL_CHECK_INTERVAL_MS);
             return;
         }
-        if (!shouldBePlaying || pos != lastStallPosMs) {
-            lastStallPosMs = pos;
+        if (playheadMoved(pos) || !shouldBePlaying) {
             lastAdvanceAtMs = now;
             if (stallRecoveries > 0 && shouldBePlaying
                     && now - lastStallRecoveryAtMs >= STALL_RECOVERY_RESET_AFTER_MS) {

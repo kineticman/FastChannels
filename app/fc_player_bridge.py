@@ -1038,6 +1038,9 @@ def device_log_report(address: str) -> tuple[bool, str]:
                  'getprop sys.boot.reason; getprop persist.sys.boot.reason.history; date; uptime'),
         _section('Storage', 'df -h /data'),
         _section('Memory', 'head -n 8 /proc/meminfo'),
+        # state=2 is paused, 3 playing. Only these lines: the full dump has titles from other apps.
+        _section('Media sessions',
+                 'dumpsys media_session | grep -E "package=|state=PlaybackState"'),
         _section('Crash history (DropBox index)', 'dumpsys dropbox | tail -n 300'),
         *(_section(f'DropBox: {tag}', f'dumpsys dropbox --print {tag}')
           for tag in _CRASH_DROPBOX_TAGS),
