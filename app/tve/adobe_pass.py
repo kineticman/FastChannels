@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import html
 import json
 import logging
@@ -834,6 +835,37 @@ def refresh_adobe_client_token(client_id: str, client_secret: str) -> str:
     if not token:
         raise TVEAuthError('Adobe client token refresh did not return an access_token.')
     return token
+
+
+def adobe_signin_gone(requestor: str, mso_id: str, access_token: str, device_fingerprint: str) -> bool:
+    """True only when Adobe Pass v2 answers that this client + device holds no
+    current `mso_id` sign-in for `requestor` (it expired or was revoked).
+
+    Disney's playback service reports that as 400 adobe-pass-failed-bad-request,
+    the same answer it could give for other bad requests, so its callers ask
+    Adobe before telling anyone to sign in again. Any failure to get a clear
+    answer returns False."""
+    fingerprint = base64.b64encode(device_fingerprint.encode()).decode()
+    try:
+        r = requests.get(
+            f'{ADOBE_BASE}/api/v2/{requestor}/profiles/{mso_id}',
+            headers={'User-Agent': UA, 'Authorization': f'Bearer {access_token}',
+                     'ap-device-identifier': f'fingerprint {fingerprint}'},
+            timeout=20,
+        )
+        if r.status_code != 200:
+            return False
+        profiles = r.json().get('profiles')
+    except (requests.RequestException, ValueError, AttributeError) as exc:
+        logger.debug('[tve] Adobe sign-in check for %s failed: %s', requestor, exc)
+        return False
+    if not isinstance(profiles, dict):
+        return False
+    profile = profiles.get(mso_id)
+    if not profile:
+        return True
+    not_after = profile.get('notAfter') if isinstance(profile, dict) else None
+    return isinstance(not_after, (int, float)) and not_after / 1000 <= time.time()
 
 
 def is_transient_error(exc: BaseException) -> bool:

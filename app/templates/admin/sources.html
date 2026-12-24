@@ -4575,6 +4575,8 @@
       _espnEventPolicy[sourceId].teams ||= [];
       _espnTeamLeague[sourceId] = null;
       const tveProvider = info.tve_mvpd_name || info.settings_mvpd_name;
+      const tveExpires = info.tve_expires_at ? new Date(info.tve_expires_at * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'}) : null;
+      const tveExpired = !!(info.tve_signed_in && info.tve_expires_at && info.tve_expires_at * 1000 <= Date.now());
       const defaultMvpd = info.tve_mvpd_id || info.settings_mvpd_id;
       const provOpts = ['<option value="">Choose your TV provider…</option>'].concat(
         (info.providers || []).map(p =>
@@ -4607,7 +4609,7 @@
           <details class="espn-auth-option">
             <summary>
               <span class="espn-auth-label"><strong>TV provider</strong><small>Linear networks included in your TV package</small></span>
-              <span class="espn-auth-state ${info.tve_signed_in ? 'signed-in' : ''}">${info.tve_signed_in ? '&#10003; Signed in' : 'Not signed in'}</span>
+              <span class="espn-auth-state ${info.tve_signed_in && !tveExpired ? 'signed-in' : ''}">${tveExpired ? 'Expired' : info.tve_signed_in ? '&#10003; Signed in' : 'Not signed in'}</span>
             </summary>
             <div class="espn-auth-body">
               <div class="config-note">Choose a provider, then open the sign-in link on your phone or computer. Available channels depend on your TV package; NFL Network and MLB Network need an ESPN plan.</div>
@@ -4623,7 +4625,7 @@
                           onclick="espnTveClear(${sourceId})">Sign out</button>` : ''}
                 </div>
                 <span class="amazon-status-text" id="espn-tve-status-${sourceId}">
-                  ${info.tve_signed_in ? `Signed in with ${escapeHtml(tveProvider || 'your TV provider')}` : ''}
+                  ${info.tve_signed_in ? `${tveExpired ? 'Sign-in with' : 'Signed in with'} ${escapeHtml(tveProvider || 'your TV provider')}${tveExpires ? ` ${tveExpired ? 'expired' : '· expires'} ${tveExpires}` : ''}` : ''}
                 </span>
               </div>
             </div>

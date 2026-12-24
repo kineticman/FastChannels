@@ -49,7 +49,7 @@ from .espn import pick_bam_manifest
 from ..gracenote_map import resolve_gracenote
 from ..tve.accounts import tve_account_for
 from ..tve.adobe_pass import (MvpdCooldownMixin, TVEAuthError, TVENotAuthorizedError,
-                              refresh_adobe_client_token)
+                              adobe_signin_gone, refresh_adobe_client_token)
 
 logger = logging.getLogger(__name__)
 
@@ -427,6 +427,13 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
         else:
             raise self._sign_in_needed(
                 f'Disney TVE: the {REQUESTORS[requestor]["label"]} sign-in was rejected — sign in again '
+                'under Settings → TV Everywhere.')
+        # A lapsed sign-in is a 400, not a 401.
+        if (r.status_code == 400 and _error(r).get('code') == 'adobe-pass-failed-bad-request'
+                and adobe_signin_gone(requestor, auth['mso_id'], body['tveAuth']['accessToken'],
+                                      auth['device_fingerprint'])):
+            raise self._sign_in_needed(
+                f'Disney TVE: the {REQUESTORS[requestor]["label"]} sign-in has expired — sign in again '
                 'under Settings → TV Everywhere.')
         return self._parse_playback(r, brand, key_name)
 
