@@ -2277,7 +2277,11 @@ def _reconcile_drm_bridge_mode() -> None:
                 ch.requires_drm_bridge = False
                 ch.is_active = False
                 ch.is_enabled = False
-                ch.disable_reason = ch.disable_reason or 'DRM'
+                # An AuditError label can outlive the outage it recorded. Kept here,
+                # it would hide the channel from the recovery above, which only
+                # looks for DRM, and leave it off after the bridge comes back.
+                if not ch.disable_reason or ch.disable_reason.startswith('AuditError'):
+                    ch.disable_reason = 'DRM'
             disabled += len(rows)
             if rows:
                 per_source.setdefault(source_name, []).append(f'disabled {len(rows)}')

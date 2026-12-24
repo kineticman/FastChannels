@@ -1405,9 +1405,11 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                     logger.info('[audit] dead stream: %s  (HTTP %d)', ch.name, r.status_code)
                     continue
 
-                if r.status_code in (*_GEO_BLOCK_STATUS_CODES, 429, 500, 502, 503, 504):
+                if r.status_code in (*_GEO_BLOCK_STATUS_CODES, 304, 429, 500, 502, 503, 504):
                     # Still rate-limited or transient server error after backoff —
                     # skip without penalising the consecutive-error budget.
+                    # A 304 ("not modified", though we never ask conditionally) is a
+                    # CDN quirk that says nothing about the stream either way.
                     # 500/502/504 are CDN hiccups, not stream problems. 451 is
                     # permanent so it's deliberately excluded from the backoff tuple above.
                     skipped_403 += 1
