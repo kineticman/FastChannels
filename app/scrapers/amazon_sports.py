@@ -370,6 +370,7 @@ def event_matches_filter(event: dict, config: dict) -> bool:
 
 
 class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
+    _LISTING_ENVELOPES = False   # _ensure_live_action() renews them
     source_name = 'amazon_sports'
     added_in = '5.9.0'
     advanced = True

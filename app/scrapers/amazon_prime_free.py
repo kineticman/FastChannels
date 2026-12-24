@@ -170,6 +170,9 @@ class AmazonPrimeFreeScraper(BaseScraper):
     _LIVE_TV_ATTEMPTS = 3
     _LIVE_TV_RETRY_SECONDS = 5
     _PAGE_RETRY_SECONDS = (3, 8)   # waits between tries of one listing page
+    # Envelopes come from the Live TV listing, so an expired one can be replaced
+    # from there at play time. Sports gets its own from the event's page.
+    _LISTING_ENVELOPES = True
 
     def __init__(self, config: dict | None = None):
         super().__init__(config)
@@ -221,7 +224,7 @@ class AmazonPrimeFreeScraper(BaseScraper):
         # {station_gti: {"pe": str, "expiry": ms, "asin": str}}. Each channel's PE is bound to
         # THAT channel's content — using one channel's PE for another returns the wrong stream.
         # The PE TTL is ~3 h and the scrape interval is well under that, so a scraped PE is
-        # normally still valid at play time; if expired we re-mint via enrichItemMetadata (ASIN).
+        # normally still valid at play time; if not, resolve() reads the listing again.
         # channel_pe lives in the source_cache table (regenerable, pruned each scrape).
         raw_cpe = self.cache.get("channel_pe") or {}
         self._channel_pe: dict[str, dict[str, Any]] = (
@@ -230,6 +233,8 @@ class AmazonPrimeFreeScraper(BaseScraper):
         self._harvested_channel_pe_ids: set[str] = set()
         # Set when station pagination stopped before Amazon said it was done.
         self._listing_cut_short = False
+        # Error codes from the last GetLivePlaybackResources call in _resolve_live().
+        self._live_errors: list[str] = []
 
     # ------------------------------------------------------------------
     # DRM / license support
@@ -309,11 +314,13 @@ class AmazonPrimeFreeScraper(BaseScraper):
 
     @classmethod
     def _get_live_playback_resources(cls, config: dict, title_id: str,
-                                     pe: str | None = None) -> dict | None:
+                                     pe: str | None = None,
+                                     errors: list[str] | None = None) -> dict | None:
         """POST GetLivePlaybackResources with the full multi-resource body and return the
         parsed response (livePlaybackUrls + sessionization + widevineServiceCertificate), or
         None on error. `pe` must be the per-channel playbackEnvelope for `title_id` — the
-        endpoint returns whatever content the PE is bound to, ignoring title_id otherwise."""
+        endpoint returns whatever content the PE is bound to, ignoring title_id otherwise.
+        An error code Amazon answers with is added to `errors`."""
         import uuid as _uuid
         import requests as _req
         pe = pe or cls._channel_pe_for(config, title_id)
@@ -385,6 +392,8 @@ class AmazonPrimeFreeScraper(BaseScraper):
         if data.get('globalError'):
             logger.warning('[amazon] GetLivePlaybackResources globalError for %s: %s',
                            title_id[:40], data['globalError'])
+            if errors is not None and isinstance(data['globalError'], dict):
+                errors.append(str(data['globalError'].get('code') or ''))
             return None
         return data
 
@@ -601,6 +610,12 @@ class AmazonPrimeFreeScraper(BaseScraper):
         # That manifest cannot be licensed without the matching envelope.
         pe = self._channel_pe_for({**self.config, **self.cache}, station_id)
         if not pe:
+            pe = self._refresh_envelope(station_id)
+        if not pe:
+            # A stream already playing holds its license; don't cut it off.
+            pinned = stream_pin.get(self.source_name, self._stream_cache_key(station_id))
+            if pinned:
+                return pinned
             logger.warning("[%s] no current playback envelope for %s",
                            self.source_name, station_id[:40])
             return None
@@ -632,9 +647,14 @@ class AmazonPrimeFreeScraper(BaseScraper):
             return raw_url
         logger.debug("[%s] resolving live stream for %s", self.source_name, station_id[:40])
         url = self._resolve_live(station_id, pe)
-        if not url:
-            # PE may have expired server-side before our local expiry. Signal the play
-            # route to trigger a background re-scrape so all PEs are refreshed.
+        if not url and any(code.startswith('PlaybackEnvelope') for code in self._live_errors):
+            # Amazon refused the envelope: get another and try once more.
+            fresh = self._refresh_envelope(station_id)
+            if fresh and fresh != pe:
+                pe_fingerprint = hashlib.sha256(fresh.encode('utf-8')).hexdigest()[:16]
+                url = self._resolve_live(station_id, fresh)
+
+        if not url and stream_pin.once(f'{self.source_name}:envelope-rescrape', 600):
             self._requested_rescrape = True
 
         if url:
@@ -650,6 +670,67 @@ class AmazonPrimeFreeScraper(BaseScraper):
 
         logger.warning("[%s] could not resolve live stream for %s", self.source_name, station_id[:40])
         return None
+
+    def _refresh_envelope(self, station_id: str) -> str | None:
+        """A new playback envelope for one channel, read from the Live TV listing
+        at play time because the saved one expired. The rest were saved by the
+        same scrape and are as old, so a rescrape is asked for too. At most once
+        a minute per channel, since a player keeps asking for its manifest."""
+        if not self._LISTING_ENVELOPES or not self._cookie_header:
+            return None
+        if not stream_pin.once(f'{self.source_name}:envelope:{station_id}', 60):
+            return None
+        if stream_pin.once(f'{self.source_name}:envelope-rescrape', 600):
+            self._requested_rescrape = True
+        self._LIVE_TV_ATTEMPTS = 1   # a player is waiting: no pauses between tries
+        started = time.time()
+        self._harvested_channel_pe_ids = set()
+        try:
+            html = self._live_tv_html()
+            if html:
+                self._harvest_pe_from_html(html)
+                seed = self._extract_pagination_seed(html)
+                if seed and station_id not in self._harvested_channel_pe_ids:
+                    self._harvest_until(seed, station_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('[%s] could not read the listing for a new playback envelope: %s',
+                           self.source_name, type(exc).__name__)
+        if self._harvested_channel_pe_ids:
+            self._update_cache('channel_pe', dict(self._channel_pe))
+        found = station_id in self._harvested_channel_pe_ids
+        logger.info('[%s] playback envelope expired for %s: %s after %.1fs', self.source_name,
+                    station_id[:40], 'got a new one' if found else 'found no new one', time.time() - started)
+        return self._channel_pe[station_id]['pe'] if found else None
+
+    def _harvest_until(self, seed: dict[str, Any], station_id: str) -> None:
+        """Read listing pages four at a time until one has the channel. One after
+        another, the last page takes about 12s, longer than a player waits; the
+        first page's token works for every page (confirmed live 2026-12-24)."""
+        size = int(self.PAGINATE_DEFAULT_PARAMS['pageSize'])
+
+        def fetch(start: int) -> dict:
+            r, error, _again = self._try_get(self.PAGINATE_URL, headers=self.PAGINATE_HEADERS, params={
+                **self.PAGINATE_DEFAULT_PARAMS, 'paginationTargetId': seed['pagination_target_id'],
+                'serviceToken': seed['service_token'], 'startIndex': str(start)})
+            if r is None:
+                logger.warning('[%s] listing page at %d failed: %s', self.source_name, start, error)
+                return {'hasMoreItems': True}
+            try:
+                return r.json()
+            except ValueError:
+                return {}
+
+        start = int(seed['start_index'])
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for _ in range(6):   # up to 2,400 channels
+                pages = list(pool.map(fetch, range(start, start + 4 * size, size)))
+                for page in pages:
+                    for entity in page.get('entities') or []:
+                        self._harvest_pe_from_entity(entity)
+                if (station_id in self._harvested_channel_pe_ids
+                        or not all(page.get('hasMoreItems') for page in pages)):
+                    return
+                start += 4 * size
 
     def forget_stream(self, station_id: str, url: str) -> bool:
         """Stop reusing a manifest URL that failed to load, so the next
@@ -681,7 +762,8 @@ class AmazonPrimeFreeScraper(BaseScraper):
 
     def _resolve_live(self, title_id: str, pe: str | None = None) -> str | None:
         """Resolve the live DASH manifest URL from a GetLivePlaybackResources session."""
-        data = self._get_live_playback_resources(self.config, title_id, pe)
+        self._live_errors = []
+        data = self._get_live_playback_resources(self.config, title_id, pe, errors=self._live_errors)
         if not data:
             return None
         url_sets = data.get("livePlaybackUrls", {}).get("urlSets", {})
@@ -953,9 +1035,9 @@ class AmazonPrimeFreeScraper(BaseScraper):
 
     def _harvest_pe_from_html(self, html: str) -> None:
         """Capture playbackEnvelopes for the initial-page channels embedded in the livetv HTML.
-        In a playbackAction object `channelId` and `fallbackUrl` precede the nested
-        `playbackExperienceMetadata.playbackEnvelope`, so associate each envelope with the
-        nearest preceding channelId in the same object."""
+        In a playbackAction object `channelId`, `fallbackUrl` and `expiryTime` precede the
+        nested `playbackExperienceMetadata.playbackEnvelope`, so associate each envelope with
+        the nearest preceding channelId in the same object."""
         for m in re.finditer(r'"playbackEnvelope":"((?:[^"\\]|\\.)+)"', html):
             pe = m.group(1)
             back = html[max(0, m.start() - 1500):m.start()]
@@ -968,7 +1050,9 @@ class AmazonPrimeFreeScraper(BaseScraper):
             # found earlier in the current HTML response.
             if gti in self._harvested_channel_pe_ids:
                 continue
-            exp = re.search(r'"expiryTime":(\d+)', html[m.start():m.start() + 400])
+            # Before the envelope since at least 2026-12; accept it after one too.
+            exp = (re.search(r'"expiryTime":(\d+)', back[back.rindex(gti):])
+                   or re.search(r'"expiryTime":(\d+)', html[m.end():m.end() + 100]))
             fb = re.findall(r'"fallbackUrl":"([^"]+)"', back)
             self._record_pe(gti, {
                 'playbackEnvelope': pe,

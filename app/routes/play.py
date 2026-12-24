@@ -1943,6 +1943,9 @@ def amazon_dash_proxy(channel_id: str):
             persist_source_cache_updates(channel.source_id, scraper._pending_cache_updates, wait=False)
         except Exception:
             pass
+    if getattr(scraper, '_requested_rescrape', False):
+        from .tasks import trigger_scrape
+        trigger_scrape(source_name)
 
     if not dash_url or not dash_url.startswith('http'):
         logger.warning('[amazon-dash] no resolved URL for %s', raw_id[:40])
