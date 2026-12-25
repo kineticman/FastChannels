@@ -2,6 +2,7 @@
 Shared log-file setup for Flask app and RQ worker.
 Both processes write to the same file so /admin/logs can show everything.
 """
+import fcntl
 import logging
 import os
 import re
@@ -86,6 +87,48 @@ class _DebugGate(logging.Filter):
 _DEBUG_GATE = _DebugGate()
 
 
+class _SharedRotatingFileHandler(RotatingFileHandler):
+    """RotatingFileHandler for a file that several processes write to.
+
+    The stock one only knows its own open file: after another process rotates, it
+    goes on writing to the backup, then rotates again itself and pushes the real
+    history out. This one follows the path to the current file before each line, and
+    rotates only under a lock."""
+
+    def _follow(self):
+        """Reopen if the path now names another file than the one we have open."""
+        if self.stream is None:
+            return
+        try:
+            current = os.stat(self.baseFilename)
+        except FileNotFoundError:
+            current = None
+        if current is None or not os.path.samestat(current, os.fstat(self.stream.fileno())):
+            self.stream.close()
+            self.stream = self._open()
+
+    def shouldRollover(self, record):
+        self._follow()
+        return super().shouldRollover(record)
+
+    def doRollover(self):
+        # Opened each time: a descriptor inherited over fork shares its lock. Never
+        # waits: if another process is rotating, this line goes to the file we have
+        # and the next one follows.
+        with open(f'{self.baseFilename}.lock', 'a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            try:
+                # Someone may have rotated between our size check and the lock.
+                self._follow()
+                if self.stream is None or os.fstat(self.stream.fileno()).st_size >= self.maxBytes * 0.9:
+                    super().doRollover()
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 def _demote_retry(record):
     """urllib3 warns on every retry, even one that then works. A request that
     runs out of retries still raises, and its caller logs that."""
@@ -133,7 +176,7 @@ def setup():
     if parent:
         os.makedirs(parent, exist_ok=True)
 
-    fh = RotatingFileHandler(
+    fh = _SharedRotatingFileHandler(
         LOG_PATH,
         maxBytes=LOG_MAX_BYTES,
         backupCount=LOG_BACKUP_COUNT,
@@ -151,9 +194,15 @@ def _gate(root: logging.Logger) -> None:
 
 
 def tail(n: int = 2500) -> list[str]:
-    """Return the last n lines from the log file."""
-    try:
-        with open(LOG_PATH, 'r', errors='replace') as f:
-            return list(deque(f, maxlen=n))
-    except FileNotFoundError:
-        return []
+    """Return the last n lines, reading back into the rotated files when the
+    current one is short (it is nearly empty right after a rotation)."""
+    lines: list[str] = []
+    for path in (LOG_PATH, *(f'{LOG_PATH}.{i}' for i in range(1, LOG_BACKUP_COUNT + 1))):
+        if len(lines) >= n:
+            break
+        try:
+            with open(path, 'r', errors='replace') as f:
+                lines = list(deque(f, maxlen=n - len(lines))) + lines
+        except FileNotFoundError:
+            continue
+    return lines
