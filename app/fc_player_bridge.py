@@ -27,6 +27,7 @@ import shlex
 import struct
 import subprocess
 import time
+from datetime import datetime, timedelta, timezone
 
 import redis
 import requests
@@ -286,7 +287,7 @@ _PLAYBACK_ERROR_LOG_TAG = 'FCPlayer.Playback'
 _APP_CRASH_LOG_TAG = 'FCPlayer.Crash'
 _ANDROIDRUNTIME_LOG_TAG = 'AndroidRuntime'
 _PACKAGE_NAME = 'com.fastchannels.player'
-_LAST_ERROR_LOGCAT_LINE_KEY = 'fc:fc-player:last-error-logcat-line'
+_DEVICE_EVENTS_PREFIX = 'fc:fc-player:device-events:'
 # The player's audio diagnostics (AudioDiagnostics.java), surfaced only with debug
 # logging on — see check_audio_diagnostics().
 _AUDIO_LOG_TAG = 'FCPlayer.Audio'
@@ -1962,86 +1963,159 @@ def _entry_summary(entry: str) -> str:
     return ' | '.join(c for c in content if c)
 
 
+# What each tick asks a stick for. The grep runs on the stick: the player's 5-second
+# status ticks and per-segment lines share the FCPlayer.Diag tag and must not be sent here.
+_DEVICE_EVENTS_CMD = (
+    'date "+%m-%d %H:%M:%S.000"; '
+    f'logcat -d -v time -s {_PLAYBACK_ERROR_LOG_TAG}:I {_APP_CRASH_LOG_TAG}:E '
+    f'{_ANDROIDRUNTIME_LOG_TAG}:E FCPlayer.Diag:I "*:S" '
+    f'| grep -E "{_PLAYBACK_ERROR_LOG_TAG}|{_APP_CRASH_LOG_TAG}|{_ANDROIDRUNTIME_LOG_TAG}'
+    '|boundary PAUSE|session command|media button"'
+)
+# Info lines worth keeping. Warnings, errors and crashes always are; the rest of the info
+# lines ("playing ...", "first frame ...") are on every normal tune.
+_DEVICE_INFO_RE = re.compile(
+    r'paused by sleep|awake again|releasing its decoders|boundary PAUSE|session command'
+    r'|media button .*action=ACTION_DOWN')
+_DEVICE_EVENTS_TUNED_WITHIN = timedelta(hours=24)
+_DEVICE_EVENTS_FIRST_LOOK_S = 120
+_DEVICE_EVENTS_PER_TICK = 10
+_DEVICE_EVENTS_PER_HOUR = 60
+_DEVICE_EVENTS_UNREACHABLE_S = 120
+_DEVICE_EVENTS_LINE_MAX = 400
+
+
+def _device_event_targets() -> list[tuple[str, str | None]]:
+    """(address, last channel_key) of the HDMI Capture device plus every stick tuned in the
+    last day, which is how ah4c's and ADBTuner's sticks are known without asking them."""
+    from .bridge_devices import normalize_address
+    from .models import BridgeDevice
+    targets: dict[str, str | None] = {}
+    if is_configured():
+        address = _adb_address()
+        targets[normalize_address(address) or address] = None
+    since = datetime.now(timezone.utc) - _DEVICE_EVENTS_TUNED_WITHIN
+    for row in BridgeDevice.query.filter(BridgeDevice.last_tuned_at >= since).all():
+        targets[row.address] = row.last_channel_key
+    return list(targets.items())
+
+
+def _device_event_text(entry: str) -> str:
+    """One readable log line for an entry, without the logcat header's own tag and pid."""
+    if _entry_is_crash(entry):
+        text = _LOGCAT_HEADER_RE.sub('', _entry_summary(entry)).strip()
+    else:
+        text = entry.splitlines()[0].split('): ', 1)[-1].strip()
+        button = re.match(r'media button from (\S+): .*?keyCode=(\w+)', text)
+        if button:
+            text = f'{button.group(2)} received from {button.group(1)}'
+        elif text.startswith('boundary PAUSE'):
+            text = 'paused' + text[len('boundary PAUSE'):]
+    text = redact(text)   # the log itself only cleans debug lines
+    return text if len(text) <= _DEVICE_EVENTS_LINE_MAX else text[:_DEVICE_EVENTS_LINE_MAX] + '...'
+
+
+def _new_device_events(output: str, cursor: str | None) -> tuple[list[tuple[str, int, str]], str]:
+    """([(time, level, text)], new cursor) from _DEVICE_EVENTS_CMD's output.
+
+    The cursor is the device-clock time of the newest entry already copied. Its log
+    buffer can roll over between two ticks, so "the last line I saw" may be gone while
+    several new lines are not. No cursor, or one ahead of the device's clock (New Year:
+    logcat prints no year), looks back two minutes instead of replaying the buffer.
+    """
+    now, _, text = output.partition('\n')
+    now = now.strip()
+    fmt = '%Y-%m-%d %H:%M:%S.%f'
+    year = datetime.now().year
+    device_now = datetime.strptime(f'{year}-{now}', fmt)
+    if not cursor or cursor > (device_now + timedelta(seconds=5)).strftime(fmt)[5:-3]:
+        since = max(device_now - timedelta(seconds=_DEVICE_EVENTS_FIRST_LOOK_S), datetime(year, 1, 1))
+        cursor = since.strftime(fmt)[5:-3]
+    newest = cursor
+    events: dict[str, list] = {}   # repeats (the same line but for its numbers) become one
+    for entry in _group_logcat_entries(text):
+        when, level = entry[:18], entry[19:20]
+        if not _LOGCAT_HEADER_RE.match(entry) or when <= cursor or not _is_relevant_entry(entry):
+            continue
+        newest = max(newest, when)
+        if level == 'I' and not _DEVICE_INFO_RE.search(entry.splitlines()[0]):
+            continue
+        severity = (logging.ERROR if _entry_is_crash(entry)
+                    else logging.INFO if level == 'I' else logging.WARNING)
+        line = _device_event_text(entry)
+        seen = events.setdefault(re.sub(r'\d+', '#', line), [when, severity, line, 0])
+        seen[3] += 1
+    return [(when, severity, line + (f' (x{count})' if count > 1 else ''))
+            for when, severity, line, count in events.values()], newest
+
+
 def check_playback_errors() -> None:
-    """Watchdog tick (app.worker's scheduled job): tail the device's logcat for a fresh
-    PlaybackActivity.onPlayerError entry OR an actual app crash (our own pre-crash tag,
-    or the platform's own AndroidRuntime dump scoped to our package — see
-    _is_relevant_entry/_entry_is_crash), and re-emit a summary line into FastChannels'
-    own log stream under this module's logger, so either one shows up in the admin log
-    viewer without anyone needing to physically pull logcat off the Fire TV/Android
-    device. The two are logged at different levels (error vs warning) so a real crash
-    — meaning something outside Media3's own internal error handling broke, see
-    PlaybackActivity's UncaughtExceptionHandler — reads as more severe than a playback
-    error the app already recovered from or cleanly exited on.
+    """Watchdog tick (app.worker's scheduled job): copy what went wrong on each stick into
+    FastChannels' own log, so a freeze can be looked into later without pulling logcat off
+    the device while its small buffer (256 KB on Fire TV, minutes at most) still has it.
+
+    Crashes are logged at ERROR; playback errors, freezes and rebuilds at WARNING; pauses,
+    who sent them, and sleep/wake at INFO rather than DEBUG, because nobody has debug
+    logging on when the freeze they later report happens (forum #4566). Kept small: normal
+    playback logs nothing, repeats are folded, and each stick is limited per tick and per
+    hour. Crashes are never dropped.
 
     Each adb server (this container's included) needs its own `adb connect` before
-    `adb -s <address> shell ...` works — trigger_channel() already does this per call;
-    this watchdog runs independently of any trigger, so it has to do the same.
-
-    `adb logcat -d` dumps the whole (circular, bounded) buffer for the filtered tags
-    each time — cheap since our own two tags are only ever written on a real failure,
-    and AndroidRuntime entries not naming our package are dropped immediately. A
-    genuine post-onCreate crash produces both our own tag's entry AND an AndroidRuntime
-    entry for the same event (our UncaughtExceptionHandler logs, then chains to the
-    platform's own handler) — both get surfaced rather than deduplicated, since they
-    carry complementary detail (ours has the channel_key; AndroidRuntime's has
-    Android's canonical process/thread framing) and the redundancy only shows up on an
-    actual crash, which should be rare.
-
-    Log.e(tag, msg, throwable) writes ONE entry whose message embeds the full stack
-    trace, but `-v time` repeats the timestamp/tag/pid header on every line of that
-    trace when printing it — so this splits back into whole entries on that repeated
-    header (one onPlayerError call, or one crash dump, must become one emitted log
-    line, not a dozen) and tracks the last whole entry it already emitted in Redis,
-    logging only the newest lines of any new ones. If that entry has aged out of the
-    buffer (device rebooted, app reinstalled, first run ever) it deliberately only
-    surfaces the newest entry rather than replaying whatever backlog remains, the same
-    "don't replay a backlog" caution check_idle_and_stop() uses for its own DVR lookup
-    cache.
+    `adb -s <address> shell ...` works, and this runs independently of any trigger.
     """
-    if not is_configured():
+    if not AppSettings.get().fc_player_bridge_enabled:
         return
-    try:
-        address = _adb_address()
-    except FcPlayerNotConfigured:
+    r = _redis()
+    for address, channel_key in _device_event_targets():
+        try:
+            _copy_device_events(r, address, channel_key)
+        except Exception as e:
+            logger.warning('[fc-player] could not copy player events from %s: %s', address, e)
+
+
+def _copy_device_events(r, address: str, channel_key: str | None) -> None:
+    unreachable_key = f'{_DEVICE_EVENTS_PREFIX}unreachable:{address}'
+    if r.exists(unreachable_key):
         return
     try:
         subprocess.run(['adb', 'connect', address], capture_output=True,
-                        timeout=_ADB_TIMEOUT, check=False)
-    except Exception as e:
-        logger.warning('[fc-player] playback-error watchdog adb connect failed: %s', e)
-        return
-    ok, text = _adb_shell(address, 'logcat', '-d', '-v', 'time',
-                           '-s', f'{_PLAYBACK_ERROR_LOG_TAG}:E', f'{_APP_CRASH_LOG_TAG}:E',
-                           f'{_ANDROIDRUNTIME_LOG_TAG}:E', '*:S')
-    if not ok or not text.strip():
-        return
-    entries = [e for e in _group_logcat_entries(text) if _is_relevant_entry(e)]
-    if not entries:
-        return
-
-    try:
-        r = _redis()
-        last_seen = (r.get(_LAST_ERROR_LOGCAT_LINE_KEY) or b'').decode() or None
-    except Exception as e:
-        logger.warning('[fc-player] playback-error watchdog redis read failed: %s', e)
+                       timeout=_ADB_TIMEOUT, check=False)
+        result = subprocess.run(['adb', '-s', address, 'shell', _DEVICE_EVENTS_CMD],
+                                capture_output=True, timeout=_ADB_TIMEOUT, check=False,
+                                text=True, errors='replace')
+        output, problem = result.stdout or '', (result.stderr or '').strip()
+    except subprocess.TimeoutExpired:
+        output, problem = '', 'timed out'
+    # The device's clock always comes first. The exit code says nothing: grep's is 1
+    # when there is no line to copy.
+    if not re.match(r'\d\d-\d\d \d\d:\d\d:\d\d\.000', output):
+        r.set(unreachable_key, 1, ex=_DEVICE_EVENTS_UNREACHABLE_S)
+        logger.debug('[fc-player] no player log from %s: %s', address, problem[:200] or 'no answer')
         return
 
-    if last_seen and last_seen in entries:
-        new_entries = entries[entries.index(last_seen) + 1:]
-    else:
-        new_entries = entries[-1:]
-    for entry in new_entries:
-        if _entry_is_crash(entry):
-            logger.error('[fc-player] device app CRASHED (uncaught exception, not just a '
-                         'playback error): %s', _entry_summary(entry))
-        else:
-            logger.warning('[fc-player] device playback error: %s', _entry_summary(entry))
+    cursor_key = f'{_DEVICE_EVENTS_PREFIX}cursor:{address}'
+    events, newest = _new_device_events(output, (r.get(cursor_key) or b'').decode() or None)
+    # Saved first: a line that can't be logged must not come back every tick.
+    r.set(cursor_key, newest, ex=int(_DEVICE_EVENTS_TUNED_WITHIN.total_seconds()))
+    if not events:
+        return
 
-    try:
-        r.set(_LAST_ERROR_LOGCAT_LINE_KEY, entries[-1])
-    except Exception as e:
-        logger.warning('[fc-player] playback-error watchdog redis write failed: %s', e)
+    hour_key = f'{_DEVICE_EVENTS_PREFIX}hour:{address}'
+    used = int(r.get(hour_key) or 0)
+    room = min(_DEVICE_EVENTS_PER_TICK, max(0, _DEVICE_EVENTS_PER_HOUR - used))
+    crashes = [e for e in events if e[1] == logging.ERROR]
+    others = [e for e in events if e[1] != logging.ERROR]
+    for when, severity, line in sorted(crashes + others[:room]):
+        logger.log(severity, '[fc-player] %s%s: %s%s [device time %s]', address,
+                   f' ({channel_key})' if channel_key and channel_key not in line else '',
+                   'app CRASHED: ' if severity == logging.ERROR else '', line, when[6:])
+    dropped = len(others) - min(room, len(others))
+    if dropped and used < _DEVICE_EVENTS_PER_HOUR:
+        logger.warning('[fc-player] %s: %d more player lines not copied, to keep this log small. '
+                       'Download logs in Device Controls has them all.', address, dropped)
+    # The hour starts at the first line, and one past the limit marks it as reported.
+    r.set(hour_key, 0, ex=3600, nx=True)
+    r.incrby(hour_key, min(room, len(others)) + (1 if dropped else 0))
 
 
 def check_audio_diagnostics() -> None:
