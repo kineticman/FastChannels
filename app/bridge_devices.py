@@ -37,6 +37,7 @@ _RECOVERY_LABELS = {
     'gap_rejoin': 'ad-gap rejoin',
     'freeze_rebuild': 'frozen-picture rebuild',
     'picture_rebuild': 'no-frames rebuild',
+    'wake_resume': 'resumed after sleep',
     'buffering_rebuild': 'stuck-buffering rebuild',
     'error_retry': 'error retry',
     'gave_up': 'gave up',
