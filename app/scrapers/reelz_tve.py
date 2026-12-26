@@ -93,7 +93,7 @@ _LINK_POLL_SECONDS = 5.0
 _HLS_RE = re.compile(r'var\s+hlsUrl\s*=\s*"([^"]+)"')
 _TOKEN_RE = re.compile(r'(?:token=|^\s*)([0-9a-fA-F]{64})\b')
 _ROW_RE = re.compile(
-    r'live-event-row"\s+data-start="(\d+)".*?epg-row-item-nm">(.*?)</h2>'
+    r'epg-row-item-time"\s+data-start="(\d+)".*?epg-row-item-nm">(.*?)</h2>'
     r'.*?epg-row-item-num">(.*?)</h3>.*?epg-item-body[^"]*">(.*?)</div>',
     re.S,
 )
@@ -195,6 +195,8 @@ class ReelzTVEScraper(BaseScraper):
             title = _series_title(_text(series))
             if title:
                 rows.append((int(start), title, _text(episode) or None, _text(desc) or None))
+        if not rows:
+            logger.warning('[reelz_tve] guide page has no readable programs; its layout may have changed')
         rows.sort(key=lambda row: row[0])
 
         programs = []

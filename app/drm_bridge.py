@@ -51,6 +51,16 @@ def _builtin_capture_serves(source_name: str) -> bool:
     return capture.is_active() and source_name not in capture.INCOMPATIBLE_SOURCES
 
 
+def capture_refused_only(source_name: str) -> bool:
+    """For a source drm_bridge_mode_for() said no to: Built-in Capture is set up and
+    would have served it, but the source refuses Linux Chrome (Peacock). Lets the
+    admin say that instead of "no DRM bridge is set up", which reads as false to a
+    user whose Capture plays every other DRM source."""
+    from . import capture
+    return (bool(AppSettings.get().bridge_enabled) and capture.is_active()
+            and source_name in capture.INCOMPATIBLE_SOURCES)
+
+
 def drm_bridge_mode_for(source_name: str) -> bool:
     """Whether a DRM channel on this source should be kept active + bridged rather than
     disabled — true only when the global Bridge policy is on and at least one enabled

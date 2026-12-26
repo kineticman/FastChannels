@@ -298,8 +298,7 @@ class SportsNetPittsburghTVEScraper(BaseScraper):
         auth = ((account.config or {}).get('snp_auth') or {}) if account else {}
         if not auth.get('refresh_token'):
             raise self._sign_in_needed(
-                'SportsNet Pittsburgh: not signed in yet — use "Sign in" for SportsNet Pittsburgh under '
-                'Settings → TV Everywhere.')
+                'SportsNet Pittsburgh: not signed in yet — sign in from its card on the Sources page.')
         return account, auth
 
     def _stored_session(self, auth: dict) -> dict:

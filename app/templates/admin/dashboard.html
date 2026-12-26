@@ -194,17 +194,17 @@
     {% endif %}
     {% if signins_needed %}
     <div style="background:color-mix(in srgb, var(--warning-bg) 70%, var(--surface));border:1px solid var(--warning-border);border-radius:8px;padding:0.85rem 1.25rem;margin:0 0 1rem;color:var(--warning-soft)">
-      <strong>⚠ {{ signins_needed|length }} TV-provider sign-in{{ 's' if signins_needed|length != 1 }} need{{ '' if signins_needed|length != 1 else 's' }} redoing:</strong>
+      <strong>⚠ {{ signins_needed|length }} TV-provider sign-in{{ 's' if signins_needed|length != 1 }} needed:</strong>
       {% for s in signins_needed %}<a href="{{ s.href }}" style="color:inherit;text-decoration:underline" title="{{ s.message or '' }}">{{ s.label }}</a>{{ ', ' if not loop.last }}{% endfor %}.
-      Their channels won't play until you sign in again — use "Sign in" on each (signing in on your phone works too).
+      Their channels won't play until you sign in — use "Sign in" on each (signing in on your phone works too).
     </div>
     {% endif %}
     {% if split_feeds or main_gracenote_in_use %}
     <div style="background:color-mix(in srgb, var(--warning-bg) 70%, var(--surface));border:1px solid var(--warning-border);border-radius:8px;padding:0.85rem 1.25rem;margin:0 0 1rem;color:var(--warning-soft)">
-      <strong>⚠ Separate Gracenote playlists are going away in a future version.</strong>
+      <strong>⚠ Separate Gracenote playlists stop working in FastChannels 6.6.0.</strong>
       {% if split_feeds %}
       Still using them: {% for f in split_feeds %}<a href="/admin/feeds#card-{{ f.id }}" style="color:inherit;text-decoration:underline">{{ f.name }}</a>{{ ', ' if not loop.last }}{% endfor %}.
-      On the Feeds page, click <strong>Switch to one mixed playlist</strong> on each, then click Add to Channels DVR again.
+      On the Feeds page, click <strong>Switch to one mixed playlist</strong> on each, then click Add to Channels DVR in each section you use.
       {% endif %}
       {% if main_gracenote_in_use %}
       Channels DVR is still fetching <code>/m3u/gracenote</code> or another main <code>/gracenote</code> playlist. Replace that pair of sources with one mixed playlist.

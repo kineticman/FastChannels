@@ -494,6 +494,15 @@ async function setUpAdbtuner() {
     status.className = 'save-status ok';
     status.textContent = `✓ Done. ADBTuner list ${data.list_id} has ${count} channel${count === 1 ? '' : 's'}.`
       + (data.last_fetch_error ? ` ADBTuner reported: ${data.last_fetch_error}` : '');
+    const cut = data.unreachable_devices || [];
+    if (cut.length) {
+      // No reload: this has to stay readable.
+      status.className = 'save-status error';
+      status.style.textAlign = 'left';
+      status.textContent = `Set up, but these devices can't reach FastChannels at ${data.server_url}, so they will only show black: `
+        + cut.map(d => `${d.name} (${d.reason})`).join('; ') + '. To change the address, go to Settings > FastChannels Server URL.';
+      return;
+    }
     setTimeout(() => location.reload(), 1800);
   } catch (e) {
     status.className = 'save-status error';
@@ -503,33 +512,54 @@ async function setUpAdbtuner() {
   }
 }
 
+// ADBTuner's tuners, laid out like the ah4c Tuners cards (bridge_devices.js
+// loadAh4cActivity). State comes from adbtuner._tune_activity/_hold_activity.
+const _ADBTUNER_STATE_LABELS = {
+  idle: 'Idle', starting: 'Tuning', tuning: 'Tuning', watching: 'Streaming',
+  stopping: 'Stopping', busy: 'Busy',
+};
+// The line under a tuner that has no channel to show (yet, or any more).
+const _ADBTUNER_ACTIVITY = {
+  starting: 'Starting stream…', tuning: 'Starting stream…', stopping: 'Stopping FastChannels Player…',
+};
+
+let _adbtunerTimer = null;
+let _adbtunerSeq = 0;
+
 async function loadAdbtunerStatus() {
   const grid = document.getElementById('adbtuner-tuners');
   if (!grid) return;
   const summary = document.getElementById('adbtuner-summary');
   const problem = document.getElementById('adbtuner-problem');
-  summary.textContent = 'Checking…';
-  problem.hidden = true;
-  const warn = (text) => { problem.textContent = text; problem.hidden = false; };
+  const listCount = document.getElementById('adbtuner-list-count');
+  const seq = ++_adbtunerSeq;
   let data;
   try {
     data = await (await fetch('/api/settings/adbtuner/status')).json();
   } catch (e) {
     data = {ok: false, message: "Couldn't load ADBTuner's tuners."};
   }
+  if (seq !== _adbtunerSeq) return;
   grid.replaceChildren();
+  problem.hidden = true;
+  const warn = (text) => { problem.textContent = text; problem.hidden = false; };
   if (!data.ok) {
-    summary.textContent = '';
-    warn(data.message || 'Unavailable');
+    summary.textContent = 'Unavailable';
+    const message = document.createElement('div');
+    message.className = 'fc-devices-empty';
+    message.textContent = data.message || "Couldn't load ADBTuner's tuners.";
+    grid.appendChild(message);
     return;
   }
   const tuners = data.tuners || [];
   const list = data.list;
-  let text = `${tuners.length} tuner${tuners.length === 1 ? '' : 's'}`;
-  if (list) text += ` · ${list.channel_count} channel${list.channel_count === 1 ? '' : 's'} in its FastChannels list`;
-  summary.textContent = text;
+  if (listCount) listCount.textContent = list ? ` (${list.channel_count} channel${list.channel_count === 1 ? '' : 's'})` : '';
+  summary.textContent = !tuners.length ? ''
+    : (data.in_use === null || data.in_use === undefined) ? `${tuners.length} tuner${tuners.length === 1 ? '' : 's'}`
+    : `${data.in_use} of ${tuners.length} in use`;
   if (data.list_missing) warn('The FastChannels list is gone from ADBTuner: run setup again.');
   else if (list && list.last_fetch_error) warn(`ADBTuner's last update of the list failed: ${list.last_fetch_error}`);
+  else if (tuners.length && data.in_use === null) warn("ADBTuner didn't say what its tuners are doing. Is it older than version 20260918?");
   if (!tuners.length) {
     const empty = document.createElement('div');
     empty.className = 'fc-devices-empty';
@@ -538,27 +568,58 @@ async function loadAdbtunerStatus() {
     return;
   }
   for (const t of tuners) {
+    const act = t.activity;
+    const active = !!act && act.state !== 'idle';
     const card = document.createElement('div');
-    card.className = 'fc-device';
-    card.innerHTML = '<div class="fc-device-head"><span class="fc-device-dot" aria-hidden="true"></span><div class="fc-device-ident"><div class="fc-device-name"></div><div class="fc-device-sub"></div></div></div><dl class="fc-device-facts"></dl>';
+    card.className = `fc-device ${active ? 'state-device' : ''}`;
+    card.innerHTML = '<div class="fc-device-head"><span class="fc-device-dot" aria-hidden="true"></span><div class="fc-device-ident"><div class="fc-device-name"></div><div class="fc-device-sub"></div></div><span class="fc-device-state"></span></div><dl class="fc-device-facts"></dl>';
     card.querySelector('.fc-device-name').textContent = t.name || `Tuner ${t.id}`;
-    card.querySelector('.fc-device-sub').textContent = t.device || 'No device address';
+    card.querySelector('.fc-device-sub').textContent = t.device || 'Device address unavailable';
+    card.querySelector('.fc-device-state').textContent = act ? (_ADBTUNER_STATE_LABELS[act.state] || 'Busy') : '';
     const facts = card.querySelector('.fc-device-facts');
-    for (const [label, value] of [['Encoder', t.encoder], ['Priority', t.priority]]) {
-      if (value === null || value === undefined || value === '') continue;
+    const fact = (label, text) => {
       const dt = document.createElement('dt');
       dt.textContent = label;
       const dd = document.createElement('dd');
-      dd.textContent = String(value);
+      dd.textContent = text;
       facts.append(dt, dd);
+    };
+    fact('Encoder', t.encoder || 'None set in ADBTuner.');
+    if (active) {
+      if (act.channel && act.state !== 'stopping') {
+        const name = act.number ? `${act.number} ${act.channel}` : act.channel;
+        fact('Channel', act.elapsed === null || act.elapsed === undefined ? name : `${name} · ${_ah4cElapsed(act.elapsed)}`);
+        // A channel set up in ADBTuner itself, not one of ours.
+        if (!act.fastchannels) fact('Source', act.provider ? `ADBTuner · ${act.provider}` : 'ADBTuner');
+      }
+      if (act.state === 'watching') {
+        // nothing more to say
+      } else if (act.state === 'busy') {
+        fact('Activity', act.message || 'ADBTuner is using this tuner.');
+      } else if (!act.channel || act.state === 'stopping') {
+        fact('Activity', _ADBTUNER_ACTIVITY[act.state] || act.message || 'Busy');
+      }
     }
     grid.appendChild(card);
   }
 }
 
+// Keep the tuners current while the card is on screen and the tab is visible.
+function _startAdbtunerRefresh() {
+  if (_adbtunerTimer) return;
+  _adbtunerTimer = setInterval(() => {
+    const grid = document.getElementById('adbtuner-tuners');
+    if (!grid || document.hidden || !grid.offsetParent) return;
+    loadAdbtunerStatus();
+  }, 15000);
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   const grid = document.getElementById('adbtuner-tuners');
-  if (grid && grid.dataset.load) loadAdbtunerStatus();
+  if (grid && grid.dataset.load) {
+    loadAdbtunerStatus();
+    _startAdbtunerRefresh();
+  }
 });
 
 // ah4c's "Use FastChannels Player captions" switch, read from and saved to ah4c itself.
@@ -652,7 +713,7 @@ function renderAh4cTuners(tuners) {
   const table = document.createElement('table');
   table.className = 'ah4c-tuners-table';
   const head = table.createTHead().insertRow();
-  ['ah4c tuner', 'TUNERx_IP', 'Authorized in FastChannels', 'Android / Fire OS', 'Sleep disabled', 'FC Player', 'Scripts'].forEach((label) => {
+  ['ah4c tuner', 'TUNERx_IP', 'Encoder', 'Authorized in FastChannels', 'Android / Fire OS', 'Sleep disabled', 'FC Player', 'Scripts'].forEach((label) => {
     const th = document.createElement('th');
     th.textContent = label;
     if (label === 'ah4c tuner') th.title = 'Numbered as in ah4c’s logs, which start at 0: TUNER1_IP is tuner #0.';
@@ -692,6 +753,17 @@ function renderAh4cTuners(tuners) {
     envNote.textContent = 'TUNER' + (t.index + 1) + '_IP';
     ipCell.appendChild(envNote);
 
+    // The encoder this stick's HDMI feeds (ENCODERn_URL); a tuner without one
+    // runs its CMDn command instead (a USB capture device, say).
+    const encCell = row.insertCell();
+    encCell.textContent = t.encoder_url || 'No network encoder';
+    if (t.encoder_url) encCell.className = 'mono';
+    const encNote = document.createElement('div');
+    encNote.className = 'ah4c-tuner-note';
+    encNote.textContent = t.encoder_url ? 'ENCODER' + (t.index + 1) + '_URL'
+      : 'ah4c captures this one itself with a command (CMD' + (t.index + 1) + '), e.g. a USB capture device';
+    encCell.appendChild(encNote);
+
     const [text, cls] = badges[t.state] || ['✕ ' + t.state, 'error'];
     addBadge(row.insertCell(), text, cls, t.message);
 
@@ -721,8 +793,15 @@ function renderAh4cTuners(tuners) {
       playerCell.textContent = '—';
     } else if (t.player_installed === true) {
       if (t.update_available) {
-        addBadge(playerCell, '⬆ ' + (t.player_version || 'Installed'), 'warn',
-          `Update available (${t.bundled_version || 'newer build'})`);
+        addBadge(playerCell, '⬆ ' + (t.player_version || 'Installed'), 'warn');
+        // The Update button lives on the device's card in Your devices, not here.
+        const note = document.createElement('div');
+        note.className = 'ah4c-tuner-note';
+        const link = document.createElement('a');
+        link.href = '#settings-section-devices';
+        link.textContent = `Update to ${t.bundled_version || 'the latest'} in Your devices`;
+        note.appendChild(link);
+        playerCell.appendChild(note);
       } else {
         addBadge(playerCell, '✓ ' + (t.player_version || 'Installed'), 'ok');
       }
@@ -733,7 +812,8 @@ function renderAh4cTuners(tuners) {
     }
 
     // Reported by bmitune.sh on each tune — independent of adb reachability, and
-    // only as fresh as the last tune, so an update shows after the next one.
+    // only as fresh as the last tune, so an update shows after the next one. ah4c
+    // runs one script set for all its tuners, so every row shows the same status.
     const scriptsCell = row.insertCell();
     const staleNote = 'Tuning still works, but fixes are missing. Use Update ah4c scripts; this rechecks on the next tune.';
     if (t.scripts_status === 'current') {
@@ -741,7 +821,7 @@ function renderAh4cTuners(tuners) {
     } else if (t.scripts_status === 'outdated' || t.scripts_status === 'unversioned') {
       addBadge(scriptsCell, '⬆ Update recommended', t.scripts_status === 'outdated' ? 'warn' : '', staleNote);
     } else {
-      addBadge(scriptsCell, '? Not used yet', '', 'Shown after this tuner’s first ah4c tune');
+      addBadge(scriptsCell, '? Not used yet', '', 'Shown after ah4c’s first tune');
     }
   });
   box.appendChild(table);
@@ -870,12 +950,18 @@ async function refreshFcPlayerDeviceControls() {
       player += ` — <span style="color:var(--warning)">update available${data.bundled_version ? ` (${_escapeHtml(data.bundled_version)})` : ''}</span>`;
     }
     const playback = data.player_playing ? 'Playing' : 'Idle';
+    const fcUrl = _escapeHtml(data.fastchannels_url || '');
+    const fastchannels = data.reaches_fastchannels == null ? ''
+      : `<strong>FastChannels</strong>${data.reaches_fastchannels
+        ? `<span>Reachable at ${fcUrl}</span>`
+        : `<span style="color:var(--warning)">This device can't reach ${fcUrl}, so channels will only show black: ${_escapeHtml(data.reaches_fastchannels_problem)}.${data.fastchannels_url_from_tune ? ' This is the address its last tune used; a new tune picks up a changed one.' : ''}</span>`}`;
     body.innerHTML = `
       <div style="display:grid;grid-template-columns:max-content 1fr;gap:0.25rem 0.8rem">
         <strong>Connection</strong><span style="color:var(--success)">Connected via ADB</span>
         <strong>Device</strong><span>${_escapeHtml(data.model || 'Android TV device')}${data.android_version ? ` · Android ${_escapeHtml(data.android_version)}` : ''}</span>
         <strong>Screen</strong><span>${_escapeHtml(awake)} · Display ${_escapeHtml(data.display_power || 'Unknown')}</span>
         <strong>Player</strong><span>${player} · ${playback}</span>
+        ${fastchannels}
         <strong>Keep awake</strong><span>${Number(data.stay_on_while_powered) ? 'On while powered' : 'Off'}</span>
         <strong>Screen off</strong><span>${fcPlayerTimeoutLabel(data.screen_off_timeout)}</span>
         <strong>Sleep</strong><span>${fcPlayerTimeoutLabel(data.sleep_timeout)}</span>
@@ -951,11 +1037,17 @@ async function runCaptureDiagnostics(drift) {
   };
   tick();
   const timer = setInterval(tick, 250);
+  let rerun = false;
   try {
     const resp = await fetch('/api/settings/fc-player/capture-diagnostics', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({drift: !!drift}),
     });
     const data = await resp.json();
+    if (resp.status === 202 && data.installing) {
+      clearInterval(timer);
+      rerun = await _waitForCaptureFfprobe(box);
+      return;
+    }
     if (!resp.ok) throw new Error(data.error || 'Capture test failed.');
     const r = data.result || {};
     const v = r.video || {}, a = r.audio || {}, d = data.dvr || {};
@@ -981,6 +1073,63 @@ async function runCaptureDiagnostics(drift) {
   } finally {
     clearInterval(timer);
     buttons.forEach(b => { b.disabled = false; });
+    if (rerun) setTimeout(() => runCaptureDiagnostics(drift), 0);
+  }
+}
+
+// The capture test needs ffprobe, which isn't in the image: the first run installs
+// FFmpeg through the capture service. Shows each step until it finishes; true when
+// ffprobe is in and the test should run, false when the install failed or stopped
+// (the box then says why and what to do).
+async function _waitForCaptureFfprobe(box) {
+  const steps = [['check', 'Checking installed packages'], ['lists', 'Updating package lists'],
+                 ['install', 'Downloading and installing FFmpeg']];
+  box.hidden = false;
+  box.innerHTML = `<div class="capture-diag-progress">
+    <div><strong>Installing FFmpeg (one time)</strong></div>
+    <div class="help">The capture test uses ffprobe from FFmpeg, which isn't included with FastChannels. It's about 100 MB and usually takes 1 to 3 minutes. The test starts on its own when it's done.</div>
+    <ul class="capture-diag-verdicts" id="capture-ffprobe-steps"></ul>
+    <div class="help" id="capture-ffprobe-elapsed"></div></div>`;
+  const list = document.getElementById('capture-ffprobe-steps');
+  const elapsedEl = document.getElementById('capture-ffprobe-elapsed');
+  const began = Date.now();
+  let misses = 0;
+  const fail = (msg) => {
+    box.innerHTML = `<ul class="capture-diag-verdicts"><li class="capture-diag-bad">✗ ${_escapeHtml(msg)}</li></ul>
+      <div class="help">Nothing else was changed. Click a test button to try again. If it keeps failing, post this message and the FastChannels log lines that start with [ffprobe-install].</div>`;
+    return false;
+  };
+  for (;;) {
+    let t;
+    try {
+      const resp = await fetch('/api/settings/fc-player/capture-diagnostics/tools');
+      t = await resp.json();
+      misses = 0;
+    } catch (e) {
+      if (++misses >= 5) return fail('Lost contact with FastChannels while FFmpeg was installing.');
+      await new Promise(res => setTimeout(res, 3000));
+      continue;
+    }
+    if (t.present) {
+      box.innerHTML = '<ul class="capture-diag-verdicts"><li class="capture-diag-ok">✓ FFmpeg installed. Starting the test…</li></ul>';
+      await new Promise(res => setTimeout(res, 800));
+      return true;
+    }
+    if (t.state === 'failed') return fail(t.message || 'The FFmpeg install failed.');
+    if (t.state === 'idle' || t.state === 'installed') {
+      // installed without ffprobe can't happen (the installer checks); idle means the
+      // capture service restarted mid-install.
+      return fail('The FFmpeg install stopped before it finished (FastChannels may have restarted).');
+    }
+    const cur = steps.findIndex(([k]) => k === t.step);
+    list.innerHTML = steps.map(([k, label], i) => {
+      const done = cur > i, now = cur === i || (cur < 0 && i === 0);
+      return `<li class="capture-diag-${done ? 'ok' : 'note'}"${!done && !now ? ' style="opacity:.5"' : ''}>${done ? '✓' : now ? '…' : '·'} ${_escapeHtml(label)}</li>`;
+    }).join('');
+    const secs = Math.round((Date.now() - began) / 1000);
+    elapsedEl.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} elapsed. If you leave this page the install keeps going; run the test again when you're back.`;
+    if (Date.now() - began > 25 * 60 * 1000) return fail('The FFmpeg install is taking far longer than it should. Check the FastChannels log.');
+    await new Promise(res => setTimeout(res, 2000));
   }
 }
 
@@ -1652,7 +1801,7 @@ async function loadTveNetworkStatus() {
       // Generic how-to text only matters before a sign-in; failures always show.
       let note = '';
       if (n.unsupported) note = `<div class="tve-note">${_escapeHtml(n.unsupported)}</div>`;
-      else if (n.needs_signin) note = `<div class="tve-note warn">${_escapeHtml(n.last_error_message || 'The saved sign-in stopped working.')}</div>`;
+      else if (n.needs_signin && !n.never_signed_in) note = `<div class="tve-note warn">${_escapeHtml(n.last_error_message || 'The saved sign-in stopped working.')}</div>`;
       else if (n.last_error_message) note = `<div class="tve-note bad">Last attempt failed ${_tveRelativeTime(n.last_error_at)}: ${_escapeHtml(n.last_error_message)}</div>`;
       else if (n.note && !signedIn) note = `<div class="tve-note">${n.note}</div>`;
       const chip = n.separate_provider
@@ -1664,7 +1813,7 @@ async function loadTveNetworkStatus() {
       let action = '';
       if (n.family && !n.unsupported) {
         if (!signedIn || n.needs_signin) {
-          action = `<button class="btn btn-audit tve-act${n.needs_signin ? ' attn' : ''}" type="button" title="Sign in to just this network. Your saved credentials are reused and no other network is touched." onclick="${signIn}">${n.needs_signin ? 'Sign in again' : 'Sign in'}</button>`;
+          action = `<button class="btn btn-audit tve-act${n.needs_signin ? ' attn' : ''}" type="button" title="Sign in to just this network. Your saved credentials are reused and no other network is touched." onclick="${signIn}">${n.needs_signin && !n.never_signed_in ? 'Sign in again' : 'Sign in'}</button>`;
         } else {
           const label = _escapeHtml(n.label).replace(/'/g, "\\'");
           action = `<details class="tve-menu"><summary title="Options" aria-label="Options for ${_escapeHtml(n.label)}">&#8943;</summary>
@@ -2747,6 +2896,19 @@ async function saveExternalPlayerToggle() {
   }
 }
 
+async function saveExternalPlayerFeed(select) {
+  select.disabled = true;
+  try {
+    if (await saveSettings({ external_player_feed_slug: select.value || null }, 'external-player-feed-status')) {
+      select.dataset.saved = select.value;
+    } else {
+      select.value = select.dataset.saved;
+    }
+  } finally {
+    select.disabled = false;
+  }
+}
+
 async function copyExternalPlayerToken() {
   const box = document.getElementById('external-player-token');
   if (!box || !box.value) return;
@@ -2809,9 +2971,6 @@ async function runBridgeHealthcheck() {
       const state = check.status || 'info';
       html += `<div class="bridge-healthcheck-row"><span class="bridge-healthcheck-icon ${_bridgeHealthcheckEsc(state)}">${icon[state] || '?'}</span><div><div class="bridge-healthcheck-name">${_bridgeHealthcheckEsc(check.name)}</div><div class="bridge-healthcheck-detail">${_bridgeHealthcheckEsc(check.detail)}</div>${check.fix ? `<div class="bridge-healthcheck-fix">Next step: ${_bridgeHealthcheckEsc(check.fix)}</div>` : ''}</div></div>`;
     }
-    const readyForLiveTest = checks.some(check => check.name === 'FastChannels Player device' && check.status === 'ok')
-      && checks.some(check => check.name === 'Single-port HDMI Capture payload' && check.status === 'ok');
-    html += `<div class="bridge-live-test-next ${readyForLiveTest ? '' : 'not-ready'}"><div><strong>Final confirmation: Live bridge test</strong><div class="help">${readyForLiveTest ? 'Tune one real bridge channel and verify the Player → Single-port HDMI Capture path. This interrupts the configured device.' : 'Available after the FastChannels Player device and Single-port HDMI Capture payload checks pass.'}</div></div><button class="btn btn-secondary" id="bridge-live-test-open" onclick="openBridgeLiveTest()" ${readyForLiveTest ? '' : 'disabled'}>Live bridge test…</button></div>`;
     results.innerHTML = html;
     if (copy && _lastBridgeHealthcheckReport) { copy.disabled = false; copy.hidden = false; }
   } catch (error) {
@@ -2832,7 +2991,7 @@ async function openBridgeLiveTest() {
   const button = document.getElementById('bridge-live-test-open');
   const picker = document.getElementById('bridge-live-test-picker');
   if (!picker) return;
-  const original = button?.textContent || 'Live bridge test…';
+  const original = button?.textContent || 'Choose a channel…';
   if (button) {
     button.disabled = true;
     button.textContent = 'Loading channels…';

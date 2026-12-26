@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.util.Log;
 import android.view.SurfaceView;
 import android.view.View;
@@ -48,6 +49,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -125,6 +127,7 @@ public class PlaybackActivity extends Activity {
 
     private ExoPlayer player;
     private AudioModeRenderersFactory renderersFactory;
+    private static final long INITIAL_BITRATE_ESTIMATE = 10_000_000L;
     private DefaultTrackSelector trackSelector;
     private MediaSession mediaSession;
     private String activeChannelKey;
@@ -191,7 +194,12 @@ public class PlaybackActivity extends Activity {
     private final ArrayDeque<JSONObject> statusEvents = new ArrayDeque<>();
     private final Handler stallHandler = new Handler(Looper.getMainLooper());
     private final Runnable checkStall = this::checkStall;
+    // Playhead at the last check that saw it move, measured from the start of its Period.
+    // getCurrentPosition() alone is measured from the start of the live window, which slides
+    // forward: a frozen playhead then "moves" backward and never looked frozen (forum #4566).
+    private static final long PLAYHEAD_MOVED_MS = 250;   // more than rounding, far less than 5 s of play
     private long lastStallPosMs = -1;
+    private Object lastStallPeriodUid;
     private long lastAdvanceAtMs;
     private LoadDiagnostics loadDiagnostics;
     private PlayerView playerView;
@@ -217,6 +225,17 @@ public class PlaybackActivity extends Activity {
     private long lastPictureRebuildAtMs = 0;
     private int pictureRebuilds = 0;
     private boolean frozenDumped = false;
+    // When the stick goes to sleep, Fire OS sends this player a Pause key, and nothing undoes
+    // it: after waking, the player is back in front showing a still picture until the next
+    // tune. Fire OS turns the screen off before it sends the key (confirmed live 2026-12-25),
+    // so a pause that arrives while the device is not interactive is that one. A pause made
+    // while it is awake (remote, Alexa, another app) may be on purpose and is left alone.
+    private boolean pausedBySleep = false;
+    private boolean resumed = false;
+    // A tune also wakes the stick just before its Intent arrives; let that one win.
+    private static final long WAKE_RESUME_DELAY_MS = 2_000;
+    private final Handler wakeHandler = new Handler(Looper.getMainLooper());
+    private final Runnable resumeAfterWake = this::resumeAfterWake;
     private long lastStallRecoveryAtMs;
     private int stallRecoveries = 0;
 
@@ -272,7 +291,13 @@ public class PlaybackActivity extends Activity {
         // selector never had real throughput data to act on, so it just stayed at its
         // conservative initial estimate forever. Explicitly building one BandwidthMeter and
         // wiring it into both the player and the data source factory closes that loop.
-        DefaultBandwidthMeter bandwidthMeter = new DefaultBandwidthMeter.Builder(this).build();
+        //
+        // The stock starting guess was 1 Mbps on a Fire TV stick, so the first tune after the app
+        // starts filled its buffer with 360p and showed ESPN that way for 15-20 s. 10 Mbps starts
+        // most channels in HD; real measurements replace it within the first few segments.
+        DefaultBandwidthMeter bandwidthMeter = new DefaultBandwidthMeter.Builder(this)
+                .setInitialBitrateEstimate(INITIAL_BITRATE_ESTIMATE)
+                .build();
         DefaultHttpDataSource.Factory httpDataSourceFactory =
                 new DefaultHttpDataSource.Factory()
                         .setAllowCrossProtocolRedirects(true)
@@ -287,7 +312,7 @@ public class PlaybackActivity extends Activity {
         // playlist parser already exposes the latter as an ordinary selectable text track
         // (application/cea-608) with no extra extractor wiring needed; confirmed live
         // 2026-08-25 rendering real captions on both DirecTV and Roku.
-        trackSelector = new DefaultTrackSelector(this);
+        trackSelector = new DefaultTrackSelector(this, new LiveEdgeTrackSelection.Factory());
 
         renderersFactory = new AudioModeRenderersFactory(this);
         // Stock buffering. Built here only so LoadDiagnostics can read the allocator.
@@ -385,6 +410,12 @@ public class PlaybackActivity extends Activity {
             }
 
             @Override
+            public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+                pausedBySleep = !playWhenReady && activeChannelKey != null && !isAwake();
+                if (pausedBySleep) Log.i(TAG, "paused by sleep channel_key=" + activeChannelKey);
+            }
+
+            @Override
             public void onRenderedFirstFrame() {
                 // Fires again after every reprepare (gap rejoin, Lever 2 swap); only the
                 // tune's first picture is recorded.
@@ -415,7 +446,30 @@ public class PlaybackActivity extends Activity {
         // Hulu/YouTube TV, instead of always reading "not playing".
         // Built once here and left wrapping the same ExoPlayer instance across retunes
         // (see onNewIntent), so it needs no per-retune handling.
-        mediaSession = new MediaSession.Builder(this, player).build();
+        // The callback only logs who asked: a stray pause (remote, HDMI-CEC, Alexa, another
+        // app) freezes the picture with nothing else to show for it (forum #4566).
+        mediaSession = new MediaSession.Builder(this, player)
+                .setCallback(new MediaSession.Callback() {
+                    @Override
+                    public int onPlayerCommandRequest(MediaSession session,
+                                                      MediaSession.ControllerInfo controller, int command) {
+                        if (command == Player.COMMAND_PLAY_PAUSE || command == Player.COMMAND_STOP) {
+                            Log.i(LoadDiagnostics.TAG, "session command "
+                                    + (command == Player.COMMAND_STOP ? "STOP" : "PLAY_PAUSE")
+                                    + " from " + controller.getPackageName());
+                        }
+                        return MediaSession.Callback.super.onPlayerCommandRequest(session, controller, command);
+                    }
+
+                    @Override
+                    public boolean onMediaButtonEvent(MediaSession session,
+                                                      MediaSession.ControllerInfo controller, Intent intent) {
+                        Log.i(LoadDiagnostics.TAG, "media button from " + controller.getPackageName()
+                                + ": " + intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT));
+                        return MediaSession.Callback.super.onMediaButtonEvent(session, controller, intent);
+                    }
+                })
+                .build();
 
         loadStatusEvents();
         playFromIntent(getIntent());
@@ -434,6 +488,38 @@ public class PlaybackActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         playFromIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (pausedBySleep) wakeHandler.postDelayed(resumeAfterWake, WAKE_RESUME_DELAY_MS);
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        wakeHandler.removeCallbacks(resumeAfterWake);
+        super.onPause();
+    }
+
+    private boolean isAwake() {
+        PowerManager power = getSystemService(PowerManager.class);
+        return power == null || power.isInteractive();
+    }
+
+    private void resumeAfterWake() {
+        if (player == null || !pausedBySleep || !resumed || !isAwake() || activeChannelKey == null) return;
+        Log.i(TAG, "awake again after a sleep pause, rejoining live channel_key=" + activeChannelKey);
+        // The sleep itself can have cost a retry (the audio output goes away under the player).
+        retryHandler.removeCallbacksAndMessages(null);
+        retryCount = 0;
+        liveGapStartedAtMs = 0;
+        bufferingSinceMs = 0;
+        recordStatusEvent("wake_resume");
+        reprepare();
+        startStallWatch();
     }
 
     private void playFromIntent(Intent intent) {
@@ -511,6 +597,17 @@ public class PlaybackActivity extends Activity {
         activeStreamUrl = streamUrl;
         activeDrm = drm;
         activeLicenseUrl = licenseUrl;
+        pausedBySleep = false;
+        wakeHandler.removeCallbacks(resumeAfterWake);
+        // A warm player hands its video decoder to the next stream when the format matches,
+        // hung or not. If the last tune froze, make this one start with new decoders.
+        if (pictureRebuilds > 0 || stallRecoveries > 0 || frozenDumped) {
+            Log.i(TAG, "last tune froze, releasing its decoders");
+            player.stop();
+        }
+        pictureRebuilds = 0;
+        lastRenderedFrames = -1;
+        frozenDumped = false;
         reprepare();
         stallRecoveries = 0;
         bufferingSinceMs = 0;
@@ -699,6 +796,36 @@ public class PlaybackActivity extends Activity {
         return true;
     }
 
+    /** True when the playhead is somewhere else than at the last check that saw it move
+     * (or there is nothing to compare with yet), and remembers the new place. */
+    private boolean playheadMoved(long pos) {
+        Timeline timeline = player.getCurrentTimeline();
+        Object uid = null;
+        if (!timeline.isEmpty() && !player.isPlayingAd()) {
+            uid = timeline.getUidOfPeriod(player.getCurrentPeriodIndex());
+            pos -= timeline.getPeriodByUid(uid, new Timeline.Period()).getPositionInWindowMs();
+        }
+        if (lastStallPosMs != -1 && Objects.equals(uid, lastStallPeriodUid)
+                && Math.abs(pos - lastStallPosMs) < PLAYHEAD_MOVED_MS) {
+            return false;
+        }
+        lastStallPosMs = pos;
+        lastStallPeriodUid = uid;
+        return true;
+    }
+
+    /** reprepare() for the freeze checks below. On its own it only flushes the decoders,
+     * which is quick and usually enough. If a rebuild already failed to hold, stop() resets
+     * the renderers first, so this one opens new decoders. Both counts matter: a hung video
+     * decoder is a frozen picture at first, but after one rebuild it sits in BUFFERING. */
+    private void rebuildAfterFreeze() {
+        if (pictureRebuilds + stallRecoveries > 1) {
+            Log.w(TAG, "last rebuild did not hold, releasing the decoders for this one");
+            player.stop();
+        }
+        reprepare();
+    }
+
     private void checkStall() {
         if (player == null || activeStreamUrl == null) return;
         long now = System.currentTimeMillis();
@@ -721,7 +848,7 @@ public class PlaybackActivity extends Activity {
                         + pos + "ms, rebuilding (" + stallRecoveries + "/" + MAX_STALL_RECOVERIES
                         + ") channel_key=" + activeChannelKey);
                 bufferingSinceMs = 0;
-                reprepare();
+                rebuildAfterFreeze();
                 lastStallPosMs = -1;
                 lastAdvanceAtMs = now;
                 recordStatusEvent("buffering_rebuild");
@@ -745,7 +872,7 @@ public class PlaybackActivity extends Activity {
                         + " at position " + pos + "ms, rebuilding (" + pictureRebuilds + "/"
                         + MAX_PICTURE_REBUILDS + ") channel_key=" + activeChannelKey);
                 recordStatusEvent("picture_rebuild");
-                reprepare();
+                rebuildAfterFreeze();
                 lastRenderedFrames = -1;
                 lastStallPosMs = -1;
                 lastAdvanceAtMs = now;
@@ -753,8 +880,7 @@ public class PlaybackActivity extends Activity {
             stallHandler.postDelayed(checkStall, STALL_CHECK_INTERVAL_MS);
             return;
         }
-        if (!shouldBePlaying || pos != lastStallPosMs) {
-            lastStallPosMs = pos;
+        if (playheadMoved(pos) || !shouldBePlaying) {
             lastAdvanceAtMs = now;
             if (stallRecoveries > 0 && shouldBePlaying
                     && now - lastStallRecoveryAtMs >= STALL_RECOVERY_RESET_AFTER_MS) {
@@ -773,7 +899,7 @@ public class PlaybackActivity extends Activity {
             Log.w(TAG, "playback frozen " + (now - lastAdvanceAtMs) / 1000 + "s at position "
                     + pos + "ms while READY, rebuilding (" + stallRecoveries + "/"
                     + MAX_STALL_RECOVERIES + ") channel_key=" + activeChannelKey);
-            reprepare();
+            rebuildAfterFreeze();
             lastStallPosMs = -1;
             lastAdvanceAtMs = now;
             recordStatusEvent("freeze_rebuild");
@@ -933,6 +1059,7 @@ public class PlaybackActivity extends Activity {
         ackWarmStop(activeChannelKey);
         player.stop();
         player.clearMediaItems();
+        pausedBySleep = false;
         activeChannelKey = null;
         activeTitle = null;
         firstFrameAtMs = 0;
@@ -947,6 +1074,7 @@ public class PlaybackActivity extends Activity {
         destroying = true;
         if (captionReporter != null) captionReporter.release();
         retryHandler.removeCallbacksAndMessages(null);
+        wakeHandler.removeCallbacksAndMessages(null);
         stallHandler.removeCallbacksAndMessages(null);
         if (loadDiagnostics != null) loadDiagnostics.release();
         boundaryPollHandler.removeCallbacksAndMessages(null);

@@ -717,8 +717,9 @@ class _Disney:
 
 class _Tennis:
     """Tennis Channel — one Adobe v2 sign-in under tennischannel.com's
-    `tceverywhere` requestor. The site registers the Adobe client for us and
-    hands out the device identifier the sign-in is bound to."""
+    `tceverywhere` requestor. The site makes the link itself (tennis_site.py);
+    if it can't, its older API registers an Adobe client for us and hands out
+    the device identifier the sign-in is bound to."""
     error_key = 'tennis'
 
     def __init__(self, account, mso_id: str, requestor_id: str | None):
@@ -734,6 +735,15 @@ class _Tennis:
         return ['Tennis Channel']
 
     def start(self, label):
+        from ..scrapers import tennis_site
+        device = tennis_site.new_device_id()
+        try:
+            return tennis_site.mvpd_start(self.mso_id, device), {'site_device': device}
+        except (requests.RequestException, TVEAuthError) as exc:
+            logger.warning('[link-login] Tennis Channel: %s; trying the older sign-in', exc)
+        return self._start_older()
+
+    def _start_older(self):
         from ..scrapers.tennis_tve import (ADOBE_BASE, DOMAIN_NAME, REDIRECT_URL, REQUESTOR_ID,
                                            adobe_headers, register_client)
         saved = (self.account.config or {}).get('tennis_mvpd_auth') or {}
@@ -753,12 +763,42 @@ class _Tennis:
         return ADOBE_BASE + data['url'], ctx
 
     def poll(self, ctx):
+        if ctx.get('site_device'):
+            from ..scrapers import tennis_site
+            status, message, cookies = tennis_site.mvpd_status(self.mso_id, ctx['site_device'])
+            # "error" is also what it answers until the link has been used.
+            if status in ('authorized', 'not_entitled'):
+                return {'status': status, 'message': message, 'cookies': cookies}
+            if status == 'denied':
+                raise TVENotAuthorizedError(message or 'the TV provider refused the sign-in')
+            return None
         r = requests.get(ctx['profile_url'], headers=ctx['headers'], timeout=20)
         if not r.ok:
             return None
         return ((r.json() or {}).get('profiles') or {}).get(self.mso_id) or None
 
+    def _save_site(self, ctx, result):
+        from ..config_store import persist_source_cache_updates
+        from ..extensions import db
+        from ..scrapers import tennis_site
+
+        cfg = dict(self.account.config or {})
+        cfg['tennis_mvpd_auth'] = {'mso_id': self.mso_id, 'site_device': ctx['site_device'],
+                                   'captured_at': int(time.time())}
+        self.account.config = cfg
+        db.session.commit()
+        persist_source_cache_updates(self.source.id, {'tennis_client': {}, 'tennis_streams': {}})
+        tennis_site.ProviderSession(
+            self.mso_id, ctx['site_device'], None,
+            lambda session: persist_source_cache_updates(self.source.id, {tennis_site.PROVIDER_SESSION_KEY: session}),
+        ).store(result['cookies'])
+        if result['status'] == 'not_entitled':
+            raise TVENotAuthorizedError('your package doesn\'t include Tennis Channel')
+        return 'authorized'
+
     def save(self, ctx, profile):
+        if ctx.get('site_device'):
+            return self._save_site(ctx, profile)
         from ..config_store import persist_source_cache_updates
         from ..extensions import db
         from ..scrapers.tennis_tve import ADOBE_BASE, REQUESTOR_ID, RESOURCE

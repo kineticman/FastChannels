@@ -24,6 +24,12 @@ _REALTIME_BAD = 0.9
 _FPS_NOTE_RATIO = 0.95   # healthy cards already deliver ~8% under their label
 
 
+def ffprobe_present() -> bool:
+    """ffprobe isn't in the image; the check installs it on first use (capture installer)."""
+    from .capture.installer import ffprobe_present as present
+    return present()
+
+
 def _probe(path: str, *args) -> dict:
     out = subprocess.run(['ffprobe', '-v', 'error', '-of', 'json', *args, path],
                          capture_output=True, text=True, timeout=90)

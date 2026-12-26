@@ -13,7 +13,7 @@ from .tasks import (
 from ..xml_cache import (
     invalidate_xml_cache,
 )
-from .admin import _apply_admin_feed_membership_filters, _category_clause, _duplicate_name_sets, _language_clause, _network_clause
+from .admin import _apply_admin_feed_membership_filters, _category_clause, _duplicate_name_sets, _language_clause, _network_clause, _source_on_clause
 from ..channel_tags import event_filter_clause, sport_filter_clause
 
 _GRACENOTE_RE = re.compile(r'^(\d+|(EP|SH|MV|SP|TR)\d+)$', re.I)
@@ -95,6 +95,8 @@ def _apply_channel_filters(q, filters: dict | None = None):
         q = q.filter(Source.name == src)
         if (net_clause := _network_clause(src, filters.get('network'))) is not None:
             q = q.filter(net_clause)
+    elif not filters.get('channel_ids'):
+        q = q.filter(_source_on_clause())  # as the Channels page shows them
     if (cat_clause := _category_clause(filters.get('category'))) is not None:
         q = q.filter(cat_clause)
     if (lang_clause := _language_clause(filters.get('language'))) is not None:
@@ -150,6 +152,8 @@ def _apply_channel_filters(q, filters: dict | None = None):
             q = q.filter(off_mode)
         elif gm == 'auto':
             q = q.filter(not_(or_(manual_mode, off_mode)))
+    if filters.get('guide') == 'extra':
+        q = q.filter(Channel.guide_extra != None)
     if country := filters.get('country'):
         q = q.filter(Channel.country == country)
     if sport := filters.get('sport'):

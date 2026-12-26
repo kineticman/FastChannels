@@ -183,11 +183,22 @@ def render_node() -> str | None:
 WSL_LIB_DIR = '/usr/lib/wsl/lib'
 WSL_VAAPI_ENV = {'GALLIUM_DRIVER': 'd3d12', 'LIBVA_DRIVER_NAME': 'd3d12', 'LD_LIBRARY_PATH': WSL_LIB_DIR}
 WSL_MESA_MIN_MAJOR = 26
+# /dev/dxg hands the container every GPU Windows has, and Mesa's d3d12 driver uses
+# the first one Windows lists. Mesa picks a different one when this variable names
+# it (a substring of the adapter name, e.g. "Intel" or "AMD"). FFmpeg runs with a
+# fixed environment, so a value set in compose is passed through here on purpose.
+WSL_ADAPTER_VAR = 'MESA_D3D12_DEFAULT_ADAPTER_NAME'
 
 
 def wsl_gpu() -> bool:
     """The container was given the Windows GPU bridge (/dev/dxg)."""
     return os.path.exists('/dev/dxg')
+
+
+def wsl_vaapi_env() -> dict:
+    """WSL_VAAPI_ENV plus the user's GPU choice, if compose sets one."""
+    adapter = (os.environ.get(WSL_ADAPTER_VAR) or '').strip()
+    return {**WSL_VAAPI_ENV, WSL_ADAPTER_VAR: adapter} if adapter else dict(WSL_VAAPI_ENV)
 
 
 def wsl_libs_present() -> bool:
@@ -205,6 +216,37 @@ def nvidia_libs() -> list[str]:
     except (OSError, subprocess.SubprocessError):
         return []
     return sorted(set(re.findall(r'\b(libnvidia-(?:encode|ml)\.so\.1)\b', out or '')))
+
+
+def nvidia_cuda_registered() -> bool:
+    """libcuda.so.1 registered with ldconfig. NVENC loads it next to libnvidia-encode
+    (it comes with the compute capability). Report-only: detection doesn't use it."""
+    try:
+        out = subprocess.run(['/sbin/ldconfig', '-p'], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(re.search(r'\blibcuda\.so\.1\b', out or ''))
+
+
+def nvidia_driver_version() -> str:
+    """The host's NVIDIA driver version ('580.95.05'), or ''. For reports where
+    nvidia-smi is missing from the container: the kernel module's /proc file when
+    the runtime mounted it, else the versioned file name behind libnvidia-ml.so.1."""
+    try:
+        with open('/proc/driver/nvidia/version') as f:
+            m = re.search(r'Kernel Module.*?\s(\d{3,}\.\d+(?:\.\d+)?)\s', f.readline())
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    import glob
+    for g in ('/usr/lib/*-linux-gnu/libnvidia-ml.so.*', '/usr/lib64/libnvidia-ml.so.*',
+              '/usr/local/nvidia/lib*/libnvidia-ml.so.*'):
+        for p in sorted(glob.glob(g)):
+            m = re.search(r'\.so\.(\d{3,}\.\d+(?:\.\d+)?)$', os.path.realpath(p))
+            if m:
+                return m.group(1)
+    return ''
 
 
 # Where a container runtime may put NVIDIA's encode library without registering it

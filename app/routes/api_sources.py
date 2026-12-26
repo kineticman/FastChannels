@@ -512,6 +512,10 @@ def get_source_config(source_id):
         # credentials stored (it used to be mandatory) — reflect the mode
         # that's actually in effect rather than the field's schema default.
         values['auth_mode'] = 'login' if (saved.get('username') and saved.get('password')) else 'anonymous'
+    if source.name == 'free_events':
+        # The checklist shows what is off now, opt-in networks included.
+        from ..scrapers.free_events import FreeEventsScraper
+        values['disabled_networks'] = ','.join(sorted(FreeEventsScraper.disabled_networks(saved)))
     if source.name == 'fox_one' and not values.get('home_zip_code'):
         # Older installs kept FOX One's home ZIP on the shared TV-provider
         # account (Settings > TV Everywhere); the scraper still falls back to
@@ -617,13 +621,19 @@ def get_source_config(source_id):
                           'signin_error': saved.get('msnow_signin_error')}
     if source.name == 'dazn_tve':
         extra['dazn'] = _dazn_card_info(source)
+    if source.name == 'tennis_tve':
+        extra['tennis'] = _tennis_card_info(source)
     if source.name == 'directv':
         from ..scrapers import directv_device_auth
         extra['directv'] = {'code_signed_in': directv_device_auth.is_device_session(saved)}
-    if source.name == 'free_networks':
-        # Channel count per network for the checklist labels.
+    if source.name in ('free_networks', 'free_events'):
+        # Channel count per network for the checklist labels. Free Events
+        # counts only current events: ended ones linger a day before deletion.
         counts: dict[str, int] = {}
-        for (scid,) in source.channels.with_entities(Channel.source_channel_id):
+        rows = source.channels
+        if source.name == 'free_events':
+            rows = rows.filter(Channel.is_active.is_(True))
+        for (scid,) in rows.with_entities(Channel.source_channel_id):
             key = (scid or '').split('.', 1)[0]
             counts[key] = counts.get(key, 0) + 1
         extra['option_counts'] = {'disabled_networks': counts}
@@ -820,6 +830,12 @@ def save_source_config(source_id):
             current.pop(key, None)
         else:
             current[key] = val
+    if source.name == 'free_events' and 'disabled_networks' in data:
+        # The checklist sends every unticked network; opt-in networks are
+        # stored as the ones ticked (FreeEventsScraper.disabled_networks).
+        from ..scrapers.free_events import FreeEventsScraper
+        FreeEventsScraper.store_networks(current, {
+            k.strip() for k in str(data.get('disabled_networks') or '').split(',') if k.strip()})
     if source.name == 'espn' and 'event_filter' in data:
         from ..scrapers.espn import clean_event_filter
         try:
@@ -1042,19 +1058,24 @@ def save_source_config(source_id):
             db.session.delete(ch)
             event_deleted += 1
 
-    # Free Networks: an unticked network's channels go now, not after the
-    # reconcile grace period (same reasoning as PBS above); ticking one back on
-    # queues a full scrape below to bring them back.
+    # Free Networks / Free Events: an unticked network's channels go now, not
+    # after the reconcile grace period or the next scrape (same reasoning as PBS
+    # above); ticking one on queues a full scrape below to bring its channels in.
     networks_reenabled = False
-    if source.name == 'free_networks':
+    if source.name in ('free_networks', 'free_events'):
         from ..models import FeedChannelNumber
         from ..chnum import delete_channel_rows
-        from ..scrapers.free_networks import FreeNetworksScraper
-        old_off = FreeNetworksScraper.disabled_networks(old)
-        new_off = FreeNetworksScraper.disabled_networks(current)
+        if source.name == 'free_events':
+            from ..scrapers.free_events import FreeEventsScraper as _NetScraper
+        else:
+            from ..scrapers.free_networks import FreeNetworksScraper as _NetScraper
+        old_off = _NetScraper.disabled_networks(old)
+        new_off = _NetScraper.disabled_networks(current)
         networks_reenabled = bool(old_off - new_off)
         for key in new_off - old_off:
-            for ch in source.channels.filter(Channel.source_channel_id.like(f'{key}.%')).all():
+            # startswith, not LIKE: "_" in a key (hudl_wjob) is a LIKE wildcard.
+            for ch in source.channels.filter(
+                    Channel.source_channel_id.startswith(f'{key}.', autoescape=True)).all():
                 FeedChannelNumber.query.filter_by(channel_id=ch.id).delete(synchronize_session=False)
                 delete_channel_rows([ch.id])
                 db.session.delete(ch)
@@ -2138,6 +2159,66 @@ def msnow_signout(source_id):
         return jsonify({'error': 'not the Versant source'}), 400
     versant_msnow.sign_out(source.id)
     return jsonify({'ok': True})
+
+
+# ── Tennis Channel subscription sign-in (app/scrapers/tennis_site.py) ───────
+
+def _tennis_card_info(source) -> dict:
+    """What the Tennis Channel card shows for a subscriber's sign-in."""
+    from ..scrapers import tennis_site as td
+    cfg = source.config or {}
+    email, password = (cfg.get('email') or '').strip(), cfg.get('password') or ''
+    saved = (load_source_cache(source.id) or {}).get(td.SESSION_KEY) or {}
+    if not email or not password or saved.get('key') != td.login_key(email, password):
+        return {'signed_in': False}
+    return {'signed_in': bool(saved.get('cookies')), 'email': email, 'plan': saved.get('plan'),
+            'signed_in_at': saved.get('at'), 'error': saved.get('refused')}
+
+
+@sources_bp.route('/sources/<int:source_id>/tennis-signin', methods=['POST'])
+def tennis_signin(source_id):
+    """Sign in now with the saved email and password, so the card can say
+    whether they work and whether the account has a plan."""
+    import requests
+    from ..scrapers.tennis_tve import NETWORK_KEY, TennisTVEScraper
+    from ..tve.accounts import reenable_not_authorized_channels
+    from ..tve.adobe_pass import TVEAuthError
+
+    source = Source.query.get_or_404(source_id)
+    if source.name != 'tennis_tve':
+        return jsonify({'error': 'not the Tennis Channel source'}), 400
+    cfg = source.config or {}
+    if not (cfg.get('email') or '').strip() or not cfg.get('password'):
+        return jsonify({'error': 'Enter your Tennis Channel email and password.'}), 400
+    scraper = TennisTVEScraper(config=dict(cfg))
+    try:
+        scraper.direct_session().sign_in_now()
+    except TVEAuthError as e:
+        return jsonify({'error': str(e)}), 400
+    except (requests.RequestException, RuntimeError) as e:
+        logger.warning('[tennis_tve] sign-in failed: %s', e)
+        return jsonify({'error': 'Could not reach the Tennis Channel sign-in. Try again in a few minutes.'}), 502
+    info = _tennis_card_info(source)
+    if info.get('plan') == 'active':
+        reenable_not_authorized_channels(NETWORK_KEY)
+    return jsonify({'status': 'signed_in', 'tennis': info})
+
+
+@sources_bp.route('/sources/<int:source_id>/tennis-signout', methods=['POST'])
+def tennis_signout(source_id):
+    """Forget the subscriber's sign-in, email and password; keep the choice of
+    sign-in method and any TV-provider sign-in."""
+    from ..config_store import persist_source_cache_updates
+    from ..scrapers.tennis_site import SESSION_KEY
+
+    source = Source.query.get_or_404(source_id)
+    if source.name != 'tennis_tve':
+        return jsonify({'error': 'not the Tennis Channel source'}), 400
+    source.config = {k: v for k, v in (source.config or {}).items() if k not in ('email', 'password')}
+    db.session.commit()
+    persist_source_cache_updates(source.id, {SESSION_KEY: None, 'tennis_streams': {}})
+    logger.info('[tennis_tve] subscriber signed out')
+    return jsonify({'status': 'signed_out'})
 
 
 def _dazn_card_info(source) -> dict:

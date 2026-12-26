@@ -14,7 +14,7 @@ Sources are grouped the same way as on the **Sources** page. A handful of free s
 | **Direct from Networks** (free) | **Free Networks** (over 60 networks that stream on their own sites: DW, NHK, Al Jazeera, Bloomberg, CBS News, NewsNation, WGN+, KTLA+, PIX11+, CGTN, Yahoo, The CW's FAST lineup, OG Network, Cineverse, Heartland+, Shout! TV, Red Bull TV, sports.tv, the Olympic Channel, TrillerTV, TNA, HSN, QVC, Adult Swim, Bally Sports Live, Hallmark and more), Gray Local News, NCAA, Northeast Sports Network, PBS, C-SPAN |
 | **Free with an account** | Tubi, Amazon Prime Free Channels, FreeCast |
 | **Subscription** | DirecTV Stream, Spectrum, Hulu + Live TV, YouTube TV, Peacock, Fubo, Philo, Frndly TV, ESPN, NFL, CBS, MLB, FOX One, Paramount+, HBO Max, Amazon Sports, B1G+ |
-| **TV provider** (TV Everywhere) | Sign in with your cable or streaming provider: A+E Networks, AMC Networks, SundanceTV, CNN, C-SPAN, DAZN (YES, MSG), Discovery, Disney (ABC, FX, Nat Geo, Disney Channel), FOX, NBCUniversal, Versant (USA, E!, Syfy, CNBC, MS NOW, Golf), Warner Bros. Discovery (TBS, TNT, truTV, TCM), Univision, Tennis Channel, Newsmax, NESN, SportsNet Pittsburgh, Monumental Sports, Altitude, MyOutdoorTV, REELZ, beIN SPORTS (NESN, SportsNet Pittsburgh, Monumental, Altitude and beIN SPORTS also take a direct subscription instead of a provider) |
+| **TV provider** (TV Everywhere) | Sign in with your cable or streaming provider: A+E Networks, AMC Networks, SundanceTV, CNN, C-SPAN, DAZN (YES, MSG), Discovery, Disney (ABC, FX, Nat Geo, Disney Channel), FOX, NBCUniversal, Versant (USA, E!, Syfy, CNBC, MS NOW, Golf), Warner Bros. Discovery (TBS, TNT, truTV, TCM), Univision, Tennis Channel, Newsmax, NESN, SportsNet Pittsburgh, Monumental Sports, Altitude, MyOutdoorTV, REELZ, beIN SPORTS (NESN, SportsNet Pittsburgh, Monumental, Altitude, Tennis Channel and beIN SPORTS also take a direct subscription instead of a provider) |
 | **Local** | Your HDHomeRun tuner |
 | **Custom** | Any HLS stream by URL, or your own M3U playlists with their XMLTV guides |
 
@@ -245,6 +245,8 @@ A built-in **Default** feed is created automatically and includes all enabled ch
 /feeds/sports/native/epg.xml
 ```
 
+**Which playlist to use:** a feed's plain `/m3u` (and the main `/m3u`) leaves out every channel that has a Gracenote ID. In Channels DVR, use `/m3u/mixed`. In Jellyfin, Emby, TiviMate and other players, use the feed's `/native/m3u` with `/native/epg.xml` to get every channel.
+
 Native M3U playlists name their guide in the `#EXTM3U` header (`url-tvg` / `x-tvg-url`), so TiviMate and similar players load the EPG without a separate URL.
 
 Feed outputs are cached and served from disk — fast for players polling on a schedule.
@@ -279,7 +281,7 @@ As you set filters, the feed modal shows a live count of matching channels.
 
 ### Using with Plex (unsupported)
 
-Jellyfin, Emby, and Channels DVR accept a feed's M3U + EPG URLs directly — paste and go. **Plex**
+Jellyfin, Emby, and Channels DVR accept a feed's M3U + EPG URLs directly — paste and go. Use the native pair for Jellyfin and Emby, and the mixed playlist for Channels DVR (see [Feeds](#feeds)). **Plex**
 is the exception: its Live TV & DVR only ingests from HDHomeRun-style tuners, so it needs a bridge
 (Channels DVR's Plex-tuner mode, or Threadfin) in front of FastChannels. It works but we **don't
 officially support it** — if you have the choice, use one of the apps above instead. For power users
@@ -537,7 +539,7 @@ If one source should sign in with a different TV provider than the rest, choose 
 | Versant TVE | USA, E!, Syfy, Oxygen (East and West), CNBC, MS NOW, Golf Channel | **Default off.** One sign-in covers all 11. MS NOW can also use an MS NOW Membership (email and password on the source card) while the other channels keep the TV provider. DRM bridge |
 | Warner Bros. Discovery TVE | TBS, TNT, truTV, TCM East/West | **Default off.** Clear HLS, no DRM bridge |
 | Univision TVE | Univision, UniMás, Galavisión (East and West), TUDN; free N+ Univision 24/7, Zona TUDN, Canal ViX | **Default off.** Clear HLS, no DRM bridge |
-| Tennis Channel TVE | Tennis Channel; free Tennis Channel 2 and Pickleball TV | **Default off.** Tennis Channel plays through the DRM bridge; the free channels are clear |
+| Tennis Channel TVE | Tennis Channel; free Tennis Channel 2 and Pickleball TV | **Default off.** Tennis Channel needs your provider, or a direct Tennis Channel subscription instead (Beta: email and password on the source card). DRM bridge; the free channels need no sign-in |
 | Newsmax TVE | Newsmax | **Default off.** Signed in with a phone link. Clear HLS, no DRM bridge |
 | NESN TVE (Beta) | NESN, NESN Plus | **Default off.** New England providers only. Needs a NESN account (signed in with an emailed code) as well as your provider, or a direct NESN 360 subscription instead of a provider. DRM bridge |
 | SportsNet Pittsburgh TVE | SportsNet Pittsburgh, SNP+ | **Default off.** Needs an SNP account as well as your provider, or a direct SNP subscription instead of a provider. DRM bridge |

@@ -21,6 +21,7 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 import requests as _requests
 from flask import Blueprint, Response, abort, current_app, redirect, request
 
+from ..hls import relay_host_ok
 from ..models import Channel, Source
 from ..scrapers import registry
 from ..scrapers.base import StreamDeadError
@@ -218,7 +219,7 @@ def browser_relay_url(channel: Channel) -> str | None:
     hosts = getattr(net, 'browser_relay_hosts', ()) if net is not None else ()
     # A network's other channels may sit on an open CDN (SHIFT TV itself).
     ref = parsed[1] if parsed else ''
-    if not hosts or (ref.startswith('http') and (urlsplit(ref).hostname or '').lower() not in hosts):
+    if not hosts or (ref.startswith('http') and not relay_host_ok(urlsplit(ref).hostname, hosts)):
         return None
     return f'/play/free_networks/{quote(channel.source_channel_id, safe="")}/browser.m3u8'
 
@@ -243,7 +244,7 @@ def free_networks_browser_relay(channel_id: str):
             logger.warning('[free_networks browser] resolve failed for %s: %s', channel.source_channel_id, exc)
             return _unavailable_response()
     parts = urlsplit(url)
-    if parts.scheme != 'https' or (parts.hostname or '').lower() not in hosts:
+    if parts.scheme != 'https' or not relay_host_ok(parts.hostname, hosts):
         if not request.args.get('url') and parts.scheme in ('http', 'https'):
             return redirect(url, 302)  # this channel's CDN takes our page as is
         abort(403)
@@ -260,7 +261,7 @@ def free_networks_browser_relay(channel_id: str):
     base = f'/play/free_networks/{quote(channel.source_channel_id, safe="")}/browser'
 
     def relay(u: str, kind: str) -> str:
-        if (urlsplit(u).hostname or '').lower() not in hosts:
+        if not relay_host_ok(urlsplit(u).hostname, hosts):
             return u
         ext = 'm3u8' if kind == 'playlist' else 'ts'
         return f'{base}.{ext}?url={quote(u, safe="")}'

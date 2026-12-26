@@ -24,7 +24,7 @@ from werkzeug.exceptions import HTTPException
 
 from flask import Blueprint, redirect, abort, request, Response, render_template, g, stream_with_context, current_app, jsonify
 from app.config_store import persist_source_config_updates, persist_source_cache_updates, load_source_cache
-from ..hls import inspect_hls_drm, parse_stream_info, rewrite_playlist, with_segment_extension
+from ..hls import inspect_hls_drm, parse_stream_info, relay_host_ok, rewrite_playlist, with_segment_extension
 from ..log_numbers import log_numbers
 from ..models import Channel, Source
 from ..url import public_base_url
@@ -356,6 +356,17 @@ def _new_dash_tune(source_name: str, raw_id: str, client_ip: str) -> bool:
 
 
 @play_bp.before_request
+def _note_stream_request() -> None:
+    """Lets the bridge watchdog tell a stick that never asked for its stream."""
+    if not request.path.endswith(('.mpd', '.m3u8')):
+        return
+    from ..stick_network import note_stream_request
+    rdb = _watch_debug_redis()
+    if rdb:
+        note_stream_request(rdb, request.path, request.headers.get('User-Agent') or '')
+
+
+@play_bp.before_request
 def _log_dash_tune() -> None:
     """The [play] line for those routes: once when a client starts a channel, then
     nothing while its requests keep coming."""
@@ -643,7 +654,11 @@ def _bein_playlist(channel_id: str, variant: str | None):
     try:
         master_url = scraper.resolve(channel.stream_url)
     except Exception as e:  # noqa: BLE001
-        logger.warning('[bein-proxy] resolve failed for %s: %s', channel.source_channel_id, type(e).__name__)
+        # Requests exceptions can carry a signed URL; log only their type.
+        detail = type(e).__name__
+        if not isinstance(e, _requests.RequestException):
+            detail = f'{detail}: {_error_header(str(e))}'
+        logger.warning('[bein-proxy] resolve failed for %s: %s', channel.source_channel_id, detail)
         return _unavailable_response(str(e))
     finally:
         for pending, persist in ((scraper._pending_config_updates, persist_source_config_updates),
@@ -1154,7 +1169,7 @@ def _browser_relay_mapper(source_name: str, channel_id: str, scraper_cls):
     base = f'/play/{_url_quote(source_name, safe="")}/{_url_quote(channel_id, safe="")}/relay?url='
 
     def mapper(url: str, kind: str) -> str:
-        return base + _url_quote(url, safe='') if urlsplit(url).hostname in hosts else url
+        return base + _url_quote(url, safe='') if relay_host_ok(urlsplit(url).hostname, hosts) else url
     return mapper
 
 
@@ -1166,7 +1181,7 @@ def browser_relay(source_name: str, channel_id: str):
     url = request.args.get('url', '')
     parts = urlsplit(url)
     if (not scraper_cls or not getattr(scraper_cls, 'browser_master_proxy', False) or parts.scheme != 'https'
-            or parts.hostname not in getattr(scraper_cls, 'browser_relay_hosts', frozenset())):
+            or not relay_host_ok(parts.hostname, getattr(scraper_cls, 'browser_relay_hosts', frozenset()))):
         abort(403)
     try:
         r = _requests.get(url, timeout=(5, 20), stream=True)
@@ -1939,6 +1954,9 @@ def amazon_dash_proxy(channel_id: str):
             persist_source_cache_updates(channel.source_id, scraper._pending_cache_updates, wait=False)
         except Exception:
             pass
+    if getattr(scraper, '_requested_rescrape', False):
+        from .tasks import trigger_scrape
+        trigger_scrape(source_name)
 
     if not dash_url or not dash_url.startswith('http'):
         logger.warning('[amazon-dash] no resolved URL for %s', raw_id[:40])
@@ -2160,10 +2178,54 @@ def hbomax_dash(channel_id: str):
     """HBO Max channels and events under a .mpd name for FastChannels Player, like
     versant_tve_dash/paramount_dash: on the .m3u8 URL the Player parsed the
     Bolt DASH manifest as HLS (ERROR_CODE_PARSING_MANIFEST_MALFORMED, Fire TV
-    2026-11-17). The manifest's BaseURLs are absolute and CORS is open, so this
-    is the ordinary resolve + 302."""
+    2026-11-17).
+
+    Served, not a 302 (hbomax_manifest_response), so its WebVTT captions can be
+    fixed (app/dash_text.py). A refresh comes back with the session URL as ?s=
+    (the manifest's <Location>) and fetches that session again: resolve()
+    starts a new HBO playback session on every call. When HBO refuses the
+    session, this tunes again."""
     from urllib.parse import unquote as _unquote
-    return play('hbomax', _unquote(channel_id))
+    raw_id = _unquote(channel_id)
+    session_url = request.args.get('s') or ''
+    if session_url:
+        if (not hmac.compare_digest(request.args.get('sig') or '', _hbomax_sig(session_url))
+                or not (urlsplit(session_url).hostname or '').endswith('.max.com')):
+            abort(403)
+        try:
+            r = _requests.get(session_url, timeout=10)
+        except Exception as e:
+            logger.warning('[hbomax] manifest refresh failed for %s: %s', raw_id, e)
+            r = None
+        if r is not None and r.status_code == 200:
+            return hbomax_manifest_response(r, raw_id)
+        logger.info('[hbomax] session refused on refresh (HTTP %s) for %s; tuning again',
+                    getattr(r, 'status_code', '-'), raw_id)
+    return play('hbomax', raw_id)
+
+
+def _hbomax_sig(url: str) -> str:
+    key = (current_app.secret_key or 'fastchannels').encode()
+    return hmac.new(key, b'hbomax|' + url.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def hbomax_manifest_response(r, channel_id: str):
+    """HBO Max's manifest (the fetched response r) served from our URL: segment
+    URLs absolute, standalone WebVTT timing fixed, and a <Location> that brings
+    refreshes back to hbomax_dash with this session."""
+    import html as _html
+    from urllib.parse import quote as _quote
+    from .. import dash_text
+    upstream = str(r.url)
+    text = dash_text.absolutize_segment_urls(r.text, upstream)
+    text = dash_text.fix_segmented_webvtt(text, upstream, request.host_url)
+    here = (f'{request.host_url.rstrip("/")}/play/hbomax/{_quote(channel_id, safe="")}/dash.mpd'
+            f'?s={_quote(upstream, safe="")}&sig={_hbomax_sig(upstream)}')
+    location = f'<Location>{_html.escape(here, quote=False)}</Location>'
+    text = re.sub(r'<Location>[^<]*</Location>', '', text)
+    text = text.replace('<Period', location + '<Period', 1)
+    return Response(text, mimetype='application/dash+xml',
+                    headers={'Cache-Control': 'no-cache', 'Access-Control-Allow-Origin': '*'})
 
 
 @play_bp.route('/play/vix/<channel_id>/dash.mpd')
@@ -2343,6 +2405,46 @@ def cnn_tve_dash(channel_id: str):
     return play('cnn_tve', _unquote(channel_id))
 
 
+@play_bp.route('/play/dash-text/init/<int:timescale>.mp4')
+def dash_text_init(timescale: int):
+    """The init segment of the fragmented MP4 WebVTT track that
+    dash_text.fix_segmented_webvtt() puts in a manifest."""
+    from .. import dash_text
+    if not 0 < timescale <= 10_000_000:
+        abort(404)
+    return Response(dash_text.wvtt_init_segment(timescale), mimetype='video/mp4',
+                    headers={'Access-Control-Allow-Origin': '*', 'Cache-Control': 'max-age=86400'})
+
+
+@play_bp.route('/play/dash-text/<sig>/<int:timescale>/<prefix_b64>/<filename>')
+def dash_text_segment(sig: str, timescale: int, prefix_b64: str, filename: str):
+    """One packager WebVTT segment repackaged as a fragmented MP4 WebVTT media
+    segment (app/dash_text.py). ?t= is the segment's start (the template's
+    $Time$). Signed: it fetches only what a manifest of ours named."""
+    from .. import dash_text
+    url = dash_text.segment_source(sig, timescale, prefix_b64, filename)
+    try:
+        start = int(request.args.get('t', ''))
+    except ValueError:
+        start = -1
+    if not url or start < 0:
+        abort(403)
+    # Host and file only: the path between them is the CDN's token.
+    where = f'{urlsplit(url).hostname} {filename}'
+    try:
+        r = _requests.get(url, timeout=(5, 15))
+    except Exception as e:
+        logger.warning('[dash-text] fetch failed for %s: %s', where, e)
+        abort(502)
+    if r.status_code != 200:
+        logger.warning('[dash-text] HTTP %s for %s', r.status_code, where)
+        abort(502 if r.status_code >= 500 else r.status_code)
+    r.encoding = 'utf-8'
+    seq = int(re.search(r'(\d+)\.vtt$', filename).group(1)) if re.search(r'(\d+)\.vtt$', filename) else 0
+    return Response(dash_text.vtt_to_wvtt_segment(r.text, start, timescale, seq), mimetype='video/mp4',
+                    headers={'Access-Control-Allow-Origin': '*', 'Cache-Control': 'max-age=60'})
+
+
 def _renew_cnn_stream(scraper, channel) -> str:
     """A new CNN stream session after the CDN refused the cached URL."""
     scraper.forget_stream(channel.stream_url)
@@ -2371,8 +2473,7 @@ def cnn_manifest_response(manifest_url: str, renew=None):
     (resolve()) for as long as the CDN serves it; when it refuses it (4xx),
     renew() starts one new session and that manifest is served instead.
     """
-    from urllib.parse import urljoin as _urljoin
-    from xml.sax.saxutils import escape as _xml_escape, unescape as _xml_unescape
+    from .. import dash_text
     try:
         r = _requests.get(manifest_url, timeout=10)
         if renew is not None and 400 <= r.status_code < 500:
@@ -2382,29 +2483,9 @@ def cnn_manifest_response(manifest_url: str, renew=None):
     except Exception as e:
         logger.warning('[cnn-tve] manifest fetch failed: %s', e)
         return _unavailable_response()
-    manifest_text = r.text
-    head, _, _ = manifest_text.partition('<Period')
-    # Server-inserted ad periods carry their own <BaseURL> (another CDN), and
-    # their relative paths resolve against it, so they're left alone. Only
-    # periods without one are made absolute. Skipping the whole manifest when
-    # any BaseURL appeared broke every content period from the first ad break
-    # on, for the hour the ads stayed in the window: segment 404s from us and
-    # FC Player giving up (2026-11-13).
-    if not re.search(r'<BaseURL\b', head):
-        upstream = str(r.url)
-
-        def _abs(m):
-            path = _xml_unescape(m.group(2))
-            if re.match(r'https?://', path):
-                return m.group(0)
-            return f'{m.group(1)}="{_xml_escape(_urljoin(upstream, path), {chr(34): "&quot;"})}"'
-
-        def _period(m):
-            if re.search(r'<BaseURL\b', m.group(0)):
-                return m.group(0)
-            return re.sub(r'\b(media|initialization)="([^"]*)"', _abs, m.group(0))
-
-        manifest_text = re.sub(r'<Period\b.*?</Period>', _period, manifest_text, flags=re.S)
+    upstream = str(r.url)
+    manifest_text = dash_text.absolutize_segment_urls(r.text, upstream)
+    manifest_text = dash_text.fix_segmented_webvtt(manifest_text, upstream, request.host_url)
     return Response(
         manifest_text,
         mimetype='application/dash+xml',
@@ -2821,7 +2902,11 @@ def _sling_unbound_live_period(mpd: str) -> str:
     has ended its bound is real. Keeping it stops the player at the actual end instead of
     running into segments that will never exist. Earlier periods are left alone — Media3
     bounds them by the next period's start.
+
+    The end of the block itself is not a real end: the next block carries on from it (see
+    sling_timeline), so a period that runs to there always loses its bound.
     """
+    total_match = re.search(r'<(?:\w+:)?MPD\b[^>]*?\smediaPresentationDuration="([^"]*)"', mpd)
     mpd = re.sub(r'(<(?:\w+:)?MPD\b[^>]*?)\s+mediaPresentationDuration="[^"]*"', r'\1', mpd)
     periods = list(re.finditer(r'<(?:\w+:)?Period\b[^>]*>', mpd))
     if not periods:
@@ -2835,7 +2920,11 @@ def _sling_unbound_live_period(mpd: str) -> str:
     start_match = re.search(r'\sstart="([^"]*)"', tag)
     try:
         ast = datetime.fromisoformat(ast_match.group(1).replace('Z', '+00:00')).timestamp()
-        end = ast + _iso_duration_s(start_match.group(1)) + _iso_duration_s(dur_match.group(1))
+        period_end = _iso_duration_s(start_match.group(1)) + _iso_duration_s(dur_match.group(1))
+        end = ast + period_end
+        total = _iso_duration_s(total_match.group(1)) if total_match else None
+        if total is not None and abs(total - period_end) < 1:
+            end = None
     except (AttributeError, TypeError, ValueError):
         end = None
     # Sling publishes ~6s ahead of wall clock, so within 4s of the end every segment exists.
@@ -2934,7 +3023,8 @@ def sling_dash_proxy(channel_id: str):
         logger.warning('[sling-dash] manifest fetch failed for %s: %s', raw_id[:40], e)
         return _unavailable_response()
 
-    mpd = r.text
+    from ..sling_timeline import join_block
+    mpd = join_block(rdb, raw_id, r.text)
     # Sling's manifest embeds a raw <laurl licenseUrl="http://p-drmwv.movetv.com/widevine/proxy"/>
     # inside the Widevine ContentProtection block. Shaka (watch page) and inputstream.adaptive
     # (Kodi bridge) both ignore it in favor of our explicitly configured license server, but
@@ -3576,16 +3666,20 @@ def play(source_name: str, channel_id: str):
     # Custom channels log full detail (incl. cache/resolver) via _log_custom_play_path.
     # CNN's dash.mpd is refetched through here every 4s for as long as it plays
     # (cnn_manifest_response); the tune itself is logged by the bridge trigger or the
-    # watch page, and a new CNN stream session by cnn_tve.resolve().
-    _quiet = source_name == 'custom' or (source_name == 'cnn_tve' and request.path.endswith('/dash.mpd'))
-    if not _quiet and request.path.endswith('/dash.mpd'):
-        _quiet = not _new_dash_tune(source_name, channel_id, client_ip)
+    # watch page, and a new CNN stream session by cnn_tve.resolve(). A dash.mpd
+    # refresh (the same client within 30 s) logs nothing at all, like the routes
+    # in _UNLOGGED_DASH_ENDPOINTS.
+    _dash_refresh = (request.path.endswith('/dash.mpd')
+                     and not _new_dash_tune(source_name, channel_id, client_ip))
+    _quiet = (source_name == 'custom' or _dash_refresh
+              or (source_name == 'cnn_tve' and request.path.endswith('/dash.mpd')))
     _log_play_req = logger.debug if _quiet else logger.info
-    _log_play_req(
-        '[play] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s%s',
-        getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name,
-        '' if _quiet else log_numbers(channel),
-    )
+    if not _dash_refresh:
+        _log_play_req(
+            '[play] request_id=%s ip=%s source=%s channel_id=%s channel_name=%s%s',
+            getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name,
+            '' if _quiet else log_numbers(channel),
+        )
 
     if source_name == 'samsung':
         from urllib.parse import quote as _quote
@@ -4013,12 +4107,13 @@ def play(source_name: str, channel_id: str):
 
         threading.Thread(target=_bg_check, daemon=True).start()
 
-    logger.debug(
-        '[play] redirect request_id=%s ip=%s source=%s channel_id=%s channel_name=%s → %s',
-        getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name,
-        # A playlist URL can carry its key in the path.
-        _redact_url(resolved_url) if source_name == 'custom' or is_playlist_source(source_name) else resolved_url[:80],
-    )
+    if not _dash_refresh:
+        logger.debug(
+            '[play] redirect request_id=%s ip=%s source=%s channel_id=%s channel_name=%s → %s',
+            getattr(g, 'request_id', '-'), client_ip, source_name, channel_id, channel.name,
+            # A playlist URL can carry its key in the path.
+            _redact_url(resolved_url) if source_name == 'custom' or is_playlist_source(source_name) else resolved_url[:80],
+        )
     if source_name == 'custom':
         _log_custom_play_path(
             client_ip=client_ip,
@@ -4030,6 +4125,14 @@ def play(source_name: str, channel_id: str):
         )
     if source_name == 'cnn_tve':
         return cnn_manifest_response(resolved_url, renew=lambda: _renew_cnn_stream(scraper, channel))
+    if source_name == 'hbomax' and request.path.endswith('/dash.mpd'):
+        try:
+            r = _requests.get(resolved_url, timeout=10)
+            r.raise_for_status()
+        except Exception as e:
+            logger.warning('[hbomax] manifest fetch failed: %s', e)
+            return _unavailable_response()
+        return hbomax_manifest_response(r, channel_id)
     if _is_hudl_master(resolved_url):
         return hudl_master_response(resolved_url)
     # Plex ad-break segment URLs have no extension, which ends the stream in

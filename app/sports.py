@@ -59,7 +59,9 @@ _SPORT_KEYWORDS = (
     (r'australian football|afl', 'Australian Football'),
     (r'soccer|mls|nwsl|usl|futbol|fútbol|premier league|la ?liga|serie a|bundesliga|ligue 1|liga mx|'
      r'uefa|fifa|concacaf|champions league|europa league|english football league|efl|carabao cup|league cup|fa cup|'
-     r'scottish professional football league|spfl|women\'s super league|wsl', 'Soccer'),
+     r'scottish professional football league|spfl|women\'s super league|wsl|'
+     r'saudi pro league|eredivisie|primeira liga|s[üu]per lig|scottish premiership|a-league|j1 league|'
+     r'copa libertadores|copa sudamericana', 'Soccer'),
     (r'football|nfl|ncaaf|cfl|ufl', 'Football'),
     (r'ncaa[mw]', 'Basketball'),
 )
@@ -109,6 +111,37 @@ def infer_sport(texts) -> str | None:
                 counts[name] = counts.get(name, 0) + 1
                 break
     return max(counts, key=counts.get) if counts else None
+
+
+# Well-known leagues, for sources that give a league only inside free text
+# (custom playlists' channel names and group titles). Whole words,
+# case-insensitive, first match wins: WNBA before NBA, women's college
+# basketball before men's. Only names that can't mean another league.
+_LEAGUE_KEYWORDS = (
+    (r'wnba', 'WNBA'), (r'nba', 'NBA'), (r'nfl', 'NFL'), (r'nhl', 'NHL'), (r'mlb', 'MLB'),
+    (r'cfl', 'CFL'), (r'ufl', 'UFL'), (r'mls', 'MLS'), (r'nwsl', 'NWSL'),
+    (r'college football|ncaaf|ncaa football', 'NCAAF'),
+    (r"women'?s college basketball|ncaaw|ncaa women'?s basketball", 'NCAAW'),
+    (r"college basketball|ncaam|ncaab|ncaa (?:men'?s )?basketball", 'NCAAM'),
+    (r'ufc', 'UFC'), (r'pfl', 'PFL'), (r'bellator', 'Bellator'), (r'wwe', 'WWE'), (r'aew', 'AEW'),
+    (r'nascar', 'NASCAR'), (r'formula (?:1|one)|f1', 'F1'), (r'indycar', 'IndyCar'), (r'motogp', 'MotoGP'),
+    (r'pga tour', 'PGA Tour'), (r'lpga', 'LPGA'), (r'atp', 'ATP'), (r'wta', 'WTA'),
+    (r'(?:uefa )?champions league', 'UEFA Champions League'), (r'(?:uefa )?europa league', 'UEFA Europa League'),
+    (r'(?<!indian )(?<!english )premier league|epl', 'Premier League'), (r'saudi pro league', 'Saudi Pro League'),
+    (r'la ?liga', 'La Liga'), (r'bundesliga', 'Bundesliga'), (r'serie a', 'Serie A'), (r'ligue 1', 'Ligue 1'),
+    (r'liga mx', 'Liga MX'),
+)
+_LEAGUE_PATTERNS = [(re.compile(rf'\b(?:{pattern})\b', re.I), name) for pattern, name in _LEAGUE_KEYWORDS]
+
+
+def infer_league(texts) -> str | None:
+    """The first well-known league named in these texts, in order; None when
+    none is. For free text only: sources with a league field use that."""
+    for text in texts:
+        for pattern, name in _LEAGUE_PATTERNS:
+            if pattern.search(text or ''):
+                return name
+    return None
 
 
 def sport_for_league(league: str | None) -> str | None:

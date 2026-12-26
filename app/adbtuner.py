@@ -12,7 +12,9 @@ encoder, runs our configuration's tune commands and relays the encoder:
 
 So FastChannels never talks to ADBTuner while tuning. This module only sets
 ADBTuner up through its REST API (/api/v1, x-api-key when its authentication is
-on): the configuration above, the passthrough list, and a read of its tuners.
+on): the configuration above, the passthrough list, and a read of its tuners
+and what each is doing (its tune activity, which covers ADBTuner's own
+channels too, not only ours).
 
 The key for a passthrough channel is its playlist entry's channel-id attribute
 (ADBTuner falls back to tvg-id, then the URL). Our bridge playlists write
@@ -22,6 +24,7 @@ URL itself: see stream_url().
 from __future__ import annotations
 
 import logging
+import time
 from urllib.parse import quote
 
 import requests
@@ -134,6 +137,24 @@ class Client:
         rows = self._request('GET', 'tuners')
         return rows if isinstance(rows, list) else []
 
+    def tuner_status(self) -> dict:
+        """ADBTuner's reserved tuners, by tuner id (a string in its JSON).
+
+        In 20260918-1 this answers 500 while a passthrough channel (every
+        FastChannels tune) is on: its schema wants an integer channel_id and a
+        passthrough tune's is 'passthrough:<list>:<key>'. So status() reads tunes
+        from activity() and uses this only for maintenance holds."""
+        body = self._request('GET', 'tuners/status')
+        active = body.get('active_tuners') if isinstance(body, dict) else None
+        return active if isinstance(active, dict) else {}
+
+    def activity(self, limit: int = 50) -> list[dict]:
+        """Recent tunes, newest first. A tune still on has status 'tuning' or
+        'streaming' and no ended_at; ADBTuner marks rows left open by a restart
+        'interrupted', so an open row is a live tune."""
+        rows = self._request('GET', f'activity?limit={int(limit)}')
+        return rows if isinstance(rows, list) else []
+
     def lists(self) -> list[dict]:
         rows = self._request('GET', 'passthrough-channel-lists')
         return rows if isinstance(rows, list) else []
@@ -204,21 +225,125 @@ def set_up(settings, fastchannels_url: str) -> dict:
     }
 
 
+def unreachable_tuners(settings, base_url: str) -> list[dict]:
+    """ADBTuner's devices that can't open base_url, as {'name', 'reason'}. Devices
+    FastChannels can't ask (no adb approval) are left out: nothing is known about them."""
+    from concurrent.futures import ThreadPoolExecutor
+    from . import stick_network
+    from .bridge_devices import normalize_address
+    from .fc_player_bridge import _device_connected
+
+    def probe(tuner):
+        address = normalize_address(tuner.get('device_ip_address'))
+        if not address or not _device_connected(address)[0]:
+            return None
+        reachable, reason = stick_network.check(address, base_url)
+        if reachable is not False:
+            return None
+        return {'name': tuner.get('name') or address, 'reason': reason}
+
+    tuners = client_from_settings(settings).tuners()
+    if not tuners:
+        return []
+    with ThreadPoolExecutor(max_workers=min(8, len(tuners))) as pool:
+        return [row for row in pool.map(probe, tuners) if row]
+
+
+_LIVE_TUNE_STATUSES = ('tuning', 'streaming')
+
+
+def _elapsed(since) -> int | None:
+    """Seconds since an ADBTuner epoch time, worked out here so the browser's
+    clock doesn't matter."""
+    if not isinstance(since, (int, float)):
+        return None
+    return max(0, int(time.time() - since))
+
+
+def _tune_activity(row: dict) -> dict:
+    """A tuner's live state from its open /activity row."""
+    streaming = row.get('status') == 'streaming'
+    since = row.get('streaming_at') if streaming else row.get('started_at')
+    return {
+        'state': 'watching' if streaming else 'tuning',
+        'channel': row.get('channel_name') or '',
+        'number': row.get('channel_number') or '',
+        'provider': row.get('provider_name') or '',
+        # Tunes of our passthrough list run our configuration; anything else is
+        # a channel set up in ADBTuner itself.
+        'fastchannels': row.get('configuration_uuid') == CONFIGURATION_UUID,
+        'message': '',
+        'elapsed': _elapsed(since),
+    }
+
+
+def _hold_activity(entry: dict, ended: set) -> dict:
+    """A reserved tuner with no live tune: ADBTuner's maintenance (installed-app
+    checks, remote commands), the clean-up after a tune whose activity has ended
+    (stopping the Player, going home), or a tune too new to have its activity."""
+    since = entry.get('lock_obtained')
+    if entry.get('maintenance'):
+        state = 'busy'
+    elif entry.get('request_key') and entry['request_key'] in ended:
+        state = 'stopping'
+    else:
+        state = 'starting'
+    return {
+        'state': state,
+        'channel': entry.get('name') or '',
+        'number': entry.get('number') or '',
+        'provider': entry.get('provider_name') or '',
+        # A passthrough tune's provider is its list's name.
+        'fastchannels': entry.get('provider_name') == LIST_NAME,
+        'message': entry.get('full_message') or '',
+        'elapsed': _elapsed(since),
+    }
+
+
 def status(settings) -> dict:
-    """Tuners and our list as ADBTuner reports them, for the Bridge card."""
+    """Tuners, what each is doing, and our list as ADBTuner reports them, for the
+    Bridge card. The live state is best effort: if ADBTuner's activity can't be
+    read the tuners are still listed, with activity None."""
     client = client_from_settings(settings)
+    rows = client.tuners()
+    try:
+        live, ended = {}, set()
+        for row in client.activity():  # newest first: keep each tuner's latest
+            if row.get('status') not in _LIVE_TUNE_STATUSES or row.get('ended_at'):
+                ended.add(row.get('request_key'))
+            elif row.get('tuner_id') is not None:
+                live.setdefault(row['tuner_id'], row)
+    except AdbtunerError as e:
+        logger.debug('[adbtuner] tune activity unavailable: %s', e)
+        live = None
+    try:
+        held = client.tuner_status() if live is not None else {}
+    except AdbtunerError:
+        held = {}  # expected while a passthrough tune is on (see tuner_status)
+
+    def activity_for(tuner_id):
+        if live is None:
+            return None
+        if tuner_id in live:
+            return _tune_activity(live[tuner_id])
+        entry = held.get(str(tuner_id))
+        return _hold_activity(entry, ended) if entry else {'state': 'idle'}
+
     tuners = [{
         'id': t.get('id'),
         'name': t.get('name') or '',
         'device': t.get('device_ip_address') or '',
         'encoder': t.get('streaming_endpoint') or '',
         'priority': t.get('priority'),
-    } for t in client.tuners()]
+        'activity': activity_for(t.get('id')),
+    } for t in rows]
     tuners.sort(key=lambda t: (t['priority'] is None, t['priority'] or 0, t['name']))
     our_list = next((r for r in client.lists() if r.get('id') == settings.adbtuner_list_id), None)
     return {
         'url': client.base_url,
         'tuners': tuners,
+        'in_use': None if live is None else sum(
+            1 for t in tuners if t['activity'] and t['activity']['state'] != 'idle'),
         'list': ({'id': our_list.get('id'), 'channel_count': our_list.get('channel_count') or 0,
                   'last_fetch_error': our_list.get('last_fetch_error'),
                   'remote_url': our_list.get('remote_url')} if our_list else None),

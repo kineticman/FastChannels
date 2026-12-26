@@ -550,14 +550,30 @@
   // Select the best playable variant and keep it: tallest (within the player's
   // maxHeight restriction), then highest frame rate, then bitrate. Re-run on
   // trackschanged, since multi-period streams (ad breaks) bring new variant lists.
+  // Variants are video x audio pairs, so only pairs in one language compete:
+  // English if the stream has it, else whatever Shaka picked. Without that, a
+  // Spanish audio rendition with a higher bitrate (or listed first on a tie)
+  // won, overriding preferredAudioLanguage (Showtime East/West on Paramount+).
   function pinBestVariant(player) {
     try {
-      const tracks = player.getVariantTracks().filter((t) => t.allowedByApplication !== false && t.allowedByKeySystem !== false);
+      let tracks = player.getVariantTracks().filter((t) => t.allowedByApplication !== false && t.allowedByKeySystem !== false);
       if (!tracks.length) return;
-      const score = (t) => [t.height || 0, Math.round((t.frameRate || 0) * 100), t.bandwidth || 0];
-      const better = (a, b) => { const x = score(a), y = score(b); for (let i = 0; i < 3; i++) { if (x[i] !== y[i]) return x[i] > y[i]; } return false; };
-      const best = tracks.reduce((a, b) => (better(b, a) ? b : a));
+      const isEnglish = (t) => /^en(-|$)/i.test(t.language || '');
       const active = tracks.find((t) => t.active);
+      if (tracks.some(isEnglish)) tracks = tracks.filter(isEnglish);
+      else if (active) tracks = tracks.filter((t) => t.language === active.language);
+      // A master playlist without RESOLUTION/FRAME-RATE (Pluto) leaves them unknown
+      // until a variant plays, and then only for that one: ranking by height would
+      // keep the first-listed (lowest) rung forever (issue #127). Rank by bitrate then.
+      // Audio-only variants (ncaa, warner_tve) never have a height: leave them out.
+      const sized = tracks.filter((t) => t.videoCodec || t.height).every((t) => t.height);
+      // Audio description ties its Original twin on bitrate: never prefer it.
+      const plain = (t) => ((t.audioRoles || []).some((r) => /describes-video|description/i.test(r)) ? 0 : 1);
+      const score = (t) => (sized
+        ? [plain(t), t.height, Math.round((t.frameRate || 0) * 100), t.bandwidth || 0]
+        : [plain(t), 0, 0, t.bandwidth || 0]);
+      const better = (a, b) => { const x = score(a), y = score(b); for (let i = 0; i < 4; i++) { if (x[i] !== y[i]) return x[i] > y[i]; } return false; };
+      const best = tracks.reduce((a, b) => (better(b, a) ? b : a));
       if (!active || active.id !== best.id) player.selectVariantTrack(best, true);
     } catch (e) {
       console.warn('[Shaka] pinBestVariant failed', e);

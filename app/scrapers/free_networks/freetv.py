@@ -20,6 +20,9 @@ capture and without which the API answers 401 'Signature invalid':
   from now (without timestamp it returns a stale page); ~3 weeks are
   available, so a few days' worth is asked for.
 Checked 2026-11-02.
+
+The same OTTera calls serve KidsFlix (kidsflix.com), so the module is one
+OTTera class with an instance per app.
 """
 from __future__ import annotations
 
@@ -28,23 +31,37 @@ import time
 
 from ._common import Network, NetChannel, from_epoch, logger, program
 
-_API = 'https://api-ott.freetv.com/'
-_HEADERS = {'ottera-cs-auth': '2Ecto78sUJlGg89jCgaz9F0fOWZ', 'ottera-referrer': 'freetv.com',
-            'Origin': 'https://www.freetv.com', 'Referer': 'https://www.freetv.com/'}
-_PARAMS = {'platform': 'web', 'device_type': 'desktop', 'partner': 'internal', 'language': 'es',
-           'version': '15.0', 'connection': 'wifi'}
 _STREAM = 'https://stream.ads.ottera.tv/playlist.m3u8?content_livestream=1&network_id={}'
 _NETWORK_RE = re.compile(r"stream\.ads\.ottera\.tv/playlist\.m3u8\?[^'\"]*?network_id=(\d+)")
 _VIDEO_RE = re.compile(r'video://(\d+)')
 _GUIDE_ROWS = 200
 
 
-class FreeTV(Network):
-    key = 'freetv'
-    name = 'FreeTV'
+class OTTera(Network):
+    """An OTTera web app's linear channels. The app's static key (ottera-cs-auth
+    plus ottera-referrer) is in every API call of its site.
+
+    skip_paid: leave out channels with required_permissions (FreeTV Premium).
+    KidsFlix's one channel carries a PR permission too yet plays for anyone,
+    so it doesn't skip. names: display names by channel id, for apps whose
+    channel is named after the page ("Live Guide")."""
+
+    def __init__(self, key: str, name: str, api: str, auth: str, referrer: str, site: str,
+                 language: str = 'en', version: str = '15.0', skip_paid: bool = True,
+                 names: dict | None = None, category: str | None = None):
+        self.key = key
+        self.name = name
+        self.api = api
+        self.headers = {'ottera-cs-auth': auth, 'ottera-referrer': referrer, 'Origin': site, 'Referer': site + '/'}
+        self.params = {'platform': 'web', 'device_type': 'desktop', 'partner': 'internal', 'language': language,
+                       'version': version, 'connection': 'wifi'}
+        self.language = language
+        self.skip_paid = skip_paid
+        self.names = names or {}
+        self.category = category
 
     def _get(self, s, endpoint: str, **params):
-        return s.get(_API + endpoint, params={**_PARAMS, **params}, headers=_HEADERS)
+        return s.get(self.api + endpoint, params={**self.params, **params}, headers=self.headers)
 
     def _segments(self, s, channel_id: str) -> list[dict]:
         def fetch():
@@ -52,7 +69,7 @@ class FreeTV(Network):
                           parent_type='linear_channel', timestamp=int(time.time()), timezone='+0000',
                           max=_GUIDE_ROWS, image_format='widescreen', image_width=366)
             return ((r.json() or {}).get('objects') or []) if r else []
-        return s.memo(f'freetv_segments_{channel_id}', fetch)
+        return s.memo(f'{self.key}_segments_{channel_id}', fetch)
 
     def _network_id(self, s, channel_id: str) -> str | None:
         video_id = next((m.group(1) for o in self._segments(s, channel_id)
@@ -69,18 +86,19 @@ class FreeTV(Network):
             cid, name = str(ch.get('id') or ''), (ch.get('name') or '').strip()
             if not cid or not name or ch.get('type') != 'linear_channel':
                 continue
-            if ch.get('required_permissions'):
+            if self.skip_paid and ch.get('required_permissions'):
                 continue  # FreeTV Premium (paid)
+            name = self.names.get(cid, name)
             try:
                 network_id = self._network_id(s, cid)
             except Exception as exc:  # noqa: BLE001
-                logger.warning('[free_networks] FreeTV %s player unavailable: %s', name, exc)
+                logger.warning('[free_networks] %s %s player unavailable: %s', self.name, name, exc)
                 continue
             if not network_id:
-                logger.info('[free_networks] FreeTV %s: no stream in its player, skipped', name)
+                logger.info('[free_networks] %s %s: no stream in its player, skipped', self.name, name)
                 continue
             out.append(NetChannel(cid, name, _STREAM.format(network_id), logo=ch.get('logo') or None,
-                                  language='es',
+                                  language=self.language, category=self.category,
                                   description=(ch.get('long_description') or ch.get('short_description') or None)))
         return out
 
@@ -94,3 +112,16 @@ class FreeTV(Network):
                 if p:
                     out.append(p)
         return out
+
+
+def FreeTV() -> OTTera:
+    return OTTera('freetv', 'FreeTV', 'https://api-ott.freetv.com/', '2Ecto78sUJlGg89jCgaz9F0fOWZ',
+                  'freetv.com', 'https://www.freetv.com', language='es')
+
+
+def KidsFlix() -> OTTera:
+    """KidsFlix (kidsflix.com): one free kids' movie channel, network 134.
+    Checked 2026-12-22."""
+    return OTTera('kidsflix', 'KidsFlix', 'https://api-ott.kidsflix.com/', 'tev@i9dGe3qK@@gQm!6fFwgq-B83uP',
+                  'kidsflix.com', 'https://www.kidsflix.com', version='14.0', skip_paid=False,
+                  names={'292': 'KidsFlix'}, category='Kids')

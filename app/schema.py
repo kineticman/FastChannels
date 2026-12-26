@@ -595,6 +595,8 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
                 conn.execute(text("ALTER TABLE app_settings ADD COLUMN external_player_enabled BOOLEAN NOT NULL DEFAULT 0"))
             if "external_player_token" not in cols:
                 conn.execute(text("ALTER TABLE app_settings ADD COLUMN external_player_token TEXT"))
+            if "external_player_feed_slug" not in cols:
+                conn.execute(text("ALTER TABLE app_settings ADD COLUMN external_player_feed_slug VARCHAR(64)"))
             if "adbtuner_enabled" not in cols:
                 # Default off — ADBTuner (issue #120) is opt-in like the other capture methods.
                 conn.execute(text("ALTER TABLE app_settings ADD COLUMN adbtuner_enabled BOOLEAN NOT NULL DEFAULT 0"))
@@ -807,6 +809,12 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
                 conn.execute(text("ALTER TABLE channels ADD COLUMN guide_title TEXT"))
             if "guide_art" not in ch_cols:
                 conn.execute(text("ALTER TABLE channels ADD COLUMN guide_art TEXT"))
+            # A playlist channel pointed at one of its playlist's additional
+            # guides (app/scrapers/playlist.py), and that guide's channel id.
+            if "guide_extra" not in ch_cols:
+                conn.execute(text("ALTER TABLE channels ADD COLUMN guide_extra INTEGER"))
+            if "guide_extra_id" not in ch_cols:
+                conn.execute(text("ALTER TABLE channels ADD COLUMN guide_extra_id TEXT"))
             if "scrape_pinned" not in ch_cols:
                 conn.execute(text(
                     "ALTER TABLE channels ADD COLUMN scrape_pinned BOOLEAN NOT NULL DEFAULT 0"
@@ -1398,6 +1406,12 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
         # shown as "CBS" now. Only the untouched old label is renamed.
         conn.execute(
             text("UPDATE sources SET display_name = 'CBS' WHERE name = 'cbs_sports' AND display_name = 'CBS Sports'")
+        )
+        # Free Events is all temporary event channels; past an hour, moved
+        # start times and new games show up late. Its max_scrape_interval is
+        # 60 (2026-12-22); bring down any value saved before the cap.
+        conn.execute(
+            text("UPDATE sources SET scrape_interval = 60 WHERE name = 'free_events' AND scrape_interval > 60")
         )
         conn.execute(
             text(

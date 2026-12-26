@@ -77,6 +77,16 @@ def drop(source_name: str, cache_key: str, url: str) -> None:
         logger.debug('[stream-pin] delete failed: %s', exc)
 
 
+def once(name: str, seconds: int) -> bool:
+    """True for the first caller in any `seconds`, across web workers. False
+    without Redis, so a player's polling can't repeat the work unchecked."""
+    try:
+        return bool(_redis().set(f'fc:once:{name}', '1', nx=True, ex=seconds))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug('[stream-pin] once failed: %s', exc)
+        return False
+
+
 def note_manifest(source_name: str, cache_key: str, url: str, mpd: str) -> None:
     """Debug log for a live manifest that still loads but has stopped being
     updated, which freezes a player without any request failing. At most one

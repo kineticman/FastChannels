@@ -356,6 +356,52 @@ def update_channel(channel_id):
     return jsonify(ch.to_dict())
 
 
+@channels_bp.route('/channels/<int:channel_id>/guide-override', methods=['PUT'])
+def set_guide_override(channel_id):
+    """Point a playlist channel at one of its playlist's additional guides
+    ({"guide": 1, "channel_id": "54"}), or back at the main guide
+    ({"guide": null}). Its stored listings are dropped and the playlist
+    re-imported, so it never shows a mix of both guides."""
+    from ..scrapers.playlist import is_playlist_source
+    from .tasks import trigger_scrape
+    ch = Channel.query.get_or_404(channel_id)
+    source = ch.source
+    if not is_playlist_source(source.name):
+        return jsonify({'error': 'Only channels from a custom playlist can use an additional guide'}), 400
+    data = request.get_json() or {}
+    guide = data.get('guide')
+    xmltv_id = data.get('channel_id')
+    if guide is None:
+        guide, xmltv_id = None, None
+    else:
+        # 0: another channel of the playlist's own guide; 1…n: an additional guide.
+        extras = (source.config or {}).get('extra_epg_urls') or []
+        lowest = 0 if ((source.config or {}).get('epg_url') or '').strip() else 1
+        if isinstance(guide, bool) or not isinstance(guide, int) or not lowest <= guide <= len(extras):
+            return jsonify({'error': f'guide must be {lowest} to {len(extras)}'
+                                     if extras or not lowest else 'This playlist has no guides'}), 400
+        if not isinstance(xmltv_id, str) or not xmltv_id.strip() or len(xmltv_id.strip()) > 256:
+            return jsonify({'error': 'channel_id must be the guide\'s channel id'}), 400
+        xmltv_id = xmltv_id.strip()
+    from ..guide_match import set_override
+    if not set_override(ch, guide, xmltv_id):
+        return jsonify(ch.to_dict())
+    try:
+        db.session.commit()
+    except OperationalError:
+        db.session.rollback()
+        return jsonify({'error': 'Database busy — a scrape job is running. Try again in a moment.'}), 503
+    logger.info('[%s] channel %s guide: %s', source.name, ch.name,
+                'main guide' if guide is None else
+                f'main guide channel {xmltv_id!r}' if guide == 0 else
+                f'additional guide {guide}, channel {xmltv_id!r}')
+    if source.is_enabled:
+        # Forced, so a pick made during an import gets one of its own after it.
+        trigger_scrape(source.name, force_full=True)
+    _invalidate_and_refresh_xml()
+    return jsonify(ch.to_dict())
+
+
 @channels_bp.route('/channels/<int:channel_id>', methods=['DELETE'])
 def delete_channel(channel_id):
     """Permanently delete a channel that has been marked inactive or pinned due to missed scrapes."""

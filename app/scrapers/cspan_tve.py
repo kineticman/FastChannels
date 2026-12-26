@@ -271,7 +271,7 @@ class CSpanTVEScraper(MvpdCooldownMixin, BaseScraper):
         auth = ((account.config or {}).get('cspan_mvpd_auth') or {}) if account else {}
         if not auth.get('authn_token') or not auth.get('client_id'):
             raise self._sign_in_needed(
-                'C-SPAN TVE: not signed in yet — use "Sign in" for C-SPAN under Settings → TV Everywhere.')
+                'C-SPAN TVE: not signed in yet — sign in from its card on the Sources page.')
         return account, auth
 
     def _client(self, auth: dict) -> AdobePassCoxClient:

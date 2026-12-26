@@ -554,22 +554,40 @@ _live_memo: dict[str, tuple[float, list[dict]]] = {}
 _live_lock = threading.Lock()
 
 
-def live_now_next(station_id: str) -> dict[str, Any] | None:
-    """Now/next fetched live (memoised 5 min, not stored) for a station the
-    cache doesn't cover, e.g. a suggested id not mapped to any channel yet.
-    None when no provider has it."""
+def _live_rows(station_id: str) -> list[dict] | None:
+    """A day of a station's airings fetched live, memoised 5 min and not
+    stored. None when no provider has it."""
     with _live_lock:
         hit = _live_memo.get(station_id)
     if hit and time.monotonic() - hit[0] < _LIVE_TTL:
-        rows = hit[1]
-    else:
-        rows, provider = fetch_live(station_id)
-        if not provider:
-            return None
-        with _live_lock:
-            _live_memo[station_id] = (time.monotonic(), rows)
+        return hit[1]
+    rows, provider = fetch_live(station_id)
+    if not provider:
+        return None
+    with _live_lock:
+        _live_memo[station_id] = (time.monotonic(), rows)
+    return rows
+
+
+def live_now_next(station_id: str) -> dict[str, Any] | None:
+    """Now/next fetched live for a station the cache doesn't cover, e.g. a
+    suggested id not mapped to any channel yet. None when no provider has it."""
+    rows = _live_rows(station_id)
+    if rows is None:
+        return None
     cur, nxt = _now_next_from(rows, _now())
     return {"station_id": station_id, "source": "live", "now": _brief(cur), "next": _brief(nxt)}
+
+
+def coming_up(station_id: str, hours: int = 24, limit: int = 6) -> list[dict]:
+    """A station's next few airings, the one on now first (brief dicts), from
+    the cache or else a live fetch."""
+    now = _now()
+    rows = airings(station_id, since=now - timedelta(minutes=5), until=now + timedelta(hours=hours))
+    if not rows:
+        rows = _live_rows(station_id) or []
+    rows = [a for a in rows if a["end"] > now and a["start"] < now + timedelta(hours=hours)]
+    return [_brief(a) for a in rows[:limit]]
 
 
 def _program_dict(p) -> dict:

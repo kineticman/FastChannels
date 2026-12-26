@@ -1,5 +1,6 @@
-"""Gizmott (Gizmeon / OTT Studio) white-label FAST apps: Christmas Plus and
-Documentary+. One network per app, so users can switch them separately.
+"""Gizmott (Gizmeon / OTT Studio) white-label FAST apps: Christmas Plus,
+Documentary+ and Free Movies Plus (OTT Studios' own app, freemoviesplus.com).
+One network per app, so users can switch them separately.
 
 api.gizmott.com serves every app; the tenant is picked by request headers
 (pubid + channelid; GET /api/v1/config with a `website: <site url>` header
@@ -9,6 +10,10 @@ maps a site to them). Scoped 2026-11-18:
   the whole lineup (ids, names, logos, category ids) plus ~2 days of guide,
   titles only, in the timezone asked for. Without tenant headers it answers
   for some default tenant, so the headers matter.
+- GET /api/v1/schedule/guide/<id>?channel_id=<id> (no token) is the web
+  player's guide for one channel: the next 50 airings with description,
+  artwork and exact times (found 2026-12-22). Some channels answer empty and
+  keep the titles-only schedule above.
 - GET /api/v1/fastchannel/details/<id> carries the stream (live_link) and
   wants a guest token: POST /account/register/guest (once per tenant, gives
   a user_id), then GET /account/authenticate with `uid` gives a JWT (~90 days).
@@ -34,7 +39,7 @@ from datetime import datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ..base import infer_language
-from ._common import UA, UTC, Network, NetChannel, logger, program
+from ._common import UA, UTC, Network, NetChannel, logger, parse_iso, program
 
 _API = 'https://api.gizmott.com/api/v1'
 _MACRO = re.compile(r'\[[A-Z0-9_]+\]')
@@ -43,7 +48,7 @@ _TOKEN_MARGIN = 7 * 86400
 
 # Category per Gizmott category name, then per channel name (first match wins).
 # Channels left out of every tenant: shopping (Christmas Plus carries QVC/HSN).
-_SKIP = re.compile(r'\b(qvc|hsn)\b', re.I)
+_SKIP = re.compile(r'\b(qvc|hsn)', re.I)   # QVC, QVC2, HSN2...
 _CATEGORY_BY_GROUP = {
     'lifestyle channels': 'Lifestyle',
     'christmas channels': 'Movies',
@@ -196,9 +201,30 @@ class Gizmott(Network):
             ))
         return out
 
+    def _guide(self, s, channel_id: str) -> list[dict]:
+        """schedule/guide/<id>: the web player's guide for one channel, with
+        descriptions, art and to-the-second times (the next 50 airings, a few
+        days). Empty for some channels; those keep fastchannelsv2's titles."""
+        r = s.get(f'{_API}/schedule/guide/{channel_id}', params={'channel_id': channel_id}, headers=self._headers())
+        try:
+            return ((r.json() or {}).get('data') or []) if r is not None and r.ok else []
+        except ValueError:
+            return []
+
     def programs(self, s, channels):
         wanted = {ch.id for ch in channels}
-        out = []
+        cat = {ch.id: ch.category for ch in channels}
+        out, detailed_until = [], {}
+        for cid in wanted:
+            for row in self._guide(s, cid):
+                art = row.get('thumbnail_350_200') or None
+                p = program(cid, row.get('video_title'), parse_iso(row.get('starttime')), parse_iso(row.get('endtime')),
+                            description=row.get('video_description'), poster_url=art, category=cat.get(cid))
+                if p:
+                    out.append(p)
+                    detailed_until[cid] = max(detailed_until.get(cid, p.end_time), p.end_time)
+        # 50 airings can be only hours on a channel of short shows: past the
+        # detailed guide (or for a channel without one), titles-only rows.
         for row in self._schedule(s).get('schedules') or []:
             cid = str(row.get('channel_id'))
             if cid not in wanted:
@@ -208,13 +234,17 @@ class Gizmott(Network):
                 end = datetime.fromisoformat(row['end']).replace(tzinfo=UTC)
             except (KeyError, TypeError, ValueError):
                 continue
+            if cid in detailed_until and start < detailed_until[cid]:
+                if end <= detailed_until[cid]:
+                    continue
+                start = detailed_until[cid]   # the airing that straddles the seam
             p = program(cid, row.get('title'), start, end)
             if p:
                 out.append(p)
         return out
 
-
 NETWORKS = [
     Gizmott('christmasplus', 'Christmas Plus', '50189', '522', 'https://christmasplus.tv'),
     Gizmott('docplus', 'Documentary+', '50158', '491', 'https://docplus.com', default_category='Documentary'),
+    Gizmott('freemoviesplus', 'Free Movies Plus', '50188', '521', 'https://freemoviesplus.com'),
 ]

@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <!-- Streams play straight from upstream CDNs; some (NASA+ Akamai) 403 any
+       Referer that is not their own site but allow none. -->
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{{ channel.name }}</title>
   <style>

@@ -156,9 +156,10 @@ avoids that with a single source.
 **Adding it by hand:** copy the URLs from the Built-in tab and add them as a
 custom channels source with stream format **HLS**, the feed's EPG URL as the
 XMLTV guide (optionally, a stream limit equal to your number of tuners).
-Without a feed, `/m3u/capture` (with `/epg.xml`) and `/m3u/capture/gracenote`
-cover every DRM channel; both take the same filters as the regular playlist, for example
-`/m3u/capture?source=paramount&source=pbs`.
+To cover every DRM channel, use the Default feed's
+`/feeds/default/m3u/capture/mixed` with `/feeds/default/epg.xml`; for only some of them,
+make a feed. The older `/m3u/capture` and `/m3u/capture/gracenote` pair still works
+for now, but its Gracenote half is [being retired](gracenote-mixed-guide.md).
 
 **What to expect:**
 
@@ -311,6 +312,9 @@ want, then recreate the container:
 | Intel or AMD instead of NVIDIA | `/dev/dri`, with the NVIDIA settings removed. If `/dev/dri` also lists the NVIDIA card, pass only the other device |
 | One of two Intel or AMD GPUs | Only that device, for example `- /dev/dri/renderD129:/dev/dri/renderD129` |
 
+On Docker Desktop for Windows these lines don't choose an Intel or AMD GPU; see
+[If the PC has more than one GPU](#windows) under Windows instead.
+
 **GPU diagnostics** shows which chip each `renderD` number is, and when it finds
 two GPUs, **Switching GPUs (optional)** gives you the lines to use. If the GPU in
 use works, nothing needs changing. The numbers can change after a hardware
@@ -438,9 +442,29 @@ Capture needs.
   FastChannels then installs a newer graphics driver (Mesa 26) and tests the
   GPU, and the **Encoder** line should say *Using your GPU*. This goes through Microsoft's
   D3D12 video bridge, which has worked with an AMD Ryzen laptop GPU and with
-  an Intel UHD Graphics 770 (Core i5-12500) on Windows 11. If the test fails, Built-in Capture
+  Intel UHD Graphics 770 (Core i5-12500 and i7-12700K) on Windows 11. In one
+  user's tests the UHD 770 topped out at about five 1080p60 encodes at once
+  (encoding only, before Chrome's own load), so four tuners fit but use most of
+  it. If the test fails, Built-in Capture
   carries on with the CPU. Budget about 2–2.5 CPU cores per channel at 720p
   60 fps without the GPU.
+
+  **If the PC has more than one GPU** (for example Intel graphics plus an AMD
+  or NVIDIA card), `/dev/dxg` gives the container all of them, and the encoder
+  uses whichever one Windows lists first. Passing in only one device doesn't
+  change this on Windows. To see which GPU it picked, open **GPU diagnostics**
+  and look at the `vainfo` line: it ends with the GPU's name, for example
+  `Mesa Gallium driver … for D3D12 (Intel(R) UHD Graphics 770)`. To pick
+  another, add part of its name to the FastChannels service and recreate the
+  container:
+
+  ```yaml
+      environment:
+        - MESA_D3D12_DEFAULT_ADAPTER_NAME=Intel
+  ```
+
+  Use `AMD` for an AMD card. (To encode on an NVIDIA card, use the NVIDIA
+  settings above instead.)
 
   **Portainer on Windows:** this is the same compose file, so paste it into
   your stack's **Editor** and click **Update the stack**. Don't also follow the

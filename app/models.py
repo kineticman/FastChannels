@@ -268,6 +268,8 @@ class Channel(db.Model):
     guide_title       = db.Column(db.Text, nullable=True)                     # placeholder-guide programme title, when it differs from the channel name (playlist tvc-guide-title)
     guide_art         = db.Column(db.Text, nullable=True)                     # placeholder-guide programme image (playlist tvc-guide-art)
     guide_block_minutes = db.Column(db.Integer, nullable=True)               # EPG placeholder block size for custom channels (None = 60)
+    guide_extra       = db.Column(db.Integer, nullable=True)                  # playlist channels: which of the playlist's additional guides (1-3) supplies its listings; None = the main guide
+    guide_extra_id    = db.Column(db.Text, nullable=True)                     # that guide's channel id (e.g. Sky NZ "54"); set by user, kept across imports
     is_duplicate      = db.Column(db.Boolean, default=False, nullable=False, server_default=db.text('0'))  # set by user — manual duplicate label (does not disable)
     is_active         = db.Column(db.Boolean, default=True, nullable=False, server_default=db.text('1'))   # set by scraper — channel exists upstream
     is_enabled        = db.Column(db.Boolean, default=True, nullable=False, server_default=db.text('1'))   # set by user or auto-disable — include in M3U/EPG
@@ -362,6 +364,8 @@ class Channel(db.Model):
             'page_url':          self.page_url,
             'redetect_on_play':  bool(self.redetect_on_play),
             'guide_block_minutes': self.guide_block_minutes,
+            'guide_extra':     self.guide_extra,
+            'guide_extra_id':  self.guide_extra_id,
             'last_seen_at':     self.last_seen_at.isoformat() if self.last_seen_at else None,
             'retire_at':       self.retire_at.isoformat() if self.retire_at else None,
             'delete_at':       self.delete_at.isoformat() if self.delete_at else None,
@@ -560,6 +564,7 @@ class AppSettings(db.Model):
     ah4c_capture_fallover         = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # play_auto: send a tune to Built-in Capture when every ah4c tuner is busy (app/ah4c_routing.py)
     external_player_enabled       = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))  # Bridge → External tuners: /api/external-player/v1 for tuners like APITuner (app/routes/external_player.py)
     external_player_token         = db.Column(db.Text, nullable=True)  # bearer token for that API, generated when it's turned on; FC_EXTERNAL_PLAYER_TOKEN overrides it
+    external_player_feed_slug     = db.Column(db.String(64), nullable=True)  # NULL includes all eligible channels
     adbtuner_enabled              = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))  # Bridge → ADBTuner: ADBTuner manages the devices and encoders and calls /play/fc-player/...?adb= (app/adbtuner.py)
     adbtuner_url                  = db.Column(db.Text, nullable=True)  # ADBTuner's base URL, e.g. http://192.168.1.30:7968
     adbtuner_api_key              = db.Column(db.Text, nullable=True)  # ADBTuner's API key (x-api-key), only needed when its authentication is on

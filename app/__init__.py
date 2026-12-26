@@ -8,7 +8,7 @@ from .extensions import db
 from .config import Config, VERSION
 from . import logfile
 from .schema import ensure_runtime_schema
-from .models import AppSettings, Channel
+from .models import AppSettings, Channel, Source
 from .timezone_utils import format_datetime, write_timezone_cache
 from .version_check import get_version_status
 
@@ -140,8 +140,8 @@ def create_app(config_class=Config):
         settings = AppSettings.get()
         try:
             pending_review_count = channels_for_ui(
-                Channel.query
-                .filter(Channel.review_state == 'pending')
+                Channel.query.join(Source)
+                .filter(Channel.review_state == 'pending', Source.is_enabled == True)
             ).count()
         except Exception:
             # Never let a count query break page rendering (e.g. mid-migration).

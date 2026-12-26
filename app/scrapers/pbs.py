@@ -422,7 +422,16 @@ class PBSScraper(BaseScraper):
             today = self._local_date(now_utc, timezone_name)
             for day_offset in range(2):
                 date_str = (today + timedelta(days=day_offset)).isoformat()
-                for channel in self._schedule_channels(station_id, date_str, timezone_name):
+                # PBS answers 500 for some station/day pairs (2026-12-18: one
+                # station's today 500, its tomorrow 200). Skip that day rather
+                # than lose the guide for every PBS station.
+                try:
+                    schedule = self._schedule_channels(station_id, date_str, timezone_name)
+                except Exception as exc:
+                    logger.warning("[%s] schedule %s %s skipped: %s",
+                                   self.source_name, station_id, date_str, exc)
+                    continue
+                for channel in schedule:
                     feed_cid = channel.get("feed_cid")
                     if feed_cid not in feed_cids:
                         continue

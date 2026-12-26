@@ -89,6 +89,8 @@ _EVENT_GRACE = timedelta(hours=1)
 # 120-minute refresh or the channel retires before it is looked at again.
 _LIVE_EXTENSION = timedelta(minutes=90)
 _MAX_EVENT_PAGES = 10
+# An event the plan excludes is looked at again after this, in case of an upgrade.
+_EVENT_ACCESS_RECHECK = 6 * 3600
 _SITE_TZ = ZoneInfo('America/New_York')   # the listing's "(ET)"
 # beIN publishes no end time. Its soccer replays run 2h07 to 2h52 (3h19 for a cup
 # tie), a few minutes of that before the listed start; too long beats a cut recording.
@@ -156,6 +158,13 @@ def parse_events(page: str, now: datetime) -> list[dict]:
             'art': html.unescape(art.group(1)) if art else None,
         })
     return events
+
+
+def _player_url(page: str) -> str | None:
+    """The player URL on a channel or event page; it carries an
+    auth-user-token only when this sign-in may watch."""
+    m = re.search(r'embed_url:\s*"([^"]+)"', page)
+    return html.unescape(m.group(1)) if m else None
 
 
 def _event_name(event: dict) -> str:
@@ -394,7 +403,66 @@ class BeinConnectScraper(BaseScraper):
         if unread:
             logger.warning('[bein_connect] no start time for %d listed events', len(unread))
             self.kept_channel_ids = frozenset(unread)
-        return sorted(out, key=lambda e: (e[1], e[0]['slug']))
+        return sorted(self._watchable(out), key=lambda e: (e[1], e[0]['slug']))
+
+    def _watchable(self, events: list[tuple[dict, datetime, datetime]]) -> list[tuple[dict, datetime, datetime]]:
+        """The events this account can watch. The public listing shows every
+        event, and signed in it still marks none, so each event's own page is
+        asked; an event it can't answer for is kept."""
+        if not events:
+            return events
+        try:
+            cookie = self._session_cookie()
+            key, _ = self._login_key()
+        except Exception as exc:  # noqa: BLE001
+            logger.info('[bein_connect] could not check which events this account can watch: %s', exc)
+            return events
+        saved = self.cache.get('bein_event_access') or {}
+        known = dict(saved.get('events') or {}) if saved.get('key') == key else {}
+        now = time.time()
+        keep, dropped, unknown, throttled = [], 0, 0, False
+        for event, start, end in events:
+            slug = event['slug']
+            hit = known.get(slug)
+            if hit and (hit['ok'] or now - hit['at'] < _EVENT_ACCESS_RECHECK):
+                ok = hit['ok']
+            else:
+                # Once beIN says slow down, the rest wait for the next scrape.
+                ok = None if throttled else self._event_access(slug, cookie)
+                if ok == 'throttled':
+                    throttled, ok = True, None
+                if ok is None:
+                    unknown += 1
+                else:
+                    known[slug] = {'ok': ok, 'at': int(now), 'until': int(end.timestamp())}
+            if ok is False:
+                dropped += 1
+                continue
+            keep.append((event, start, end))
+        known = {k: v for k, v in known.items() if v['until'] > now}
+        self._update_cache('bein_event_access', {'key': key, 'events': known})
+        if dropped:
+            logger.info('[bein_connect] left out %d events this account cannot watch', dropped)
+        if unknown:
+            logger.warning('[bein_connect] could not check %d events; they are kept', unknown)
+        return keep
+
+    def _event_access(self, slug: str, cookie: str) -> bool | str | None:
+        """Whether this sign-in gets a player for the event; None if the page
+        didn't answer signed in, 'throttled' on HTTP 429."""
+        try:
+            r = requests.get(f'{SITE}/events/{slug}', timeout=30, cookies={'_session': cookie},
+                             headers={'User-Agent': UA, 'Accept': _HTML_ACCEPT})
+            if r.status_code == 429:
+                return 'throttled'
+            r.raise_for_status()
+        except requests.RequestException:
+            return None
+        body = re.search(r'<body\b[^>]*\bclass="([^"]*)"', r.text)
+        if not body or 'logged-in' not in body.group(1).split():
+            return None
+        player = _player_url(r.text)
+        return None if player is None else 'auth-user-token' in player
 
     def fetch_epg(self, channels: list[ChannelData], **kwargs) -> list[ProgramData]:
         from ..guide_cache import station_programs
@@ -449,7 +517,7 @@ class BeinConnectScraper(BaseScraper):
         auth = ((account.config or {}).get('bein_mvpd_auth') or {}) if account else {}
         if not (auth.get('body') or {}).get('deviceId'):
             raise self._sign_in_needed(
-                'beIN: not signed in yet — use "Sign in" for beIN under Settings → TV Everywhere.')
+                'beIN: not signed in yet — sign in from its card on the Sources page.')
         # `code` is Adobe's short-lived registration code, only good while the
         # sign-in is pending; once it lapses beIN answers HTTP 400 with it.
         body = {k: v for k, v in auth['body'].items() if k != 'code'}
@@ -551,10 +619,9 @@ class BeinConnectScraper(BaseScraper):
         r = requests.get(f'{SITE}/events/{slug}', timeout=30, cookies={'_session': cookie},
                          headers={'User-Agent': UA, 'Accept': _HTML_ACCEPT})
         r.raise_for_status()
-        m = re.search(r'embed_url:\s*"([^"]+)"', r.text)
-        if not m:
+        url = _player_url(r.text)
+        if url is None:
             raise RuntimeError(f'beIN: no player on the {slug} page')
-        url = html.unescape(m.group(1))
         return url if 'auth-user-token' in url else None
 
     def _stream_from_embed(self, embed_url: str) -> str:

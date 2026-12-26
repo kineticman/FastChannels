@@ -370,6 +370,7 @@ def event_matches_filter(event: dict, config: dict) -> bool:
 
 
 class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
+    _LISTING_ENVELOPES = False   # _ensure_live_action() renews them
     source_name = 'amazon_sports'
     added_in = '5.9.0'
     advanced = True
@@ -416,7 +417,7 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
     # ── discovery ──
 
     def _candidates(self) -> dict[str, dict]:
-        response = self.get(self.SPORTS_URL)
+        response = self._get_page(self.SPORTS_URL)
         if not response or response.status_code != 200:
             raise RuntimeError('Amazon sports page unavailable')
         debug = debug_logging_enabled('FC_AMAZON_SPORTS_DEBUG')
@@ -509,15 +510,24 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
                 query = {**params, 'paginationTargetId': target, 'serviceToken': token,
                          'startIndex': index,
                          'journeyIngressContext': container.get('journeyIngressContext', '')}
-                # Amazon now and then answers a page with no entities but more
-                # to come; the same request moments later is complete. One
-                # stall outlasted 3s of retries, so back off for up to 15s.
+                # Amazon now and then answers a page short (fewer than
+                # pageSize) yet with more to come: it has dropped events from
+                # the middle of the list, and the next page then starts past
+                # the true end and comes back empty. The same request moments
+                # later is complete (probed test 2026-12-21: 3 of 8 identical
+                # requests came back 88 of 90, always missing the same two
+                # NBA League Pass games). A good page either fills pageSize
+                # or says the list is over. One stall outlasted 3s of
+                # retries, so back off for up to 15s, keeping the fullest
+                # answer.
+                best = None
                 for attempt in range(5):
                     if attempt:
-                        logger.info('[amazon-sports] empty page at %s index %d; retry %d',
+                        logger.info('[amazon-sports] %s page at %s index %d; retry %d',
+                                    'short' if best['entities'] else 'empty',
                                     container.get('title') or target, index, attempt)
                         time.sleep(2 ** (attempt - 1))
-                    page = self.get(self.PAGINATE_URL, params=query, headers=headers)
+                    page = self._get_page(self.PAGINATE_URL, params=query, headers=headers)
                     if not page or page.status_code != 200:
                         raise RuntimeError('Amazon sports pagination failed; refusing a partial scrape')
                     try:
@@ -527,7 +537,8 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
                     entities = data.get('entities')
                     if not isinstance(entities, list):
                         raise RuntimeError('Amazon sports pagination changed shape')
-                    if debug and (attempt or not entities):
+                    complete = len(entities) >= query['pageSize'] or not data.get('hasMoreItems')
+                    if debug and (attempt or not complete):
                         # What Amazon says about an empty page, and whether a
                         # retry brought back anything not already listed.
                         new_events = sum(1 for e in entities if e.get('entityType') == 'EVENT'
@@ -537,11 +548,18 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
                                     title, index, attempt, len(entities), new_events, data.get('hasMoreItems'),
                                     data.get('startIndex'), container.get('estimatedTotal'), len(listed),
                                     json.dumps(data.get('metadata'))[:600])
-                    if entities or not data.get('hasMoreItems'):
+                    # Keep every event any try listed; page on from the
+                    # complete answer, or failing that the fullest one.
+                    add_entities(entities)
+                    note(entities)
+                    if best is None or complete or len(entities) > len(best['entities']):
+                        best = data
+                    if complete:
                         break
-                add_entities(entities)
-                note(entities)
-                steps.append(f"@{index}:{len(entities)}{'+' if data.get('hasMoreItems') else '.'}")
+                data = best
+                entities = data['entities']
+                steps.append(f"@{index}:{len(entities)}{'+' if data.get('hasMoreItems') else '.'}"
+                             f"{f'(retry {attempt})' if attempt else ''}")
                 if not entities and (data.get('hasMoreItems') or short_page):
                     # A short page that promised more, then nothing: the list is
                     # over, but Amazon left out events it still counted (compared
@@ -695,11 +713,12 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
         # this source's own.
         own_envelopes = self._channel_pe
         try:
-            page = self.get(self.LIVE_TV_URL)
-            if not page:
+            html = self._live_tv_html()
+            if not html:
+                self._listing_cut_short = True
                 return {}
-            stations = self._extract_initial_stations(page.text)
-            seed = self._extract_pagination_seed(page.text)
+            stations = self._extract_initial_stations(html)
+            seed = self._extract_pagination_seed(html)
             if seed:
                 for station in self._paginate_stations(seed).values():
                     station_id = self._station_id(station)
@@ -1028,7 +1047,9 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
         # One with events left out can't: their channels stay, and so does what
         # playback reads about them, until a soon rescrape lists them again.
         self.hide_missing_event_channels = not self._listing_gap
-        self.retry_soon = self._listing_gap
+        # Without every station's schedule, an event that is a slot on one of
+        # them can't be matched to it: also worth another try soon.
+        self.retry_soon = self._listing_gap or self._listing_cut_short
         kept_ids = set()
         if self._listing_gap:
             group_ids = {**previous_ids, **group_ids}

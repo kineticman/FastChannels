@@ -11,22 +11,22 @@ WordPress proxies the broadcast list:
 Playback is the broadcast's VMAP (vcloud.hudl.com/api/broadcast/vmap/<id>):
 its <Content type="live" streaming="true"> is a clear HLS URL, no sign-in.
 
-Published, available broadcasts are carried regardless of require_login.
+Only free broadcasts (require_login "no", published, available) are carried:
+pay-per-view games (postseason) are skipped when listing and refused at play
+time after re-checking NSN's record, since their VMAP hands out a URL too.
 """
 from __future__ import annotations
 
 import re
 import time
-import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
 from ..sports import normalize_sport
+from . import hudl_vcloud
 from .base import BaseScraper, ChannelData, ProgramData, StreamDeadError, EVENT_CHANNEL_TAG
 
 SITE = 'https://www.nsnsports.net'
 AJAX = f'{SITE}/ajax.php'
-VMAP = 'https://vcloud.hudl.com/api/broadcast/vmap/{}'
-EMBED = 'https://vcloud.hudl.com/broadcast/embed/{}'
 _UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
        '(KHTML, like Gecko) Chrome/140.0 Safari/537.36')
 
@@ -51,8 +51,8 @@ def _headers() -> dict:
 
 
 def is_available(b: dict) -> bool:
-    """Published and available, regardless of payment or login requirements."""
-    return b.get('available') is not False and not b.get('hidden')
+    """Free with no sign-in, published and available (hudl_vcloud.is_free)."""
+    return hudl_vcloud.is_free(b)
 
 
 def sport_and_gender(b: dict) -> tuple[str | None, str | None]:
@@ -377,19 +377,5 @@ class NSNScraper(BaseScraper):
         if not b:
             raise StreamDeadError('NSN: broadcast not found')
         if not is_available(b):
-            raise StreamDeadError('NSN: broadcast is unavailable')
-        r = self.session.get(VMAP.format(bid), timeout=20,
-                             headers={'User-Agent': _UA, 'Referer': EMBED.format(bid)})
-        r.raise_for_status()
-        try:
-            root = ET.fromstring(r.text)
-        except ET.ParseError as exc:
-            raise RuntimeError(f'NSN: unreadable player config ({exc})') from exc
-        for content in root.iter('Content'):
-            url = (content.text or '').strip()
-            if content.get('type') == 'live' and content.get('streaming') == 'true' and '.m3u8' in url:
-                return url
-        status = (b.get('status') or 'Upcoming')
-        if status.lower() == 'archived':
-            raise StreamDeadError('NSN broadcast has ended')
-        raise RuntimeError(f'NSN: no live stream yet ({status})')
+            raise StreamDeadError('NSN: broadcast is pay-per-view or unavailable')
+        return hudl_vcloud.live_url(self.session, bid, 'NSN', status=b.get('status'))

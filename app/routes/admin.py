@@ -6,7 +6,7 @@ import re
 import unicodedata
 from urllib.parse import urlsplit
 from types import SimpleNamespace
-from flask import Blueprint, current_app, jsonify, render_template, request
+from flask import Blueprint, abort, current_app, jsonify, render_template, request
 from sqlalchemy import select, case, func, or_
 from sqlalchemy.orm import load_only, defer
 from ..extensions import db
@@ -78,10 +78,17 @@ def _soft_duplicate_name(name: str) -> str:
     return s
 
 
+def _source_on_clause():
+    """Channels whose source is switched on. Playlists and Custom Channels keep
+    their channels while off, so the admin lists leave those out unless that
+    source is asked for by name."""
+    return Channel.source_id.in_(select(Source.id).where(Source.is_enabled == True))
+
+
 def _duplicate_name_sets() -> tuple[set[str], set[str], set[int]]:
     name_rows = (
         db.session.query(Channel.name, Channel.source_id, Channel.country)
-        .filter(Channel.name != None, Channel.name != '')
+        .filter(Channel.name != None, Channel.name != '', _source_on_clause())
         .all()
     )
     # strict_by_key → list of (name, source_id, country) tuples
@@ -130,7 +137,7 @@ def _duplicate_name_sets() -> tuple[set[str], set[str], set[int]]:
     # multiple sources but with different names (missed by name normalizers).
     gn_rows = (
         db.session.query(Channel.id, Channel.name, Channel.gracenote_id, Channel.source_id)
-        .filter(Channel.gracenote_id != None, Channel.gracenote_id != '')
+        .filter(Channel.gracenote_id != None, Channel.gracenote_id != '', _source_on_clause())
         .all()
     )
     gn_by_id: dict[str, list] = defaultdict(list)
@@ -331,28 +338,30 @@ def _category_clause(values):
 
 
 def _network_clause(source_name, network):
-    """SQLAlchemy filter for one Free Networks network, or None.
+    """SQLAlchemy filter for one network of Free Networks or Free Events, or None.
 
-    Free Networks bundles dozens of networks under one source; its channel IDs
-    are "<network>.<id>", so a network is a prefix match on source_channel_id.
+    Both bundle many networks under one source; their channel IDs are
+    "<network>.<id>", so a network is a prefix match on source_channel_id.
     Ignored for any other source, so a leftover ?network= never empties a view.
     Shared by the Channels and Guide pages and the bulk API.
     """
-    if source_name != 'free_networks' or not network:
+    if source_name not in folded_sources.NETWORK_HOSTS or not network:
         return None
     return Channel.source_channel_id.startswith(f'{network}.', autoescape=True)
 
 
-def _network_facets(source_channel_ids):
-    """(key, name, count) per Free Networks network present in the given
-    source_channel_ids, sorted by name."""
-    from ..scrapers.free_networks import NETWORKS
+def _network_facets(source_name, source_channel_ids):
+    """(key, name, count) per network of a Free Networks / Free Events source
+    present in the given source_channel_ids, sorted by name."""
+    if source_name not in folded_sources.NETWORK_HOSTS:
+        return []
+    names = folded_sources.network_display_names(source_name)
     counts = {}
     for scid in source_channel_ids:
         key = (scid or '').split('.', 1)[0]
         counts[key] = counts.get(key, 0) + 1
     return sorted(
-        ((n.key, n.name, counts[n.key]) for n in NETWORKS if n.key in counts),
+        ((key, names[key], n) for key, n in counts.items() if key in names),
         key=lambda n: n[1].lower(),
     )
 
@@ -628,7 +637,7 @@ def _humanize_until(dt, now):
 
 
 def _source_status_line(s, *, cfg_status, epg, cfm, retired, mix, now, tz_name, bridge_ready=True, fill=None,
-                        signed_in=None):
+                        signed_in=None, capture_refused=False):
     """The one line under a source: the most important thing about it right
     now, worst first, and a hover title with the detail. state is the dot's
     colour: ok | warn | error | setup | pending | info."""
@@ -654,6 +663,12 @@ def _source_status_line(s, *, cfg_status, epg, cfm, retired, mix, now, tz_name, 
                     'link': ('/admin/settings#settings-section-tve', 'Sign in →')}
         return {'state': 'warn', 'text': 'Not included in your TV plan — no channel here can play',
                 'title': 'Every channel answered "not authorized" for the signed-in account.'}
+    if mix['kind'] == 'drm' and not bridge_ready and capture_refused:
+        return {'state': 'warn',
+                'text': f"Can't play yet: {s.ui_name} refuses Built-in Capture, and no other DRM bridge is set up",
+                'title': f"{s.ui_name}'s license server refuses Linux Chrome, which Built-in Capture runs. "
+                         'Its channels play through FastChannels Player, PrismCast or Charon.',
+                'link': ('/admin/bridge', 'Set up the Bridge →')}
     if mix['kind'] == 'drm' and not bridge_ready:
         return {'state': 'warn', 'text': 'Can\'t play yet: every channel here is DRM and no DRM bridge is set up',
                 'title': 'DRM channels play only through a DRM bridge (FastChannels Player or PrismCast).',
@@ -985,9 +1000,12 @@ def sources():
 
     source_mix = _source_channel_mix(sources_list, all_scrapers)
     # Whether a DRM channel on each DRM-carrying source can play right now.
-    from ..drm_bridge import drm_bridge_mode_for
+    from ..drm_bridge import capture_refused_only, drm_bridge_mode_for
     bridge_ready = {s.id: drm_bridge_mode_for(s.name) for s in sources_list
                     if source_mix[s.id]['kind'] != 'clear'}
+    # DRM sources with no bridge only because Built-in Capture is refused (Peacock).
+    capture_refused = {s.id for s in sources_list
+                       if bridge_ready.get(s.id) is False and capture_refused_only(s.name)}
     _tz_name = AppSettings.get().effective_timezone_name()
     _epg_meta = _epg_freshness_meta(sources_list, _now)
     _epg_fill = dict(
@@ -1012,13 +1030,16 @@ def sources():
             s, cfg_status=source_config_status.get(s.id), epg=_epg_meta.get(s.id),
             cfm=channel_fetch_meta.get(s.id), retired=source_retired.get(s.id),
             mix=source_mix[s.id], now=_now, tz_name=_tz_name, bridge_ready=bridge_ready.get(s.id, True),
-            fill=_epg_fill.get(s.id), signed_in=_tve_signed_in.get(s.name))
+            fill=_epg_fill.get(s.id), signed_in=_tve_signed_in.get(s.name),
+            capture_refused=s.id in capture_refused)
         for s in sources_list if s.is_enabled and s.name != 'custom'
     }
 
     from ..scrapers.category_utils import CANONICAL_CATEGORIES
     _app_settings = AppSettings.get()
+    playlist_cards = {s.id: _playlist_card(s) for s in sources_list if s.name.startswith('m3u_')}
     return render_template('admin/sources.html',
+                           playlist_cards=playlist_cards,
                            sources=sources_list,
                            hidden_source_count=hidden_source_count,
                            advanced_sources={name: cls.is_advanced() for name, cls in all_scrapers.items()},
@@ -1032,6 +1053,7 @@ def sources():
                            source_categories=source_categories,
                            source_mix=source_mix,
                            bridge_ready=bridge_ready,
+                           capture_refused=capture_refused,
                            source_status=source_status,
                            issue_count=sum(1 for st in source_status.values() if st['state'] in ('error', 'warn', 'setup')),
                            source_category_labels=_SOURCE_CATEGORY_LABELS,
@@ -1047,6 +1069,81 @@ def sources():
                            canonical_categories=CANONICAL_CATEGORIES,
                            category_counts=category_counts,
                            category_on_counts=category_on_counts)
+
+
+def _playlist_card(source) -> dict:
+    """What a custom playlist's panel on the Sources page says about it, from
+    its config and its last import: hosts only, never a URL (playlist URLs
+    carry keys)."""
+    from ..config_store import load_source_cache_key
+    from ..guide_match import guide_label
+    from ..scrapers.playlist import SNAPSHOT_CACHE_KEY
+    cfg = source.config or {}
+    try:
+        snap = load_source_cache_key(source.id, SNAPSHOT_CACHE_KEY) or {}
+    except Exception:  # noqa: BLE001 — a summary must never break the page
+        snap = {}
+    groups = [g.get('name') for g in snap.get('groups') or [] if isinstance(g, dict)]
+    include = [g for g in cfg.get('groups_include') or [] if isinstance(g, str)]
+    lifecycle = cfg.get('group_lifecycle') if isinstance(cfg.get('group_lifecycle'), dict) else {}
+    events = {name.casefold(): p for name, p in lifecycle.items()
+              if isinstance(name, str) and isinstance(p, dict) and p.get('type') == 'event'}
+    limits = sorted({p.get('delete_after_misses') for p in events.values()
+                     if isinstance(p.get('delete_after_misses'), int)})
+    # Event groups come and go with their fixtures: how many are in the
+    # playlist now, and how many have a rule saved for when they're back.
+    events_now = sum(1 for g in groups if isinstance(g, str) and g.casefold() in events)
+    return {
+        'playlist': guide_label(cfg.get('m3u_url') or '') or None,
+        'guide': guide_label(cfg.get('epg_url') or '') or None,
+        'extras': [guide_label(u) for u in cfg.get('extra_epg_urls') or [] if isinstance(u, str) and u.strip()],
+        'channels': snap.get('channel_count'),
+        'groups': len(groups),
+        'groups_on': len(include) if include else len(groups),
+        'event_groups': len(events),
+        'events_now': events_now if groups else None,
+        'event_limits': limits,
+        'placeholders': bool(cfg.get('fill_missing_epg', True)),
+        'language': (cfg.get('default_language') or 'en'),
+        'country': (cfg.get('default_country') or 'US'),
+    }
+
+
+def _no_epg_ids(page_channels) -> set:
+    """Enabled, active channels on this page with nothing in the guide from
+    now on: the same rule as the EPG Coverage filter's "No EPG"."""
+    ids = [ch.id for ch in page_channels if ch.is_enabled and ch.is_active]
+    if not ids:
+        return set()
+    now = datetime.now(timezone.utc)
+    listed = {cid for (cid,) in db.session.query(Program.channel_id)
+              .filter(Program.channel_id.in_(ids), Program.end_time > now).distinct()}
+    return set(ids) - listed
+
+
+def _guide_chips(page_channels) -> dict:
+    """{channel id: chip} for channels on this page that take their listings
+    from one of their playlist's additional guides (app/guide_match.py)."""
+    from ..guide_match import find_channel, playlist_guides
+    chips, guides_by_source = {}, {}
+    for ch in page_channels:
+        if ch.guide_extra is None:
+            continue
+        if ch.source_id not in guides_by_source:
+            guides_by_source[ch.source_id] = playlist_guides(ch.source)
+        guides = guides_by_source[ch.source_id]
+        guide = next((g for g in guides if g['index'] == ch.guide_extra), None)
+        entry = find_channel(guides, ch.guide_extra, ch.guide_extra_id)
+        chips[ch.id] = {
+            'main': ch.guide_extra == 0,
+            'own_id': ch.guide_key or '',
+            'label': guide['label'] if guide else ('playlist guide' if ch.guide_extra == 0
+                                                   else f'guide {ch.guide_extra}'),
+            'name': (entry or {}).get('name') or ch.guide_extra_id,
+            'id': ch.guide_extra_id,
+            'missing': bool(guide and guide['channels'] is not None and not (entry and entry.get('programmes'))),
+        }
+    return chips
 
 
 @admin_bp.route('/channels')
@@ -1065,6 +1162,7 @@ def channels():
         drm_filter = ''
     gracenote_filter = request.args.get('gracenote', '')
     gracenote_mode_filter = request.args.get('gracenote_mode', '')
+    guide_filter     = request.args.get('guide', '')
     language_filter  = request.args.get('language', '')
     country_filter   = request.args.get('country', '')
     sport_filter     = request.args.get('sport', '')
@@ -1082,6 +1180,9 @@ def channels():
     all_duplicate_names = exact_duplicate_names | possible_duplicate_names
 
     q = channels_for_ui(Channel.query.join(Source))
+    # Same rule in _apply_channel_filters, for the bulk actions.
+    if not source_filter:
+        q = q.filter(_source_on_clause())
 
     selected_feed = None
     if feed_filter == '__none__':
@@ -1164,6 +1265,9 @@ def channels():
                 Channel.gracenote_id != '',
             ),
         )))
+
+    if guide_filter == 'extra':
+        q = q.filter(Channel.guide_extra != None)
 
     if source_filter:
         q = q.filter(Source.name == source_filter)
@@ -1333,9 +1437,10 @@ def channels():
         sports.append((UNKNOWN_SPORT, unknown_events))
 
     networks = []
-    if source_filter == 'free_networks':
+    if source_filter in folded_sources.NETWORK_HOSTS:
         networks = _network_facets(
-            scid for (scid,) in q_before_network.with_entities(Channel.source_channel_id)
+            source_filter,
+            (scid for (scid,) in q_before_network.with_entities(Channel.source_channel_id)),
         )
 
     page_names = {(ch.name or '').strip() for ch in channels.items if (ch.name or '').strip()}
@@ -1384,6 +1489,7 @@ def channels():
         'enabled': enabled_filter, 'review': review_filter, 'presence': presence_filter, 'chnum': chnum_filter, 'drm': drm_filter,
         'language': language_filter, 'country': country_filter, 'sport': sport_filter,
         'gracenote': gracenote_filter, 'gracenote_mode': gracenote_mode_filter,
+        'guide': guide_filter,
         'category': category_filter, 'duplicates': duplicates_filter,
         'new': new_filter,
         'epg': epg_filter,
@@ -1404,6 +1510,9 @@ def channels():
                            presence_filter=presence_filter,
                            gracenote_filter=gracenote_filter,
                            gracenote_mode_filter=gracenote_mode_filter,
+                           guide_filter=guide_filter,
+                           guide_chips=_guide_chips(channels.items),
+                           no_epg_ids=_no_epg_ids(channels.items),
                            language_filter=language_filter, languages=languages,
                            en_count=en_count, non_en_count=non_en_count,
                            country_filter=country_filter, countries=countries,
@@ -1496,6 +1605,8 @@ def guide():
         .filter(Channel.is_active == True, Channel.category != None)
     )
     cat_count_q = channels_for_ui(cat_count_q)
+    if not source_id:
+        cat_count_q = cat_count_q.filter(_source_on_clause())
     if state == 'enabled':
         cat_count_q = cat_count_q.filter(Channel.is_enabled == True)
     elif state == 'disabled':
@@ -1504,12 +1615,12 @@ def guide():
         cat_count_q = cat_count_q.filter(event_clause)
     categories = cat_count_q.group_by(Channel.category).order_by(Channel.category).all()
 
-    # Free Networks: a second dropdown narrows the guide to one network.
+    # Free Networks / Free Events: a second dropdown narrows the guide to one network.
     network  = request.args.get('network', type=str, default='').strip()
     networks = []
     selected_source = next((s for s in sources if s.id == source_id), None) if source_id else None
     source_name = selected_source.name if selected_source else None
-    if source_name == 'free_networks':
+    if source_name in folded_sources.NETWORK_HOSTS:
         net_q = (
             db.session.query(Channel.source_channel_id)
             .filter(Channel.source_id == source_id, Channel.is_active == True)
@@ -1518,7 +1629,7 @@ def guide():
             net_q = net_q.filter(Channel.is_enabled == True)
         elif state == 'disabled':
             net_q = net_q.filter(Channel.is_enabled == False)
-        networks = _network_facets(scid for (scid,) in net_q)
+        networks = _network_facets(source_name, (scid for (scid,) in net_q))
     else:
         network = ''
 
@@ -1527,6 +1638,8 @@ def guide():
         Channel.is_enabled, Channel.tags,  # tags: is_event_channel() in the template
     )).filter(Channel.is_active == True)
     q = channels_for_ui(q)
+    if not source_id:
+        q = q.filter(_source_on_clause())
     if state == 'enabled':
         q = q.filter(Channel.is_enabled == True)
     elif state == 'disabled':
@@ -1812,8 +1925,8 @@ def channels_chnum_map():
 def feeds():
     app_settings = AppSettings.get()
     sources    = Source.query.filter_by(is_enabled=True).order_by(func.lower(Source.display_name)).all()
-    # Free Networks' networks are picked in their own panel (fn_networks), by
-    # feed name "free_networks:<key>"; a folded source's old name still means
+    # Free Networks' and Free Events' networks are picked in their own panels
+    # (net_panels), by feed name "<host>:<key>"; a folded source's old name still means
     # its network (app/folded_sources.py). The source order keeps the folded
     # names it always offered.
     order_sources = sources
@@ -1832,9 +1945,9 @@ def feeds():
     def _tally(display, epg_only=False):
         return {'display': display, 'epg_only': bool(epg_only), 'eligible': 0, 'disabled': 0, 'total': 0}
     source_counts = {s.name: _tally(s.display_name or s.name, s.epg_only) for s in sources}
-    net_names = {}
-    if folded_sources.HOST in source_counts:
-        net_names = folded_sources.network_display_names()
+    # host source -> {network key: display name}, for enabled hosts only.
+    net_names = {host: folded_sources.network_display_names(host)
+                 for host in folded_sources.NETWORK_HOSTS if host in source_counts}
     _cnt_rows = db.session.query(
         Source.name, Channel.source_channel_id, Channel.is_active, Channel.is_enabled, Channel.stream_url != None,
         Channel.requires_drm_bridge,
@@ -1843,11 +1956,11 @@ def feeds():
     show_drm = ui_context()['show_drm']
     for name, scid, active, enabled, has_url, bridge in _cnt_rows:
         entries = []
-        net = folded_sources.network_of(name, scid) if net_names else None
+        net = folded_sources.network_of(name, scid) if name in net_names else None
         if net:
-            key = folded_sources.network_feed_name(net)
+            key = folded_sources.network_feed_name(net, name)
             if key not in source_counts:
-                source_counts[key] = _tally(net_names.get(net, net))
+                source_counts[key] = _tally(net_names[name].get(net, net))
             entries.append(source_counts[key])
         if name in source_counts:
             entries.append(source_counts[name])
@@ -1858,27 +1971,34 @@ def feeds():
                     entry['eligible'] += 1
                 else:
                     entry['disabled'] += 1
-    # The networks panel lists networks with channels here, plus any a saved
-    # feed names (under either spelling), so that selection stays visible.
-    # The folded networks are always listed: "free_networks" doesn't cover
-    # them, so a feed holds each by name, and one with no channels today
+    # Each host's networks panel lists networks with channels here, plus any a
+    # saved feed names (under either spelling), so that selection stays visible.
+    # Free Networks' folded networks are always listed: "free_networks" doesn't
+    # cover them, so a feed holds each by name, and one with no channels today
     # must still be saved as ticked or left out for when its channels return.
-    fn_networks = []
-    if net_names:
-        saved = {folded_sources.feed_network(n) for f in feeds
-                 for key in ('sources', 'exclude_sources')
-                 for n in ((f.filters or {}).get(key) or [])} - {None}
-        keys = {folded_sources.feed_network(k) for k, v in source_counts.items()
-                if folded_sources.feed_network(k) and v['total']} | saved | set(folded_sources.FOLDED)
+    saved_picks = {folded_sources.feed_pick(n) for f in feeds
+                   for key in ('sources', 'exclude_sources')
+                   for n in ((f.filters or {}).get(key) or [])} - {None}
+    net_panels = {}
+    for host, names in net_names.items():
+        keys = {k for h, k in (folded_sources.feed_pick(name) or (None, None)
+                               for name, v in source_counts.items() if v['total']) if h == host}
+        keys |= {k for h, k in saved_picks if h == host}
+        if host == folded_sources.HOST:
+            keys |= set(folded_sources.FOLDED)
+        panel = []
         for net in keys:
-            key = folded_sources.network_feed_name(net)
-            source_counts.setdefault(key, _tally(net_names.get(net, net)))
-            fn_networks.append({'key': key, 'net': net, 'display': source_counts[key]['display'],
-                                'eligible': source_counts[key]['eligible']})
-        fn_networks.sort(key=lambda n: n['display'].casefold())
+            key = folded_sources.network_feed_name(net, host)
+            source_counts.setdefault(key, _tally(names.get(net, net)))
+            panel.append({'key': key, 'net': net, 'display': source_counts[key]['display'],
+                          'eligible': source_counts[key]['eligible']})
+        panel.sort(key=lambda n: n['display'].casefold())
+        if panel:
+            net_panels[host] = panel
     # Feed cards show a network pick by its name, under either spelling.
-    source_labels = {k: f"FN · {v['display']}" for k, v in source_counts.items()
-                     if folded_sources.feed_network(k)}
+    _short = {folded_sources.HOST: 'FN', 'free_events': 'FE'}
+    source_labels = {k: f"{_short[pick[0]]} · {v['display']}" for k, v in source_counts.items()
+                     if (pick := folded_sources.feed_pick(k))}
     source_labels.update({k: source_labels.get(folded_sources.network_feed_name(k), k)
                           for k in folded_sources.FOLDED})
     cats = db.session.query(Channel.category)\
@@ -1932,8 +2052,9 @@ def feeds():
     }
     return render_template('admin/feeds.html',
                            feeds=feeds, sources=sources, order_sources=order_sources,
-                           fn_networks=fn_networks, source_labels=source_labels,
+                           net_panels=net_panels, source_labels=source_labels,
                            folded_networks=sorted(folded_sources.FOLDED),
+                           net_hosts=list(folded_sources.NETWORK_HOSTS),
                            categories=categories, languages=languages, countries=countries,
                            sports=sports,
                            base_url=base_url,
@@ -2161,7 +2282,7 @@ def _bridge_coverage(methods: list[dict]) -> dict:
 @admin_bp.route('/settings')
 def settings():
     app_settings = AppSettings.get()
-    from ..xml_cache import native_output_activity
+    from ..xml_cache import gracenote_playlist_requests, native_output_activity
     request_base_url = request.host_url.rstrip('/')
     settings_needs_config = []
     _eff_url, _url_source, _url_needs_config = public_base_url_config(app_settings)
@@ -2215,6 +2336,7 @@ def settings():
                            gracenote_auto_fill=app_settings.gracenote_auto_fill if app_settings.gracenote_auto_fill is not None else True,
                            dvr_epg_auto_refresh=app_settings.dvr_epg_auto_refresh if app_settings.dvr_epg_auto_refresh is not None else True,
                            native_output_enabled=bool(app_settings.native_output_enabled),
+                           gracenote_playlist_requests=gracenote_playlist_requests(),
                            native_output_activity=native_output_activity(
                                f.slug for f in Feed.query.filter_by(is_enabled=True).all()),
                            image_proxy_enabled=app_settings.image_proxy_enabled if app_settings.image_proxy_enabled is not None else True,
@@ -2314,6 +2436,8 @@ def bridge():
         capture_available=_capture_is_active(),
         external_player_enabled=_fc_player_bridge.external_player_configured(app_settings),
         external_player_token=_fc_player_bridge.external_player_token(app_settings),
+        external_player_feed_slug=app_settings.external_player_feed_slug,
+        external_player_feeds=Feed.query.filter_by(is_enabled=True).order_by(Feed.name).all(),
         external_player_token_from_env=bool(_fc_player_bridge.external_player_token_from_env()),
         external_player_env_name=_fc_player_bridge.EXTERNAL_PLAYER_TOKEN_ENV,
         fc_player_configured=bool(
@@ -2651,6 +2775,20 @@ def channel_changes_report():
         .all()
     )
 
+    # The cards show the first few rows; their Show all dialog fetches the rest.
+    section = request.args.get('section')
+    if section:
+        section_rows = {
+            'new': new_rows,
+            'inactive': inferred_lost_rows,
+            'at_risk': at_risk_rows,
+            'returned': returned_rows,
+            'swapped': content_swap_rows,
+        }.get(section)
+        if section_rows is None:
+            abort(404)
+        return render_template('admin/_channel_change_rows.html', section=section, rows=section_rows)
+
     def _group_counts(rows):
         counts: dict[str, int] = defaultdict(int)
         for _channel, source in rows:
@@ -2730,6 +2868,7 @@ def channel_changes_report():
         content_swap_daily_counts=_daily_counts(content_swap_rows, 'identity_changed_at'),
         source_health=source_health,
         net_change=net_change,
+        card_limit=12,
     )
 
 

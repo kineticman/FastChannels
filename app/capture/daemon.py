@@ -768,8 +768,11 @@ class Session:
         out['reloads'] = self.reloads
         if self.state != 'live' or 'capture_fps' not in out or 'decoded_fps' not in out:
             return out
+        # A source frame rate the page can't see (a master with no FRAME-RATE, like
+        # Pluto's) is not the capture rate: a 30 fps stream would read as choppy at
+        # 60. Then only dropped frames say Chrome is falling behind.
         src_fps = (out['source'] or {}).get('fps') or 0
-        expect_decode = min(src_fps or target, target)
+        expect_decode = min(src_fps, target) if src_fps else 0
         if not out['advancing'] or time.monotonic() - self._last_reload_at < 30:
             out['health'], out['why'] = 'buffering', 'video paused or reloading'
         elif out['capture_fps'] < 0.9 * target:
@@ -1336,19 +1339,31 @@ class CaptureService:
         self.busy_action = ''          # 'install' | 'uninstall' | 'update-chrome' | 'reinstall'
         self.uid = self.gid = None
         self.signin: dict | None = None   # the sign-in view, one at a time
+        # ffprobe install for the HDMI capture check: kept in memory, so a restart
+        # mid-install reads as 'idle' and the next check simply starts over.
+        self.ffprobe: dict = {'state': 'idle'}
 
     # ---- install actions ----
     def start_action(self, action: str) -> tuple[bool, str]:
         with self.lock:
             if self.busy_action:
+                if self.busy_action == 'ffprobe':
+                    return False, 'FFmpeg is being installed for the capture check. Try again in a minute or two.'
+                if action == 'ffprobe':
+                    return False, 'Built-in Capture is installing or updating packages. Try again when it finishes.'
                 return False, f'{self.busy_action} already running'
             if action == 'intel-newer' and not ENCODER.get('offer_newer'):
                 return False, "The newer Intel driver isn't offered on this server."
             if action == 'intel-standard' and not installer.intel_state().get('newer'):
                 return False, 'The standard driver is already in use.'
+            if action == 'ffprobe' and installer.ffprobe_present():
+                return False, 'ffprobe is already installed.'
             if action in ('install', 'update-chrome') and not supported_platform():
                 return False, 'Google Chrome for Linux is only available on 64-bit Intel, AMD and ARM.'
             self.busy_action = action
+            if action == 'ffprobe':
+                self.ffprobe = {'state': 'installing', 'message': 'Starting', 'step': 'start',
+                                'started': time.time()}
         threading.Thread(target=self._run_action, args=(action,), daemon=True).start()
         return True, 'started'
 
@@ -1372,10 +1387,31 @@ class CaptureService:
                                         {'kind': 'x264', 'reason': 'GPU encode test failed'})
             elif action == 'intel-standard':
                 installer.restore_free_intel(failed=False)
+            elif action == 'ffprobe':
+                self._install_ffprobe()
         finally:
             with self.lock:
                 self.busy_action = ''
             self.uid = self.gid = None
+
+    def _install_ffprobe(self) -> None:
+        started = self.ffprobe.get('started') or time.time()
+
+        def progress(message, step):
+            logger.info('[ffprobe-install] %s', message)
+            self.ffprobe = {'state': 'installing', 'message': message, 'step': step, 'started': started}
+        try:
+            installer.install_ffprobe(progress)
+            self.ffprobe = {'state': 'installed', 'message': 'Installed', 'started': started}
+            logger.info('[ffprobe-install] done in %ds', time.time() - started)
+        except Exception as e:
+            logger.exception('[ffprobe-install] failed')
+            self.ffprobe = {'state': 'failed', 'message': str(e) or type(e).__name__, 'started': started}
+
+    def ffprobe_status(self) -> dict:
+        status = dict(self.ffprobe)
+        status['present'] = status['state'] != 'installing' and installer.ffprobe_present()
+        return status
 
     # ---- pool ----
     def _desired_pool(self) -> tuple | None:
@@ -2135,6 +2171,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/health':
             return self._json(200, SERVICE.health())
+        if self.path == '/tools/ffprobe':
+            return self._json(200, SERVICE.ffprobe_status())
         site, action = self._site()
         if site and action == 'signin':
             return self._json(200, SERVICE.signin_status(site))
@@ -2213,6 +2251,9 @@ class Handler(BaseHTTPRequestHandler):
             sid = self.path[len('/sessions/'):-len('/stop')]
             ok = SERVICE.stop_session(sid)
             return self._json(200 if ok else 404, {'ok': ok})
+        if self.path == '/tools/ffprobe':
+            ok, msg = SERVICE.start_action('ffprobe')
+            return self._json(202 if ok else 409, {'ok': ok, 'message': msg, **SERVICE.ffprobe_status()})
         if self.path in ('/install', '/uninstall', '/update-chrome', '/intel-newer', '/intel-standard'):
             ok, msg = SERVICE.start_action(self.path.strip('/'))
             return self._json(202 if ok else 409, {'ok': ok, 'message': msg})

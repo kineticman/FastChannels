@@ -83,6 +83,7 @@ _SUCCESS_SUPPRESS_PATTERNS = (
     'GET /api/settings/fc-player/devices HTTP',  # Bridge devices card list, on page load
     'GET /api/settings/fc-player/ah4c-activity HTTP',  # Bridge activity card polls every 15s while visible
     'GET /api/capture/status HTTP',  # Built-in Capture panel polls every 10s (1.5s while installing)
+    'GET /api/settings/adbtuner/status HTTP',  # ADBTuner card polls every 15s while visible
     '/api/capture/sites/',          # sign-in view: a picture a few times a second
     'POST /api/settings/fc-player/devices/probe',  # read-only adb probe, one per device per page load
     'GET /api/custom-channels/preview-manifest?url=',  # HLS preview refreshes the manifest during playback
@@ -115,6 +116,9 @@ _SUCCESS_SUPPRESS_PATTERNS = (
 # ~2-3s per viewer; the tune still shows as the app's [play] request line.
 # beIN's playlists all come through the proxy: a video and an audio variant every
 # ~2s per viewer; the tune still shows as the app's [play] request line.
+# Captioned DASH (CNN TVE, HBO Max) fetches a repackaged WebVTT segment every
+# ~3s per viewer (app/dash_text.py), and HBO Max refreshes its manifest every
+# ~4s through dash.mpd?s=; the first dash.mpd (the tune) still logs.
 _SUCCESS_SUPPRESS_RE = re.compile(
     r'(?:GET|HEAD) /play/directv/browser-asset\?url=|(?:GET|HEAD) /play/dazn_tve/[^/]+/seg/'
     r'|(?:GET|HEAD) /play/vix/[^/]+/(?:seg\?|browser\.mpd\?s=)'
@@ -124,7 +128,14 @@ _SUCCESS_SUPPRESS_RE = re.compile(
     r'|(?:GET|HEAD) /play/pluto/variant\?'
     r'|(?:GET|HEAD) /play/plex/playlist/[0-9a-f]+\.m3u8'
     r'|(?:GET|HEAD) /play/bein_connect/[^/ ]+/variant\.m3u8\?'
-    r'|(?:GET|HEAD) /play/[^/ ]+/[^/ ]+/relay\?')
+    r'|(?:GET|HEAD) /play/[^/ ]+/[^/ ]+/relay\?'
+    r'|(?:GET|HEAD) /play/dash-text/'
+    r'|(?:GET|HEAD) /play/hbomax/[^/ ]+/dash\.mpd\?s='
+    # The guide window (Find a guide) looks up every candidate station and
+    # guide each time it opens or a search is typed: never worth a line.
+    r'|GET /api/stations/[^/ ]+/now-playing[ ?]'
+    r'|GET /api/channels/\d+/(?:guide-suggestions|gracenote-suggestions|preview)[ ?]'
+    r'|GET /api/playlists/\d+/guide-matches[ ?]')
 _DASH_RE = re.compile(r'(?:GET|HEAD) /play/(amazon_prime_free|amazon_sports|cox|philo|sling|pbs|vidaa|fubo|dazn_tve|cnn_tve|hulu_live)/[^/]+/dash\.mpd')
 # DirecTV/cox use path-form license URLs (/license/<id>), while vidaa/fubo/sling use
 # query-form URLs (/license?channel_id=<id>) — matched via the separator below. Sling's
@@ -147,6 +158,10 @@ _DEBUG_ONLY_RE = re.compile(
     r'|"(?:GET|HEAD) /(?:m3u|epg\.xml)[ ?]'          # healthy DVR polling, like /feeds/
     r'|"(?:GET|HEAD) /play/[^/ ]+/[^/ ]+/dash\.mpd[ ?]'  # the [play] line covers it
     r'|"POST /play/roku/license\?')
+# The dash-text path carries the CDN's token (base64) and HBO Max's ?s= its
+# session URL: shown, when shown at all, without them.
+_DASH_TEXT_PATH_RE = re.compile(r'("(?:GET|HEAD) /play/dash-text/)[^ ]*/([^/ ]+\.vtt)')
+_HBOMAX_SESSION_QUERY_RE = re.compile(r'("(?:GET|HEAD) /play/hbomax/[^/ ]+/dash\.mpd)\?[^ ]+')
 
 
 # A tune the app already logs as [play] / [play-auto] / [fc-player]: its access line is debug-only
@@ -202,6 +217,12 @@ class _AccessFilter(logging.Filter):
             record.args = ()
         elif _RELAY_QUERY_RE.search(msg):
             record.msg = _RELAY_QUERY_RE.sub(r'\1?[redacted]', msg)
+            record.args = ()
+        elif _DASH_TEXT_PATH_RE.search(msg):
+            record.msg = _DASH_TEXT_PATH_RE.sub(r'\1[redacted]/\2', msg)
+            record.args = ()
+        elif _HBOMAX_SESSION_QUERY_RE.search(msg):
+            record.msg = _HBOMAX_SESSION_QUERY_RE.sub(r'\1?[redacted]', msg)
             record.args = ()
         return True
 

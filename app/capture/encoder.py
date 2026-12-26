@@ -17,10 +17,12 @@ import time
 from collections import deque
 from types import SimpleNamespace
 
-from . import (GPU_BITRATE_FACTOR, HOME_DIR, QUALITY_PRESETS, WSL_MESA_MIN_MAJOR, WSL_VAAPI_ENV,
+from . import (GPU_BITRATE_FACTOR, HOME_DIR, QUALITY_PRESETS, WSL_ADAPTER_VAR, WSL_MESA_MIN_MAJOR,
                deb_arch, docker_desktop_vm, gpu_choices, gpu_signs, no_gpu_reason, nvidia_env,
-               nvidia_lib_paths, nvidia_libs, nvidia_present, read_gpu_last_good,
-               render_node, write_gpu_last_good, wsl_gpu, wsl_libs_present)
+               nvidia_cuda_registered, nvidia_driver_version, nvidia_lib_paths, nvidia_libs,
+               nvidia_present, read_gpu_last_good,
+               render_node, write_gpu_last_good, wsl_gpu, wsl_libs_present,
+               wsl_vaapi_env)
 from . import installer
 from .proc import RUN_DIR, _base_env
 
@@ -313,13 +315,13 @@ def _detect_wsl_vaapi(uid: int, gid: int, device: str) -> tuple[dict | None, str
     err = ''
     for upload in ('gpu', 'cpu'):
         args = _session_test_args({'kind': 'vaapi', 'device': device, 'upload': upload})
-        ok, err = _try_encoder(uid, gid, gids, args, extra_env=WSL_VAAPI_ENV)
+        ok, err = _try_encoder(uid, gid, gids, args, extra_env=wsl_vaapi_env())
         if ok:
             driver = _driver_name(err)
             logger.info('[capture] GPU encoding on Windows GPU via D3D12 (%s, %s colour conversion)',
                         driver or 'Mesa d3d12', upload.upper())
             return {'kind': 'vaapi', 'device': device, 'gid': gids[0], 'gids': gids,
-                    'low_power': False, 'upload': upload, 'env': dict(WSL_VAAPI_ENV),
+                    'low_power': False, 'upload': upload, 'env': wsl_vaapi_env(),
                     'driver': driver or 'Mesa D3D12', 'reason': ''}, ''
     logger.warning('[capture] D3D12 VA-API encode test failed on %s: %s', device, _last_line(err))
     return None, f'Windows GPU encode test failed: {_last_line(err)}'
@@ -652,7 +654,7 @@ def _vainfo_report(uid: int, gid: int, node: str | None, on_wsl: bool) -> tuple[
         return None
     try:
         proc = subprocess.run(['vainfo', '--display', 'drm', '--device', node],
-                              env={**_base_env(HOME_DIR), **(WSL_VAAPI_ENV if on_wsl else {})},
+                              env={**_base_env(HOME_DIR), **(wsl_vaapi_env() if on_wsl else {})},
                               user=uid, group=gid, extra_groups=sorted({os.stat(node).st_gid}),
                               capture_output=True, text=True, timeout=20)
     except Exception as e:
@@ -795,6 +797,12 @@ def diagnose_gpu(uid: int, gid: int, pool) -> dict:
         facts.append(_fact('/dev/dxg', 'ok' if on_wsl else 'fail', _node_info('/dev/dxg')))
         facts.append(_fact('/usr/lib/wsl', 'ok' if wsl_libs_present() else 'fail',
                            'D3D12 libraries mounted' if wsl_libs_present() else 'libd3d12.so not found: mount /usr/lib/wsl:/usr/lib/wsl:ro'))
+        if on_wsl:
+            adapter = wsl_vaapi_env().get(WSL_ADAPTER_VAR)
+            facts.append(_fact('GPU choice', 'info',
+                               f'{WSL_ADAPTER_VAR}={adapter} (the vainfo line shows the GPU it matched)' if adapter
+                               else 'the first GPU Windows lists (see the vainfo line); '
+                                    f'set {WSL_ADAPTER_VAR} to pick another'))
     info = gpu_info()
     facts += _nvidia_facts(nv, on_wsl)
     facts.append(_fact('GPU seen', 'ok' if info.get('vendor') else 'info',
@@ -939,13 +947,18 @@ def _nvidia_facts(nv: bool, on_wsl: bool) -> list[dict]:
     on_disk = nvidia_lib_paths()
     if not nv and not on_wsl and not on_disk:
         return []
-    libs = nvidia_libs()
+    libs = nvidia_libs() + (['libcuda.so.1'] if nvidia_cuda_registered() else [])
     env = os.environ.get
+    visible = env('NVIDIA_VISIBLE_DEVICES') or 'unset'
+    # Docker's CDI path and Docker Desktop set 'void' after passing the GPU in
+    # themselves (forum #4288, #4490): say so, or it reads as the cause.
+    if visible == 'void' and nv:
+        visible += ' (normal: set by the NVIDIA runtime once it has passed the GPU in)'
     out = [_fact('NVIDIA', 'ok' if nv else 'info',
                  ('detected' if nv else 'not detected')
                  + f' · /dev/nvidiactl {"present" if os.path.exists("/dev/nvidiactl") else "missing"}'
                  + f' · libraries: {", ".join(libs) or "none"}'
-                 + f' · NVIDIA_VISIBLE_DEVICES={env("NVIDIA_VISIBLE_DEVICES") or "unset"}'
+                 + f' · NVIDIA_VISIBLE_DEVICES={visible}'
                  + f' · capabilities={env("NVIDIA_DRIVER_CAPABILITIES") or "unset"}')]
     # The encode library present on disk but not registered (Docker Desktop 4.102's
     # driver-store mount): FFmpeg only finds it through nvidia_env()'s LD_LIBRARY_PATH.
@@ -959,6 +972,12 @@ def _nvidia_facts(nv: bool, on_wsl: bool) -> list[dict]:
         name = _nvidia_smi()
         if name:
             out.append(_fact('NVIDIA card', 'info', name))
+        else:
+            # nvidia-smi isn't always passed in (forum #4490); the driver version is
+            # what installing a missing encode library on the host has to match.
+            version = nvidia_driver_version()
+            if version:
+                out.append(_fact('NVIDIA driver', 'info', f'{version} (nvidia-smi not available in the container)'))
     return out
 
 
@@ -1118,6 +1137,23 @@ def _self_help(facts: list[dict], enc: dict, setting: str, on_wsl: bool, node: s
             add('NVIDIA: the GPU was not passed in',
                 ['Install the NVIDIA Container Toolkit (Linux) or a current NVIDIA driver (Windows) and add the NVIDIA settings '
                  'to the service.'], _NVIDIA_COMPOSE_WSL if on_wsl else _NVIDIA_COMPOSE_LINUX)
+        elif (not on_wsl and os.path.exists('/dev/nvidiactl')
+              and 'libnvidia-encode.so.1' not in nvidia_libs() and not nvidia_lib_paths()):
+            # Forum #4490: the runtime passed the GPU in but had no encode library to
+            # mount, because the host driver install left it out (Ubuntu server/headless).
+            version = nvidia_driver_version()
+            add('NVIDIA: the host has no encode library',
+                ['The GPU reached the container, but the NVIDIA runtime can only pass in libraries that are installed '
+                 'on the host, and libnvidia-encode is not'
+                 + (f' (driver {version})' if version else '') + '. Ubuntu server and headless driver installs '
+                 'often leave it out.',
+                 'On an Ubuntu host, this installs the one matching your driver (if apt offers to remove any '
+                 'nvidia package, answer no and post the output). Other systems: install the NVIDIA encode '
+                 'library (NVENC) for your driver version.',
+                 'Then reboot the host and recreate the FastChannels container.'],
+                'B=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | cut -d. -f1); '
+                'S=$(dpkg -l | grep -q "nvidia-.*-$B-server" && echo -server); '
+                'sudo apt install libnvidia-encode-$B$S libnvidia-compute-$B$S')
     if node and not installer.gpu_drivers_present():
         add('GPU drivers are not installed', ['Use Reinstall on this page, wait for it to finish, then run this again.'])
     if ENCODER.get('offer_newer'):      # the same test as the button itself

@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <!-- Streams play straight from upstream CDNs; some (NASA+ Akamai) 403 any
+       Referer that is not their own site but allow none. -->
+  <meta name="referrer" content="no-referrer">
   <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
   <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32x32.png">
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
@@ -548,8 +551,29 @@
     }
     .cleanup-note { font-size: 0.76rem; color: var(--warning-soft); line-height: 1.4; min-height: 2.2rem; margin: 0.5rem 0; }
     .delete-inactive-row { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.75rem; }
+    .delete-inactive-row .srcpl-delete { margin-left: auto; display: inline-flex; align-items: center; gap: 0.5rem; }
+    /* A custom playlist's panel opens with what the playlist is, and the way to change it. */
+    .srcpl-card { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px;
+      background: var(--surface); padding: 0.85rem 1rem 0.9rem; margin-bottom: 1.1rem; }
+    .srcpl-card-head { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; flex-wrap: wrap; }
+    .srcpl-card-what { display: flex; flex-direction: column; min-width: 0; }
+    .srcpl-card-kicker { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-soft); }
+    .srcpl-card-host { font-size: 1.02rem; font-weight: 650; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .srcpl-card-edit { padding: 0.45rem 0.95rem; font-size: 0.84rem; font-weight: 600; white-space: nowrap; }
+    .srcpl-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr)); gap: 0.55rem 1.2rem;
+      margin: 0.75rem 0 0; padding-top: 0.7rem; border-top: 1px solid var(--border); cursor: pointer; }
+    .srcpl-facts > div { min-width: 0; }
+    .srcpl-facts dt { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 0.15rem; }
+    .srcpl-facts dd { margin: 0; font-size: 0.84rem; color: var(--text); line-height: 1.45; }
+    .srcpl-facts dd .sub { color: var(--text-soft); font-size: 0.78rem; }
+    .srcpl-facts dd .dim { color: var(--text-muted); font-style: italic; }
+    .srcpl-facts:hover dd { color: var(--text); }
+    .srcpl-chip { display: inline-block; margin-left: 0.3rem; padding: 0 0.45rem; border: 1px solid var(--border); border-radius: 999px;
+      font-size: 0.74rem; color: var(--text-soft); }
     .btn-delete-inactive { background: none; border: none; padding: 0; font-size: 0.74rem; color: var(--text-muted); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
     .btn-delete-inactive:hover { color: var(--danger); }
+    .btn-delete-playlist { background: #b91c1c; color: #fff; }
+    .btn-delete-playlist:hover { background: #991b1b; }
     .delete-inactive-status { font-size: 0.74rem; font-weight: 500; }
     .delete-inactive-status.ok { color: var(--success-soft); }
     .delete-inactive-status.error { color: var(--danger); }
@@ -582,6 +606,18 @@
     }
     .config-checklist-item input { margin: 0; flex: none; }
     .config-checklist-count { color: var(--text-muted); font-size: 0.75rem; }
+    .config-checklist-wrap { display: flex; flex-direction: column; gap: 0.5rem; }
+    .config-checklist-wrap [hidden] { display: none !important; }
+    .config-checklist-tools { display: flex; align-items: center; gap: 0.8rem; flex-wrap: wrap; }
+    .field .config-checklist-tools input[type=search] { flex: 1; min-width: 12rem; width: auto; }
+    .config-checklist-tools label.config-checklist-item { white-space: nowrap; color: var(--text-soft); }
+    .config-checklist-group-head {
+      display: flex; align-items: center; gap: 0.5rem; margin: 0.2rem 0 0.25rem;
+    }
+    .config-checklist-group-name { font-size: 0.8rem; font-weight: 600; color: var(--text-soft); }
+    .config-checklist-group-on { font-size: 0.75rem; color: var(--text-muted); margin-right: auto; }
+    .config-checklist-group-head .btn { padding: 0.15rem 0.55rem; }
+    .config-checklist-empty { font-size: 0.8rem; color: var(--text-muted); padding: 0.3rem 0.1rem; }
     .config-list { display: flex; flex-direction: column; gap: 0.4rem; }
     .config-list-row { display: flex; align-items: center; gap: 0.4rem; }
     .config-list-row input { flex: 1; min-width: 0; }
@@ -589,7 +625,8 @@
     .config-list-add { align-self: flex-start; }
     .field input[type=text],
     .field input[type=password],
-    .field input[type=number] {
+    .field input[type=number],
+    .field input[type=search] {
       width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
       padding: 0.5rem 0.7rem; color: var(--text); font-size: 0.84rem; outline: none;
     }
@@ -1063,6 +1100,8 @@
       padding-top: 0.75rem; margin-top: 0.5rem; border-top: 1px solid var(--border);
     }
     .catalog-status { font-size: 0.78rem; font-weight: 500; color: var(--text-soft); min-width: 0; }
+    .catalog-location { flex: 1; width: auto; min-width: 0; margin-top: 0; }
+    .catalog-location[hidden] { display: none; }
 
     /* EPG-only toggle */
     .epg-only-wrap { margin-top: 0.5rem; }
@@ -1247,6 +1286,7 @@
               data-fc-player="{{ 'true' if mix.get('fc_player') else 'false' }}"
               data-advanced="{{ 'true' if advanced_sources.get(source.name) else 'false' }}"
               {% if mix.get('kind') in ('drm', 'some') and not bridge_ready.get(source.id) %}data-bridge-missing="true"{% endif %}
+              {% if source.id in capture_refused %}data-capture-refused="true"{% endif %}
               {% if status and status.state in ('error', 'warn', 'setup') %}data-issue="true"{% endif %}
               {% if is_custom %}data-custom="true"{% endif %}
               {% if is_custom or is_playlist %}data-keeps-channels="true"{% endif %}>
@@ -1258,7 +1298,9 @@
                   {% if ui.show_drm and mix.get('kind') in ('drm', 'some') %}
                     {% set _via = 'Built-in Capture' if mix.capture_only else 'FastChannels Player' if mix.fc_player else 'PrismCast (not yet tested with FastChannels Player)' %}
                     {% set _only = ' · Built-in Capture only' if mix.capture_only else '' if mix.fc_player else ' · PrismCast only' %}
-                    {% set _ready = ' A DRM bridge is set up.' if bridge_ready.get(source.id) else ' No DRM bridge is set up yet.' %}
+                    {% set _ready = ' A DRM bridge is set up.' if bridge_ready.get(source.id)
+                                    else ' ' ~ source.ui_name ~ ' refuses Built-in Capture (Linux Chrome), and no other DRM bridge is set up.' if source.id in capture_refused
+                                    else ' No DRM bridge is set up yet.' %}
                     {% if mix.kind == 'drm' %}
                     <span class="config-badge drm" title="DRM: these channels play only through {{ _via }}.{{ _ready }}">DRM{{ _only }}</span>
                     {% else %}
@@ -1437,6 +1479,38 @@
                   {% set cron_offset = '0' %}
                   {% set cron_template = '*/6 * * *' %}
                 {% endif %}
+                {% if is_playlist %}
+                {% set pc = playlist_cards.get(source.id, {}) %}
+                <div class="srcpl-card">
+                  <div class="srcpl-card-head">
+                    <div class="srcpl-card-what">
+                      <span class="srcpl-card-kicker">Playlist</span>
+                      <span class="srcpl-card-host">{{ pc.playlist or 'No playlist URL' }}</span>
+                    </div>
+                    <button class="btn btn-run srcpl-card-edit" type="button" onclick="openPlaylistModal({{ source.id }})"
+                            title="Change the playlist or guide URLs, additional guides, which groups are imported, event and linear groups, and defaults">✎ Edit playlist</button>
+                  </div>
+                  <dl class="srcpl-facts" onclick="openPlaylistModal({{ source.id }})" title="Edit playlist">
+                    <div><dt>Channels</dt><dd>
+                      {% if pc.channels is not none %}{{ pc.channels }} in the playlist{% else %}<span class="dim">not imported yet</span>{% endif %}
+                      {% if pc.groups %}<div class="sub">{% if pc.groups_on == pc.groups %}All {{ pc.groups }} groups imported{% else %}{{ pc.groups_on }} of {{ pc.groups }} groups imported{% endif %}</div>{% endif %}
+                    </dd></div>
+                    <div><dt>Guide</dt><dd>
+                      {% if pc.guide %}{{ pc.guide }}{% else %}<span class="dim">none</span>{% endif %}
+                      {% for x in pc.extras %}<span class="srcpl-chip">+ {{ x }}</span>{% endfor %}
+                    </dd></div>
+                    <div><dt>Event groups</dt><dd>
+                      {% if pc.event_groups %}
+                        {% if pc.events_now is not none %}{{ pc.events_now }} in it now<span class="sub"> · {{ pc.event_groups }} set up</span>{% else %}{{ pc.event_groups }} event group{{ '' if pc.event_groups == 1 else 's' }}{% endif %}
+                        {% if pc.event_limits | length == 1 %}<div class="sub">Games removed after {{ pc.event_limits[0] }} missed import{{ '' if pc.event_limits[0] == 1 else 's' }}</div>
+                        {% elif pc.event_limits %}<div class="sub">Games removed after {{ pc.event_limits[0] }}–{{ pc.event_limits[-1] }} missed imports</div>{% endif %}
+                      {% else %}<span class="dim">none: every group is linear</span>{% endif %}
+                    </dd></div>
+                    <div><dt>Defaults</dt><dd>{{ pc.language }} · {{ pc.country }}<div class="sub">Placeholder programmes {{ 'on' if pc.placeholders else 'off' }}</div></dd></div>
+                  </dl>
+                </div>
+                {% endif %}
+
                 <div class="interval-control" id="schedule-control-{{ source.id }}"
                      data-interval-help="Recommended {{ interval_meta.recommended }} min · allowed {{ interval_meta.min }}–{{ interval_meta.max }} min.">
                   <label>Scrape schedule</label>
@@ -1509,18 +1583,15 @@
                 <div class="delete-inactive-row">
                   <button class="btn-delete-inactive" type="button" onclick="deleteInactiveChannels({{ source.id }})">Delete Inactive</button>
                   <span class="delete-inactive-status" id="delete-status-{{ source.id }}"></span>
+                  {% if is_playlist %}
+                  <span class="srcpl-delete">
+                    <button class="btn btn-sm btn-delete-playlist" type="button"
+                            title="Turning the playlist off (the switch above) pauses it and keeps its channels. Delete removes it and its channels for good."
+                            onclick='deletePlaylist({{ source.id }}, {{ source.display_name | tojson }})'>Delete playlist</button>
+                    <span class="save-status" id="playlist-status-{{ source.id }}"></span>
+                  </span>
+                  {% endif %}
                 </div>
-
-                {% if is_playlist %}
-                <div class="interval-control">
-                  <label>Playlist</label>
-                  <button class="btn btn-cancel btn-sm" type="button" onclick="openPlaylistModal({{ source.id }})">Edit playlist…</button>
-                  <button class="btn-delete-inactive" type="button"
-                          onclick='deletePlaylist({{ source.id }}, {{ source.display_name | tojson }})'>Delete playlist</button>
-                  <span class="save-status" id="playlist-status-{{ source.id }}"></span>
-                  <div class="help">Edit changes the playlist or guide URL, the groups imported, default language and country, and whether channels without guide data get placeholder programmes. Turning the playlist off (the Enabled switch) pauses it and keeps its channels; Delete removes it and its channels for good.</div>
-                </div>
-                {% endif %}
 
                 <div class="source-config hidden" id="source-config-{{ source.id }}"></div>
               </div>
@@ -1689,6 +1760,8 @@
       </div>
       <div class="catalog-foot">
         <span class="catalog-status" id="catalog-status"></span>
+        <input type="text" class="catalog-search catalog-location" id="catalog-location" hidden
+               oninput="updateCatalogAddBtn()" onkeydown="if (event.key === 'Enter' && !document.getElementById('catalog-add-btn').disabled) addCatalogSelected()">
         <div style="display:flex;gap:.75rem;flex-shrink:0;">
           <button class="btn btn-cancel btn-sm" onclick="closeChannelCatalog()">Cancel</button>
           <button class="btn btn-run btn-sm" id="catalog-add-btn" onclick="addCatalogSelected()" disabled>Add Selected</button>
@@ -3661,6 +3734,7 @@
 
         if (container) {
           container.innerHTML = renderConfigFields(sourceId, sourceName, schema, values, cfg);
+          checklistRefreshAll(container);
           container.classList.remove('hidden');
           if (sourceName === 'pbs') pbsLoadManualFeeds(sourceId);
         }
@@ -4501,6 +4575,8 @@
       _espnEventPolicy[sourceId].teams ||= [];
       _espnTeamLeague[sourceId] = null;
       const tveProvider = info.tve_mvpd_name || info.settings_mvpd_name;
+      const tveExpires = info.tve_expires_at ? new Date(info.tve_expires_at * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'}) : null;
+      const tveExpired = !!(info.tve_signed_in && info.tve_expires_at && info.tve_expires_at * 1000 <= Date.now());
       const defaultMvpd = info.tve_mvpd_id || info.settings_mvpd_id;
       const provOpts = ['<option value="">Choose your TV provider…</option>'].concat(
         (info.providers || []).map(p =>
@@ -4533,7 +4609,7 @@
           <details class="espn-auth-option">
             <summary>
               <span class="espn-auth-label"><strong>TV provider</strong><small>Linear networks included in your TV package</small></span>
-              <span class="espn-auth-state ${info.tve_signed_in ? 'signed-in' : ''}">${info.tve_signed_in ? '&#10003; Signed in' : 'Not signed in'}</span>
+              <span class="espn-auth-state ${info.tve_signed_in && !tveExpired ? 'signed-in' : ''}">${tveExpired ? 'Expired' : info.tve_signed_in ? '&#10003; Signed in' : 'Not signed in'}</span>
             </summary>
             <div class="espn-auth-body">
               <div class="config-note">Choose a provider, then open the sign-in link on your phone or computer. Available channels depend on your TV package; NFL Network and MLB Network need an ESPN plan.</div>
@@ -4549,7 +4625,7 @@
                           onclick="espnTveClear(${sourceId})">Sign out</button>` : ''}
                 </div>
                 <span class="amazon-status-text" id="espn-tve-status-${sourceId}">
-                  ${info.tve_signed_in ? `Signed in with ${escapeHtml(tveProvider || 'your TV provider')}` : ''}
+                  ${info.tve_signed_in ? `${tveExpired ? 'Sign-in with' : 'Signed in with'} ${escapeHtml(tveProvider || 'your TV provider')}${tveExpires ? ` ${tveExpired ? 'expired' : '· expires'} ${tveExpires}` : ''}` : ''}
                 </span>
               </div>
             </div>
@@ -7081,13 +7157,18 @@
     // when, and a quiet Sign out. Redrawn after a sign-in or sign-out.
     function _tveSigninStatusHtml(info, sourceId) {
       const provider = _tveSigninProviderName(info);
+      // Said once, on the first network not signed in yet.
+      let hint = !provider ? ' Choose a TV provider to start.'
+        : info.mode === 'separate' ? ` This source is set to its own TV provider, ${escapeHtml(provider)}.`
+        : ` Use your shared TV provider (${escapeHtml(provider)}), or a different one just for this source.`;
       const row = n => {
         const signedIn = !!n.last_signed_in_at && !n.needs_signin;
         const dot = n.unsupported ? 'off' : (signedIn && !n.last_error_message ? 'ok' : 'warn');
-        const chip = provider && !n.unsupported
+        const chip = provider && !n.unsupported && !n.never_signed_in
           ? `<span class="tve-st-chip" title="The TV provider this sign-in goes through">${signedIn ? 'via ' : ''}${escapeHtml(provider)}</span>` : '';
         let when = '';
         if (n.unsupported) when = escapeHtml(n.unsupported);
+        else if (n.never_signed_in) { when = `Not signed in yet.${hint}`; hint = ''; }
         else if (n.needs_signin) when = `<span class="warn">Sign in again — ${escapeHtml(n.last_error_message || 'the saved sign-in stopped working.')}</span>`;
         else if (n.last_signed_in_at) when = `Signed in ${_tveSigninAgo(n.last_signed_in_at)}`;
         else when = 'Not signed in yet';
@@ -7396,7 +7477,7 @@
         el.style.display = method === 'subscription' ? '' : 'none');
     }
 
-    // Two-card "how do you get it?" picker (DAZN, Versant).
+    // Two-card "how do you get it?" picker and its sign-in status (DAZN, Tennis Channel).
     const DZ_CHOICE_CSS = `
         <style>
           .dz-choice { display:grid; grid-template-columns:1fr 1fr; gap:.6rem; margin:.7rem 0 1rem; }
@@ -7408,6 +7489,14 @@
           .dz-choice-card.on { border-color:var(--focus-accent); box-shadow:0 0 0 1px var(--focus-accent) inset; }
           .dz-choice-card b { display:block; font-size:.9rem; }
           .dz-sub { display:block; color:var(--text-muted); font-size:.78rem; margin-top:.15rem; font-weight:400; }
+          .dz-status { display:flex; gap:.7rem; align-items:center; padding:.6rem .75rem; border-radius:8px;
+            background:var(--bg); border:1px solid var(--border); }
+          .dz-status b { font-size:.88rem; }
+          .dz-dot { width:.7rem; height:.7rem; border-radius:50%; background:var(--text-muted); flex:none; opacity:.5; }
+          .dz-status.ok .dz-dot { background:var(--success-soft); opacity:1; box-shadow:0 0 0 4px color-mix(in srgb, var(--success-soft) 25%, transparent); }
+          .dz-status.warn .dz-dot { background:var(--warning-soft); opacity:1; }
+          .dz-status.bad .dz-dot { background:var(--danger); opacity:1; }
+          .btn-danger-soft { color:var(--danger); }
         </style>`;
 
     // ── DAZN: pick how you get it, then sign in that way ─────────────────────
@@ -7431,14 +7520,8 @@
       return `
         ${DZ_CHOICE_CSS}
         <style>
-          .dz-status { display:flex; gap:.7rem; align-items:center; padding:.6rem .75rem; border-radius:8px;
-            background:var(--bg); border:1px solid var(--border); }
-          .dz-status b { font-size:.88rem; }
-          .dz-dot { width:.7rem; height:.7rem; border-radius:50%; background:var(--text-muted); flex:none; opacity:.5; }
-          .dz-status.ok .dz-dot { background:var(--success-soft); opacity:1; box-shadow:0 0 0 4px color-mix(in srgb, var(--success-soft) 25%, transparent); }
           .dz-or { display:flex; align-items:center; gap:.6rem; color:var(--text-muted); font-size:.75rem; margin:.8rem 0 .2rem; }
           .dz-or::before, .dz-or::after { content:''; flex:1; border-top:1px solid var(--border); }
-          .btn-danger-soft { color:var(--danger); }
         </style>
         <div class="config-title">DAZN Settings</div>
         <div class="config-note">How do you get DAZN? Either way you get DAZN's free channels; a TV provider adds YES and MSG, a paid DAZN plan adds the rest.</div>
@@ -7539,6 +7622,125 @@
         }
         _daznMsg(sourceId, 'Timed out. Get a new link.');
       } catch (e) { _daznMsg(sourceId, 'Could not reach DAZN.'); }
+    }
+
+    // ── Tennis Channel: a TV provider, or the subscription sold on its site ───
+    function renderTennisConfig(sourceId, values, cfg) {
+      const info = (cfg && cfg.tennis) || {};
+      const direct = values.sign_in_method === 'subscription';
+      const tveSignin = cfg && cfg.tve_signin ? renderTveSigninSection(sourceId, cfg.tve_signin) : '';
+      const who = `Signed in${info.email ? ` as ${escapeHtml(info.email)}` : ''}`;
+      const ago = info.signed_in_at ? ` · signed in ${_epochAgo(info.signed_in_at)}` : '';
+      const [cls, title, text] = info.error
+        ? ['bad', 'Sign-in failed', escapeHtml(_tennisError(info.error))]
+        : !info.signed_in ? ['', 'Not signed in', 'Enter the email and password you use on tennischannel.com.']
+        : info.plan === 'active' ? ['ok', who, `Subscription active${ago}`]
+        : info.plan === 'none' ? ['warn', who, `No active subscription, so Tennis Channel won't play${ago}`]
+        : info.plan === 'geo' ? ['warn', who, `Tennis Channel isn't available in your location${ago}`]
+        : ['ok', who, `Subscription not checked yet${ago}`];
+      const choice = (value, name, about) => `
+        <button type="button" class="dz-choice-card${(direct ? 'subscription' : 'tve') === value ? ' on' : ''}"
+                data-method="${value}" onclick="tennisSetMethod(${sourceId}, '${value}')">
+          <span><b>${name}</b><span class="dz-sub">${about}</span></span>
+        </button>`;
+      return `
+        ${DZ_CHOICE_CSS}
+        <div class="config-title">Tennis Channel Settings</div>
+        <div class="config-note">How do you get Tennis Channel? Tennis Channel 2 and Pickleball TV are free and need no sign-in.</div>
+        <div class="dz-choice">
+          ${choice('tve', 'My TV provider', 'Tennis Channel through cable, satellite or streaming TV.')}
+          ${choice('subscription', 'My own subscription', 'The plan sold on tennischannel.com. No TV provider needed.')}
+        </div>
+        <input type="hidden" id="cfg-${sourceId}-sign_in_method" data-key="sign_in_method" value="${direct ? 'subscription' : 'tve'}">
+
+        <div id="tennis-direct-${sourceId}" style="${direct ? '' : 'display:none'}">
+          <div class="signin-box" style="margin-top:0">
+            <div class="dz-status ${cls}" id="tennis-status-${sourceId}" role="status"><span class="dz-dot"></span><div>
+              <b>${title}</b><div class="dz-sub">${text}</div>
+            </div></div>
+            <div class="fields-grid" style="margin-top:.8rem">
+              <div class="field">
+                <label for="cfg-${sourceId}-email">Email</label>
+                <input type="text" id="cfg-${sourceId}-email" data-key="email" value="${escapeHtml(String(values.email || ''))}"
+                       placeholder="you@example.com" autocomplete="username"
+                       onkeydown="if(event.key==='Enter') tennisSignIn(${sourceId})">
+              </div>
+              <div class="field">
+                <label for="cfg-${sourceId}-password">Password</label>
+                <input type="password" id="cfg-${sourceId}-password" data-key="password" data-secret="true"
+                       value="${escapeHtml(String(values.password || ''))}" autocomplete="current-password"
+                       onkeydown="if(event.key==='Enter') tennisSignIn(${sourceId})">
+              </div>
+            </div>
+            <div class="signin-box-row">
+              <button class="btn btn-run" type="button" id="tennis-signin-btn-${sourceId}" onclick="tennisSignIn(${sourceId})">${info.signed_in ? 'Sign in again' : 'Sign in'}</button>
+              <span class="spacer"></span>
+              <button class="btn btn-cancel btn-danger-soft" type="button" onclick="tennisSignOut(${sourceId})" ${info.signed_in || values.email ? '' : 'disabled'}>Sign out</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tennis-tve-${sourceId}" style="${direct ? 'display:none' : ''}">${tveSignin}</div>
+        <span class="config-status" id="config-status-${sourceId}"></span>`;
+    }
+
+    // The status line already says whose sign-in it is.
+    function _tennisError(message) {
+      const m = message.replace(/^Tennis Channel: /, '');
+      return m.charAt(0).toUpperCase() + m.slice(1);
+    }
+
+    function _tennisStatus(sourceId, cls, title, text) {
+      const el = document.getElementById(`tennis-status-${sourceId}`);
+      if (!el) return;
+      el.className = `dz-status ${cls}`;
+      el.querySelector('b').textContent = title;
+      el.querySelector('.dz-sub').textContent = text;
+    }
+
+    async function tennisSetMethod(sourceId, method) {
+      document.getElementById(`cfg-${sourceId}-sign_in_method`).value = method;
+      document.querySelectorAll(`#source-config-${sourceId} .dz-choice-card`).forEach(c =>
+        c.classList.toggle('on', c.dataset.method === method));
+      document.getElementById(`tennis-direct-${sourceId}`).style.display = method === 'subscription' ? '' : 'none';
+      document.getElementById(`tennis-tve-${sourceId}`).style.display = method === 'subscription' ? 'none' : '';
+      await saveSourceConfig(sourceId);
+    }
+
+    // Saves without saveSourceConfig(), which redraws the card and would wipe
+    // the status while the sign-in is still running.
+    async function tennisSignIn(sourceId) {
+      const btn = document.getElementById(`tennis-signin-btn-${sourceId}`);
+      if (btn.disabled) return;
+      const val = k => document.getElementById(`cfg-${sourceId}-${k}`).value;
+      if (!val('email').trim() || !val('password')) {
+        _tennisStatus(sourceId, 'bad', 'Not signed in', 'Enter both your email and password.');
+        return;
+      }
+      btn.disabled = true;
+      _tennisStatus(sourceId, '', 'Signing in…', 'This takes a few seconds.');
+      try {
+        const saved = await fetch(`/api/sources/${sourceId}/config`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({sign_in_method: 'subscription', email: val('email'), password: val('password')}),
+        });
+        if (!saved.ok) throw new Error('Could not save the email and password.');
+        if ((await saved.json()).auto_enabled) applySourceEnabledState(sourceId, true);
+        const r = await fetch(`/api/sources/${sourceId}/tennis-signin`, {method: 'POST'});
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || 'Try again in a few minutes.');
+        loadSourceConfig(sourceId, 'tennis_tve');
+      } catch (e) {
+        _tennisStatus(sourceId, 'bad', 'Sign-in failed', _tennisError(e.message));
+        btn.disabled = false;
+      }
+    }
+
+    async function tennisSignOut(sourceId) {
+      if (!confirm('Sign out of Tennis Channel? The saved email, password and sign-in are removed.')) return;
+      const r = await fetch(`/api/sources/${sourceId}/tennis-signout`, {method: 'POST'}).catch(() => null);
+      if (!r || !r.ok) { _tennisStatus(sourceId, 'bad', 'Could not sign out', 'Try again.'); return; }
+      loadSourceConfig(sourceId, 'tennis_tve');
     }
 
     // ── Versant: TV provider for every channel, plus MS NOW Membership for one ─
@@ -7760,6 +7962,8 @@
         return renderVersantConfig(sourceId, values, cfg);
       } else if (sourceName === 'dazn_tve') {
         return renderDaznConfig(sourceId, schema, values, cfg);
+      } else if (sourceName === 'tennis_tve') {
+        return renderTennisConfig(sourceId, values, cfg);
       } else if (sourceName === 'pbs') {
         return renderPbsConfig(sourceId, schema, values);
       }
@@ -7784,21 +7988,55 @@
           control = `<select id="cfg-${sourceId}-${f.key}" data-key="${f.key}"${multiple}${size}${toggle}>${opts}</select>`;
         } else if (f.field_type === 'checklist' && Array.isArray(f.options) && f.options.length) {
           // Checked = on. The saved value lists the unchecked options.
+          // Options may carry a group (listed under a heading with All/None)
+          // and a title (hover text, also searched). A long list gets a
+          // search box and a "Ticked only" view.
           const off = new Set(String(val).split(',').map(v => v.trim()).filter(Boolean));
           const counts = (cfg && cfg.option_counts && cfg.option_counts[f.key]) || {};
-          const items = f.options.map(o => {
+          const itemHtml = o => {
             const v = String(o.value);
             const n = counts[v];
+            const find = `${o.label} ${o.title || ''} ${o.group || ''}`.toLowerCase();
             return `
-              <label class="config-checklist-item">
+              <label class="config-checklist-item" data-find="${escapeHtml(find)}"${o.title ? ` title="${escapeHtml(o.title)}"` : ''}>
                 <input type="checkbox" data-key="${f.key}" data-checklist="true" value="${escapeHtml(v)}"${off.has(v) ? '' : ' checked'}>
                 <span>${escapeHtml(o.label)}${n ? ` <span class="config-checklist-count">${n}</span>` : ''}</span>
               </label>`;
-          }).join('');
+          };
+          let body;
+          if (f.options.some(o => o.group)) {
+            const order = [];
+            const byGroup = {};
+            f.options.forEach(o => {
+              const g = o.group || '';
+              if (!byGroup[g]) { byGroup[g] = []; order.push(g); }
+              byGroup[g].push(o);
+            });
+            body = order.map(g => `
+              <div class="config-checklist-group">
+                <div class="config-checklist-group-head">
+                  <span class="config-checklist-group-name">${escapeHtml(g)}</span>
+                  <span class="config-checklist-group-on"></span>
+                  <button type="button" class="btn btn-configure" onclick="checklistSetGroup(this, true)">All</button>
+                  <button type="button" class="btn btn-configure" onclick="checklistSetGroup(this, false)">None</button>
+                </div>
+                <div class="config-checklist">${byGroup[g].map(itemHtml).join('')}</div>
+              </div>`).join('');
+          } else {
+            body = `<div class="config-checklist">${f.options.map(itemHtml).join('')}</div>`;
+          }
+          const tools = f.options.length > 15 ? `
+              <div class="config-checklist-tools">
+                <input type="search" placeholder="Find…" aria-label="Find in ${escapeHtml(f.label)}" oninput="checklistRefresh(this)">
+                <label class="config-checklist-item"><input type="checkbox" class="config-checklist-ticked" onchange="checklistRefresh(this)"> Ticked only</label>
+              </div>` : '';
           return `
             <div class="field field-full">
               <label>${escapeHtml(f.label)}${req}</label>
-              <div class="config-checklist">${items}</div>
+              <div class="config-checklist-wrap" onchange="checklistRefresh(this)">
+                ${tools}${body}
+                <div class="config-checklist-empty" hidden>Nothing matches.</div>
+              </div>
               ${help}
             </div>`;
         } else if (f.field_type === 'list') {
@@ -8020,6 +8258,44 @@
       }
     }
 
+    // Checklist (config_schema field_type 'checklist'): search, "Ticked
+    // only", per-group All/None and the "n of m on" counts.
+    function checklistRefresh(el) {
+      const wrap = el.closest('.config-checklist-wrap');
+      if (!wrap) return;
+      const search = wrap.querySelector('.config-checklist-tools input[type=search]');
+      const ticked = wrap.querySelector('.config-checklist-ticked');
+      const q = (search ? search.value : '').trim().toLowerCase();
+      const onlyTicked = !!(ticked && ticked.checked);
+      let shown = 0;
+      wrap.querySelectorAll('label.config-checklist-item[data-find]').forEach(item => {
+        const box = item.querySelector('input');
+        const hide = (q && !item.dataset.find.includes(q)) || (onlyTicked && !box.checked);
+        item.hidden = !!hide;
+        if (!hide) shown++;
+      });
+      wrap.querySelectorAll('.config-checklist-group').forEach(group => {
+        const boxes = [...group.querySelectorAll('input[data-checklist]')];
+        const on = boxes.filter(b => b.checked).length;
+        group.querySelector('.config-checklist-group-on').textContent = `${on} of ${boxes.length} on`;
+        group.hidden = !group.querySelector('label.config-checklist-item[data-find]:not([hidden])');
+      });
+      const empty = wrap.querySelector('.config-checklist-empty');
+      if (empty) empty.hidden = shown > 0;
+    }
+
+    function checklistSetGroup(btn, on) {
+      // All/None act on the boxes the current search shows.
+      const group = btn.closest('.config-checklist-group');
+      group.querySelectorAll('label.config-checklist-item[data-find]:not([hidden]) input[data-checklist]')
+        .forEach(b => { b.checked = on; });
+      checklistRefresh(btn);
+    }
+
+    function checklistRefreshAll(root) {
+      (root || document).querySelectorAll('.config-checklist-wrap').forEach(w => checklistRefresh(w));
+    }
+
     function clearConfigFields(sourceId) {
       document.querySelectorAll(`#source-config-${sourceId} .config-list`).forEach(list => {
         list.querySelectorAll('.config-list-row').forEach((row, i) => { if (i) row.remove(); });
@@ -8035,6 +8311,7 @@
           field.value = '';
         }
       });
+      checklistRefreshAll(document.getElementById(`source-config-${sourceId}`));
     }
 
     function toggleAdvanced(button) {
@@ -8167,8 +8444,11 @@
       if (!enabled || row.dataset.bridgeMissing !== 'true') { box.hidden = true; return; }
       const all = row.dataset.playback === 'drm';
       const via = row.dataset.fcPlayer === 'true' ? 'FastChannels Player (or PrismCast)' : 'PrismCast';
+      const name = row.querySelector('.source-name')?.textContent || 'This service';
       box.innerHTML = `<span class="drm-heads-up-icon" aria-hidden="true">!</span>
-        <span>${all
+        <span>${row.dataset.captureRefused === 'true'
+          ? `${name} refuses Built-in Capture (its license server won't accept Linux Chrome), so its DRM channels won't play until another DRM bridge is set up. They play through ${via} or Charon.`
+          : all
           ? `Every channel here is DRM, so none will play until a DRM bridge is set up. They play through ${via}.`
           : `Some channels here are DRM and won't play until a DRM bridge is set up; the rest work now. DRM ones play through ${via}.`}
           <a href="/admin/bridge">Set up the Bridge →</a></span>
@@ -8861,6 +9141,7 @@
       'Free Streams': 'Single free channels from networks and their own sites. Player-page links are resolved to the live stream each time they play.',
       'YouTube Live': '24/7 news and live channels on YouTube, resolved to the live stream each time they play.',
       'Community TV': 'Public, education and government access channels streamed by their local operators. No guide data, and some only broadcast part of the day.',
+      'Local News': 'Nexstar stations’ live streams from their own sites, resolved each time they play. Local newscasts live; between them most carry Nexstar’s shared programming. No guide data.',
     };
 
     async function openChannelCatalog() {
@@ -8870,6 +9151,7 @@
       _catalogQuery = '';
       _catalogSection = 'All';
       _catalogSelected.clear();
+      document.getElementById('catalog-location').value = '';
       updateCatalogAddBtn();
       document.getElementById('catalog-body').innerHTML = '<div class="catalog-empty">Loading…</div>';
       try {
@@ -8998,10 +9280,23 @@
       body.scrollTop = top;
     }
 
+    function _catalogLocationHint() {
+      // A selected channel that needs a place (ask_location) shows the field.
+      const ch = [..._catalogSelected].map(url => _catalogByUrl[url]).find(c => c && c.ask_location);
+      return ch ? `${ch.name}: ${ch.ask_location}` : '';
+    }
+
     function updateCatalogAddBtn() {
       const n = _catalogSelected.size;
       const btn = document.getElementById('catalog-add-btn');
-      btn.disabled = n === 0;
+      const loc = document.getElementById('catalog-location');
+      const hint = _catalogLocationHint();
+      if (loc.hidden !== !hint) {
+        loc.hidden = !hint;
+        if (hint) loc.focus();
+      }
+      loc.placeholder = hint;
+      btn.disabled = n === 0 || (!!hint && !loc.value.trim());
       btn.textContent = n > 0 ? `Add ${n} Channel${n > 1 ? 's' : ''}` : 'Add Selected';
     }
 
@@ -9015,9 +9310,10 @@
       status.textContent = 'Adding…';
       status.style.color = 'var(--text-soft)';
 
+      const place = document.getElementById('catalog-location').value.trim().replace(/\s+/g, ' ');
       const payload = chosen.map(ch => ({
-        name: ch.name,
-        stream_url: ch.stream_url,
+        name: ch.ask_location ? `${ch.name} (${place})` : ch.name,
+        stream_url: ch.ask_location ? ch.stream_url.replace('{location}', encodeURIComponent(place)) : ch.stream_url,
         logo_url: ch.logo_url || null,
         category: ch.category || null,
         language: ch.language || 'en',

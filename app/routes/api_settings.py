@@ -12,7 +12,7 @@ import re
 from sqlalchemy import func
 from flask import Blueprint, jsonify, request, current_app, Response
 from ..extensions import db
-from ..models import AppSettings, Source, Channel
+from ..models import AppSettings, Source, Channel, Feed
 from .. import fc_player_bridge
 from ..timezone_utils import normalize_timezone_name, write_timezone_cache
 
@@ -407,6 +407,13 @@ def app_settings():
             row.fc_player_bridge_ah4c_url = _normalize_server_url(data['fc_player_ah4c_url'], default_port=None)
         if 'ah4c_capture_fallover' in data:
             row.ah4c_capture_fallover = bool(data['ah4c_capture_fallover'])
+        if 'external_player_feed_slug' in data:
+            slug = data['external_player_feed_slug']
+            if slug is not None and not isinstance(slug, str):
+                return jsonify({'error': 'Feed must be a slug or null.'}), 422
+            if slug and not Feed.query.filter_by(slug=slug, is_enabled=True).first():
+                return jsonify({'error': 'Choose an enabled feed or all eligible channels.'}), 422
+            row.external_player_feed_slug = slug or None
         if 'external_player_enabled' in data:
             row.external_player_enabled = bool(data['external_player_enabled'])
             if row.external_player_enabled and not (row.external_player_token or '').strip():
@@ -511,6 +518,7 @@ def _external_player_state(row) -> dict:
     return {
         'external_player_enabled': bool(from_env) or bool(row.external_player_enabled),
         'external_player_token': from_env or (row.external_player_token or ''),
+        'external_player_feed_slug': row.external_player_feed_slug,
         'external_player_token_source': 'env' if from_env else 'db',
     }
 
@@ -581,6 +589,8 @@ def fc_player_capture_diagnostics():
         return jsonify({'error': 'Set the capture stream URL above and save it first.'}), 400
     data = request.get_json(silent=True) or {}
     seconds = capture_diag.DRIFT_SECONDS if data.get('drift') else capture_diag.QUICK_SECONDS
+    if not capture_diag.ffprobe_present():
+        return _start_ffprobe_install()
 
     r = fc_player_bridge._redis()
     if not r.set('fc:capture-diag:running', '1', nx=True, ex=seconds + 45):
@@ -592,6 +602,11 @@ def fc_player_capture_diagnostics():
             return jsonify({'error': 'Channels DVR is playing or recording right now. The capture port '
                                      'can only serve one stream, so try again when it is idle.'}), 409
         result = capture_diag.sample_stream(url, seconds)
+    except FileNotFoundError as exc:
+        if exc.filename == 'ffprobe':
+            return _start_ffprobe_install()
+        logger.exception('[capture-diag] sample failed')
+        return jsonify({'error': 'The capture test failed. See the FastChannels log for details.'}), 500
     except _req.RequestException as exc:
         logger.info('[capture-diag] could not open capture stream: %s', exc)
         return jsonify({'error': 'Could not open the capture stream. Confirm the URL and that the capture '
@@ -614,6 +629,35 @@ def fc_player_capture_diagnostics():
     return jsonify({'result': result, 'verdicts': capture_diag.verdicts(result), 'dvr': dvr})
 
 
+def _start_ffprobe_install():
+    """The quality check needs ffprobe, which the image doesn't ship. Ask the capture
+    service (root, outlives gunicorn worker recycles) to install it; the page polls
+    capture-diagnostics/tools and runs the test again when it's in."""
+    from ..capture import daemon_request
+    code, body = daemon_request('POST', '/tools/ffprobe', timeout=10)
+    if code == 0:
+        return jsonify({'error': "The capture test needs FFmpeg, and FastChannels' package installer "
+                                 "isn't running right now. Restart FastChannels and try again."}), 503
+    if body.get('state') == 'installing' or code == 202:
+        return jsonify({'installing': True, 'tools': body}), 202
+    if body.get('present'):
+        return jsonify({'error': 'FFmpeg is installed now. Run the test again.'}), 409
+    return jsonify({'error': body.get('message') or body.get('error') or 'Could not start the FFmpeg install.'}), 409
+
+
+@settings_bp.route('/settings/fc-player/capture-diagnostics/tools', methods=['GET'])
+def fc_player_capture_diagnostics_tools():
+    """Progress of the one-time FFmpeg install the quality check started."""
+    from .. import capture_diag
+    from ..capture import daemon_request
+    code, body = daemon_request('GET', '/tools/ffprobe', timeout=5)
+    if code == 0:
+        # A restart during the install: the next check starts it over.
+        body = {'state': 'idle', 'service_error': body.get('error')}
+    body['present'] = body.get('state') != 'installing' and capture_diag.ffprobe_present()
+    return jsonify(body)
+
+
 @settings_bp.route('/settings/fc-player/capture-streams', methods=['GET'])
 def fc_player_capture_streams():
     """Offer Channels DVR MPEG-TS streams for the fixed HDMI Capture path."""
@@ -634,6 +678,8 @@ def fc_player_capture_streams():
 @settings_bp.route('/settings/bridge/live-test-channels', methods=['GET'])
 def bridge_live_test_channels():
     """Bridge-ready channels that are safe candidates for an explicit live test."""
+    if not fc_player_bridge.hdmi_bridge_active(AppSettings.get()):
+        return jsonify({'error': 'Enable Bridge mode, Single-port HDMI Capture, a device IP, and a fixed capture stream first.'}), 409
     rows = (Channel.query.join(Source)
             .filter(Channel.is_active.is_(True), Channel.is_enabled.is_(True),
                     Channel.requires_drm_bridge.is_(True), Source.is_enabled.is_(True))
@@ -813,12 +859,12 @@ def bridge_healthcheck():
             device_status = fc_player_bridge.device_controls_status()
             if not device_status.get('player_installed'):
                 add('warn', 'FastChannels Player version', 'FastChannels Player is not installed on this device.',
-                    'Install it from the FastChannels Player devices card above.')
+                    'Use Install player on this device in Your devices on the Bridge page.')
             elif device_status.get('update_available'):
                 add('warn', 'FastChannels Player version',
                     f"Installed {device_status.get('player_version')}, but {device_status.get('bundled_version')} "
                     'is bundled in this FastChannels image.',
-                    'Click Update on this device in the FastChannels Player devices card above.')
+                    'Use Update on this device in Your devices on the Bridge page.')
             elif device_status.get('bundled_version_code') is None:
                 add('skip', 'FastChannels Player version',
                     f"Installed {device_status.get('player_version')}. "
@@ -886,7 +932,7 @@ def bridge_healthcheck():
                     add('warn', 'ah4c player versions',
                         f'{len(outdated)}/{len(tuners)} tuner device(s) are running an outdated FastChannels Player build '
                         f"(tuner #{', #'.join(str(t['index']) for t in outdated)}).",
-                        'Reinstall FastChannels Player on those devices, or rebuild this image to bundle the latest release.')
+                        'Use Update on those devices in Your devices on the Bridge page.')
                 elif installed:
                     add('ok', 'ah4c player versions', 'All ah4c tuner devices are running the current bundled FastChannels Player build.')
 
@@ -1432,7 +1478,15 @@ def adbtuner_setup():
         _reconcile_drm_bridge_mode()
         db.session.commit()
     _invalidate_and_refresh_xml()
-    return jsonify({'ok': True, **result})
+    # The devices get the playlist's address, which is the Server URL, not the one typed here.
+    from ..url import public_base_url
+    base_url = public_base_url()
+    try:
+        unreachable = adbtuner.unreachable_tuners(row, base_url)
+    except Exception as e:
+        logger.debug('[adbtuner] could not check its devices: %s', e)
+        unreachable = []
+    return jsonify({'ok': True, **result, 'server_url': base_url, 'unreachable_devices': unreachable})
 
 
 @settings_bp.route('/settings/adbtuner/status', methods=['GET'])

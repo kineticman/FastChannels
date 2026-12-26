@@ -377,7 +377,7 @@ class VersantTVEScraper(MvpdCooldownMixin, BaseScraper):
         auth = (account.config or {}).get('versant_mvpd_auth') or {}
         if not auth.get('client_id') or not auth.get('device_fingerprint'):
             raise self._sign_in_needed(
-                'Versant TVE: not signed in yet — use "Sign in" for Versant under Settings → TV Everywhere.')
+                'Versant TVE: not signed in yet — sign in from its card on the Sources page.')
         cached = self.cache.get('versant_session') or {}
         if (not force and cached.get('token') and cached.get('adobe_client_id') == auth['client_id']
                 and float(cached.get('exp') or 0) - time.time() > _SESSION_MARGIN):

@@ -700,7 +700,10 @@ class NbcTveScraper(MvpdCooldownMixin, BaseScraper):
             except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
                 if attempt == 2:
                     raise
-                logger.warning('[nbc_tve] guide request failed (%s); retrying', exc)
+                # NBC's guide is uncacheable at Akamai and streams ~1.5 MB from
+                # origin; it occasionally cuts off mid-body and the next try works.
+                # Only the final failure (raised above) is worth a warning.
+                logger.debug('[nbc_tve] guide request failed (%s); retrying', exc)
                 time.sleep(2 * (attempt + 1))
 
     def _discover_guide_query_hash(self) -> str | None:

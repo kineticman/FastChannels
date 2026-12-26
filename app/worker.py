@@ -54,7 +54,7 @@ from app.channel_tags import (AUTO_EVENT_REASONS, EVENT_RETIRED_REASON, EVENT_MI
 from app.event_lifecycle import hide_event, restore_event, delete_event
 from app.tve.adobe_pass import TVENotAuthorizedError, never_signed_in, resolver_for_audit, signin_needed
 from app.xml_cache import (
-    ARTIFACT_IDLE_SECONDS, ARTIFACT_PURGE_SECONDS, artifact_in_use, ensure_xml_artifact, get_artifact,
+    ARTIFACT_IDLE_SECONDS, ARTIFACT_PURGE_SECONDS, artifact_usage, ensure_xml_artifact, get_artifact,
     invalidate_xml_cache, purge_idle_artifacts, sweep_unused_artifacts, write_artifact,
     delete_xml_artifact,
 )
@@ -485,7 +485,8 @@ def run_scraper(source_name: str, force_full: bool = False):
                 )
                 for _attempt in range(3):
                     try:
-                        _upsert_programs(source, programs, progress_cb=_progress)
+                        _upsert_programs(source, programs, progress_cb=_progress,
+                                         replace_channel=getattr(scraper, 'epg_replaces_channel', False))
                         _apply_scraper_config_updates(source, scraper)
                         _now = datetime.now(timezone.utc)
                         source.last_scraped_at     = _now
@@ -634,7 +635,8 @@ def run_scraper(source_name: str, force_full: bool = False):
                 )
                 for _attempt in range(3):
                     try:
-                        _upsert_programs(source, programs, progress_cb=_progress)
+                        _upsert_programs(source, programs, progress_cb=_progress,
+                                         replace_channel=getattr(scraper, 'epg_replaces_channel', False))
                         _apply_scraper_config_updates(source, scraper)
                         _now = datetime.now(timezone.utc)
                         source.last_scraped_at     = _now
@@ -1403,9 +1405,11 @@ def run_stream_audit(source_name: str, scope: str = 'linear'):
                     logger.info('[audit] dead stream: %s  (HTTP %d)', ch.name, r.status_code)
                     continue
 
-                if r.status_code in (*_GEO_BLOCK_STATUS_CODES, 429, 500, 502, 503, 504):
+                if r.status_code in (*_GEO_BLOCK_STATUS_CODES, 304, 429, 500, 502, 503, 504):
                     # Still rate-limited or transient server error after backoff —
                     # skip without penalising the consecutive-error budget.
+                    # A 304 ("not modified", though we never ask conditionally) is a
+                    # CDN quirk that says nothing about the stream either way.
                     # 500/502/504 are CDN hiccups, not stream problems. 451 is
                     # permanent so it's deliberately excluded from the backoff tuple above.
                     skipped_403 += 1
@@ -2316,10 +2320,14 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
             def _keep(artifacts):
                 kept = []
                 for cache_key, writer in artifacts:
-                    if cache_key in _ALWAYS_BUILT_ARTIFACTS or artifact_in_use(cache_key, now=pass_started):
+                    usage = ('active' if cache_key in _ALWAYS_BUILT_ARTIFACTS
+                             else artifact_usage(cache_key, now=pass_started))
+                    if usage == 'active':
                         kept.append((cache_key, writer))
-                    else:
+                    elif usage == 'idle':
                         idle_keys.append(cache_key)
+                    # 'unrequested' (never fetched, or purged after 30 days):
+                    # built on its first request, not tracked here.
                 return kept
             xml_artifacts = _keep(xml_artifacts)
             m3u_artifacts = _keep(m3u_artifacts)
@@ -2355,10 +2363,11 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
             break
         if missing_m3u:
             logger.warning('[artifacts] still missing M3U artifact(s) after retry: %s', missing_m3u)
+        purged = 0
         try:
             purged, purged_bytes = purge_idle_artifacts(idle_keys, now=pass_started)
             if purged:
-                logger.info('[artifacts] removed %d cache file(s) not requested in %d days, freed %.1f MB',
+                logger.info('[artifacts] removed %d output(s) not requested in %d days, freed %.1f MB',
                             purged, ARTIFACT_PURGE_SECONDS // 86400, purged_bytes / 1024 / 1024)
         except Exception:
             logger.exception('[artifacts] idle-artifact purge failed')
@@ -2373,10 +2382,11 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
         except Exception:
             logger.exception('[artifacts] unused-artifact sweep failed')
         elapsed = time.monotonic() - started_at
-        if idle_keys:
+        skipped = len(idle_keys) - purged
+        if skipped:
             logger.info('[artifacts] refreshed %d XML artifact(s) and %d M3U artifact(s); '
                         'skipped %d not requested in %d days (%.1fs)', rebuilt_xml, rebuilt_m3u,
-                        len(idle_keys), ARTIFACT_IDLE_SECONDS // 86400, elapsed)
+                        skipped, ARTIFACT_IDLE_SECONDS // 86400, elapsed)
         else:
             logger.info('[artifacts] refreshed %d XML artifact(s) and %d M3U artifact(s) (%.1fs)',
                         rebuilt_xml, rebuilt_m3u, elapsed)
@@ -3730,9 +3740,13 @@ def _normalize_episode(season, episode):
     return episode
 
 
-def _upsert_programs(source, program_data_list, progress_cb=None):
+def _upsert_programs(source, program_data_list, progress_cb=None, replace_channel=False):
     if not program_data_list:
         return
+    # Off with the image proxy: that setting means "don't serve images from here".
+    if AppSettings.get().image_proxy_enabled is not False:
+        from app.saved_posters import save_posters
+        save_posters(source.name, program_data_list)
     channels = {ch.source_channel_id: ch for ch in source.channels.all()}
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=2)
@@ -3798,6 +3812,9 @@ def _upsert_programs(source, program_data_list, progress_cb=None):
         # cutoff between the scrape and the upsert, leaving stale rows permanently.
         win_start = min(_utc_aware(row.start_time) for row in incoming_rows)
         win_end   = max(_utc_aware(row.end_time)   for row in incoming_rows)
+        if replace_channel:
+            # The scraper's batch is the channel's whole schedule.
+            win_start, win_end = sanity_lo, sanity_hi
         window_to_ids.setdefault((win_start, win_end), []).append(channel_id)
 
     _ID_BATCH = 900  # stay under SQLite's default variable limit
@@ -4091,7 +4108,7 @@ def seed_sources():
         if untested:
             logger.warning('DRM sources not on DRM_BRIDGE_TRUSTED_SOURCES (PrismCast only until tested with '
                            'FastChannels Player): %s', ', '.join(untested))
-        default_disabled_sources = {'amazon_prime_free', 'amazon_sports', 'aenetworks_tve', 'fox_tve', 'discovery_tve', 'amcn_tve', 'fox_one', 'nbc_tve', 'warner_tve', 'cspan', 'sling', 'localnow', 'pluto', 'frndlytv', 'fubo', 'hdhomerun', 'freecast', 'vidaa', 'philo', 'directv', 'pbs', 'tubi', 'spectrum', 'espn', 'nfl', 'cbs_sports', 'free_networks', 'versant_tve', 'zeam', 'vix', 'univision_tve', 'disney_tve', 'tennis_tve', 'dazn_tve', 'cspan_tve', 'sundance_tve', 'cnn_tve', 'nesn_tve', 'monumental_tve', 'altitude_tve', 'myoutdoortv_tve', 'sportsnet_pittsburgh_tve', 'paramount', 'reelz_tve', 'b1g_plus', 'nsn', 'gray_local', 'ncaa', 'newsmax_tve', 'mlb', 'hbomax', 'hulu_live', 'youtubetv', 'bein_connect', 'peacock'}
+        default_disabled_sources = {'amazon_prime_free', 'amazon_sports', 'aenetworks_tve', 'fox_tve', 'discovery_tve', 'amcn_tve', 'fox_one', 'nbc_tve', 'warner_tve', 'cspan', 'sling', 'localnow', 'pluto', 'frndlytv', 'fubo', 'hdhomerun', 'freecast', 'vidaa', 'philo', 'directv', 'pbs', 'tubi', 'spectrum', 'espn', 'nfl', 'cbs_sports', 'free_networks', 'versant_tve', 'zeam', 'vix', 'univision_tve', 'disney_tve', 'tennis_tve', 'dazn_tve', 'cspan_tve', 'sundance_tve', 'cnn_tve', 'nesn_tve', 'monumental_tve', 'altitude_tve', 'myoutdoortv_tve', 'sportsnet_pittsburgh_tve', 'paramount', 'reelz_tve', 'b1g_plus', 'nsn', 'gray_local', 'ncaa', 'newsmax_tve', 'mlb', 'hbomax', 'hulu_live', 'youtubetv', 'bein_connect', 'peacock', 'free_events'}
         no_release = sorted({cls.source_name for cls in scrapers.values() if not getattr(cls, 'added_in', None)})
         if no_release:
             logger.warning('Sources without added_in (set it to the release they ship in): %s', ', '.join(no_release))
@@ -4700,6 +4717,11 @@ if __name__ == '__main__':
         if poster_removed:
             logger.info('[logo_cache] removed %d expired poster files', poster_removed)
 
+        from app.saved_posters import cleanup_saved_posters
+        saved_removed = cleanup_saved_posters()
+        if saved_removed:
+            logger.info('[saved_posters] removed %d old files', saved_removed)
+
         # Cache stats
         def _dir_stats(path):
             files = size = 0
@@ -4827,6 +4849,8 @@ if __name__ == '__main__':
             try:
                 with flask_app.app_context():
                     fc_player_bridge.check_playback_errors()
+                    from app.stick_network import check_unrequested_tunes
+                    check_unrequested_tunes()
                     fc_player_bridge.check_audio_diagnostics()
             except Exception as e:
                 logger.warning('[fc-player] playback-error watchdog check failed: %s', e)

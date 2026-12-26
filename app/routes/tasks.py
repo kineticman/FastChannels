@@ -309,6 +309,12 @@ def trigger_scrape(source_name: str, *, force_full: bool = False):
                 )
                 logger.info('Enqueued follow-up force-full scrape for %s', source_name)
                 return
+            if force_full and not base_active and force_job_id not in q.get_job_ids():
+                # The forced scrape is already running, so it may have read
+                # what this request changed; queue another behind it.
+                q.enqueue('app.worker.run_scraper', source_name, True, job_timeout=3600, job_id=job_id)
+                logger.info('Enqueued follow-up force-full scrape for %s', source_name)
+                return
             logger.info('Scrape already queued/running for %s', source_name)
             return
         q.enqueue('app.worker.run_scraper', source_name, force_full, job_timeout=3600, job_id=job_id)

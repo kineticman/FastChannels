@@ -1,3 +1,4 @@
+{% from 'admin/_channel_change_row.html' import change_row %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -187,6 +188,64 @@
       font-size: 0.86rem;
       text-align: center;
     }
+    button.badge { font-family: inherit; cursor: pointer; }
+    button.badge:hover { border-color: var(--accent); color: var(--text-strong); }
+    .show-all {
+      width: 100%;
+      margin-top: 0.7rem;
+      padding: 0.6rem;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: none;
+      color: var(--accent-soft);
+      font: inherit;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .show-all:hover { border-color: var(--accent); background: var(--accent-bg); }
+    /* Fixed height so filtering doesn't resize the dialog. */
+    .changes-dialog {
+      width: min(760px, calc(100vw - 2rem));
+      height: min(800px, calc(100vh - 3rem));
+      margin: auto;
+      padding: 0;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--surface);
+      color: var(--text);
+    }
+    .changes-dialog[open] { display: flex; flex-direction: column; }
+    .changes-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
+    .changes-head { padding: 1rem 1.05rem; border-bottom: 1px solid var(--border); }
+    .changes-title { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.75rem; }
+    .changes-title h2 { font-size: 1.05rem; color: var(--text-strong); }
+    .changes-count { color: var(--text-soft); font-size: 0.82rem; }
+    .changes-close {
+      margin-left: auto;
+      border: 0;
+      background: none;
+      color: var(--text-soft);
+      font-size: 1.5rem;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .changes-close:hover { color: var(--text); }
+    .changes-filters { display: flex; gap: 0.6rem; }
+    .changes-filters input, .changes-filters select {
+      flex: 1;
+      min-width: 0;
+      padding: 0.5rem 0.65rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.86rem;
+    }
+    .changes-body { flex: 1; overflow-y: auto; padding: 1rem 1.05rem; }
+    .changes-body .rows { align-content: start; }
+    .changes-body .row[hidden] { display: none; }
     .footer-note {
       margin-top: 1rem;
       color: var(--text-soft);
@@ -288,28 +347,22 @@
         <div class="mini-heading">By Source</div>
         <div class="source-list">
           {% for source, count in new_counts %}
-          <span class="badge"><strong>{{ count }}</strong> {{ source }}</span>
+          <button type="button" class="badge" data-section="new" data-title="New{{ window_heading }}" data-source="{{ source }}" title="List these channels"><strong>{{ count }}</strong> {{ source }}</button>
           {% endfor %}
           {% if not new_counts %}
           <span class="badge">No new rows in window</span>
           {% endif %}
         </div>
         <div class="rows">
-          {% for channel, source in new_rows[:12] %}
-          <div class="row">
-            <div class="row-top">
-              <div class="row-title">{{ channel.name }}</div>
-              <div class="row-source">{{ source.display_name }}</div>
-            </div>
-            <div class="row-meta">
-              Inserted {{ channel.created_at|localtime }} ·
-              Channel ID <code>{{ channel.source_channel_id }}</code>
-            </div>
-          </div>
+          {% for channel, source in new_rows[:card_limit] %}
+          {{ change_row('new', channel, source) }}
           {% else %}
           <div class="empty">No new channels have been inserted in this window.</div>
           {% endfor %}
         </div>
+        {% if new_rows|length > card_limit %}
+        <button type="button" class="show-all" data-section="new" data-title="New{{ window_heading }}">Show all {{ new_rows|length }} channels</button>
+        {% endif %}
       </section>
 
       <section class="card">
@@ -326,28 +379,22 @@
         <div class="mini-heading">By Source</div>
         <div class="source-list">
           {% for source, count in inferred_lost_counts %}
-          <span class="badge"><strong>{{ count }}</strong> {{ source }}</span>
+          <button type="button" class="badge" data-section="inactive" data-title="Now Inactive{{ window_heading }}" data-source="{{ source }}" title="List these channels"><strong>{{ count }}</strong> {{ source }}</button>
           {% endfor %}
           {% if not inferred_lost_counts %}
           <span class="badge">No inactive updates in window</span>
           {% endif %}
         </div>
         <div class="rows">
-          {% for channel, source in inferred_lost_rows[:12] %}
-          <div class="row">
-            <div class="row-top">
-              <div class="row-title">{{ channel.name }}</div>
-              <div class="row-source">{{ source.display_name }}</div>
-            </div>
-            <div class="row-meta">
-              Went inactive {% if channel.went_inactive_at %}{{ channel.went_inactive_at|localtime }}{% else %}unknown{% endif %} ·
-              Last seen {% if channel.last_seen_at %}{{ channel.last_seen_at|localtime }}{% else %}unknown{% endif %}
-            </div>
-          </div>
+          {% for channel, source in inferred_lost_rows[:card_limit] %}
+          {{ change_row('inactive', channel, source) }}
           {% else %}
           <div class="empty">No inactive channel rows were updated in this window.</div>
           {% endfor %}
         </div>
+        {% if inferred_lost_rows|length > card_limit %}
+        <button type="button" class="show-all" data-section="inactive" data-title="Now Inactive{{ window_heading }}">Show all {{ inferred_lost_rows|length }} channels</button>
+        {% endif %}
       </section>
 
       <section class="card">
@@ -355,29 +402,22 @@
         <div class="section-subtitle">Channels still active, but already missing from one or more recent scrapes. Best early-warning section.</div>
         <div class="source-list">
           {% for source, count in at_risk_counts %}
-          <span class="badge"><strong>{{ count }}</strong> {{ source }}</span>
+          <button type="button" class="badge" data-section="at_risk" data-title="At Risk" data-source="{{ source }}" title="List these channels"><strong>{{ count }}</strong> {{ source }}</button>
           {% endfor %}
           {% if not at_risk_counts %}
           <span class="badge">No at-risk rows</span>
           {% endif %}
         </div>
         <div class="rows">
-          {% for channel, source in at_risk_rows[:12] %}
-          <div class="row">
-            <div class="row-top">
-              <div class="row-title">{{ channel.name }}</div>
-              <div class="row-source">{{ source.display_name }}</div>
-            </div>
-            <div class="row-meta">
-              Missed {{ channel.missed_scrapes or 0 }} scrape{{ 's' if (channel.missed_scrapes or 0) != 1 }}{% if source.scrape_cron %} (cron <code>{{ source.scrape_cron }}</code>){% elif source.scrape_interval %} (every {{ source.scrape_interval }}m){% endif %} ·
-              Last seen {% if channel.last_seen_at %}{{ channel.last_seen_at|localtime }}{% else %}unknown{% endif %} ·
-              <code>{{ channel.source_channel_id }}</code>
-            </div>
-          </div>
+          {% for channel, source in at_risk_rows[:card_limit] %}
+          {{ change_row('at_risk', channel, source) }}
           {% else %}
           <div class="empty">No active channels are currently flagged as at risk.</div>
           {% endfor %}
         </div>
+        {% if at_risk_rows|length > card_limit %}
+        <button type="button" class="show-all" data-section="at_risk" data-title="At Risk">Show all {{ at_risk_rows|length }} channels</button>
+        {% endif %}
       </section>
 
       <section class="card">
@@ -385,28 +425,22 @@
         <div class="section-subtitle">Channels that were missing from scrapes and have come back. Timing is approximate.</div>
         <div class="source-list">
           {% for source, count in returned_counts %}
-          <span class="badge"><strong>{{ count }}</strong> {{ source }}</span>
+          <button type="button" class="badge" data-section="returned" data-title="Returned{{ window_heading }}" data-source="{{ source }}" title="List these channels"><strong>{{ count }}</strong> {{ source }}</button>
           {% endfor %}
           {% if not returned_counts %}
           <span class="badge">No returned channels in window</span>
           {% endif %}
         </div>
         <div class="rows">
-          {% for channel, source in returned_rows[:12] %}
-          <div class="row">
-            <div class="row-top">
-              <div class="row-title">{{ channel.name }}</div>
-              <div class="row-source">{{ source.display_name }}</div>
-            </div>
-            <div class="row-meta">
-              Returned {{ channel.returned_at|localtime }} ·
-              Last seen {% if channel.last_seen_at %}{{ channel.last_seen_at|localtime }}{% else %}unknown{% endif %}
-            </div>
-          </div>
+          {% for channel, source in returned_rows[:card_limit] %}
+          {{ change_row('returned', channel, source) }}
           {% else %}
           <div class="empty">No channels returned to the lineup in this window.</div>
           {% endfor %}
         </div>
+        {% if returned_rows|length > card_limit %}
+        <button type="button" class="show-all" data-section="returned" data-title="Returned{{ window_heading }}">Show all {{ returned_rows|length }} channels</button>
+        {% endif %}
       </section>
 
       <section class="card">
@@ -423,30 +457,22 @@
         <div class="mini-heading">By Source</div>
         <div class="source-list">
           {% for source, count in content_swap_counts %}
-          <span class="badge"><strong>{{ count }}</strong> {{ source }}</span>
+          <button type="button" class="badge" data-section="swapped" data-title="Content Swapped{{ window_heading }}" data-source="{{ source }}" title="List these channels"><strong>{{ count }}</strong> {{ source }}</button>
           {% endfor %}
           {% if not content_swap_counts %}
           <span class="badge">No content swaps in window</span>
           {% endif %}
         </div>
         <div class="rows">
-          {% for channel, source in content_swap_rows[:12] %}
-          <div class="row">
-            <div class="row-top">
-              <div class="row-title">🔁 {% if channel.previous_name and channel.previous_name != channel.name %}{{ channel.previous_name }} → {% endif %}{{ channel.name }}</div>
-              <div class="row-source">{{ source.display_name }}</div>
-            </div>
-            <div class="row-meta">
-              Swapped {{ channel.identity_changed_at|localtime }} ·
-              Channel ID <code>{{ channel.source_channel_id }}</code> ·
-              Gracenote {% if channel.previous_gracenote_id and channel.previous_gracenote_id != channel.gracenote_id %}<code>{{ channel.previous_gracenote_id }}</code> → {% endif %}{% if channel.gracenote_id %}<code>{{ channel.gracenote_id }}</code>{% else %}none{% endif %} ({{ channel.gracenote_mode or 'auto' }})
-            </div>
-            <div class="row-note">Now airing different content — review the Gracenote mapping on the Channels page.</div>
-          </div>
+          {% for channel, source in content_swap_rows[:card_limit] %}
+          {{ change_row('swapped', channel, source) }}
           {% else %}
           <div class="empty">No enabled channels have swapped content in this window.</div>
           {% endfor %}
         </div>
+        {% if content_swap_rows|length > card_limit %}
+        <button type="button" class="show-all" data-section="swapped" data-title="Content Swapped{{ window_heading }}">Show all {{ content_swap_rows|length }} channels</button>
+        {% endif %}
       </section>
     </div>
 
@@ -489,6 +515,92 @@
       Data shown is based on what FastChannels currently tracks during scrapes. Have feedback? Let us know on the forum.
     </p>
   </div>
+  <dialog class="changes-dialog" id="changesDialog" aria-labelledby="changesTitle">
+    <div class="changes-head">
+      <div class="changes-title">
+        <h2 id="changesTitle"></h2>
+        <span class="changes-count" id="changesCount" aria-live="polite"></span>
+        <button type="button" class="changes-close" id="changesClose" aria-label="Close">&times;</button>
+      </div>
+      <div class="changes-filters">
+        <input type="search" id="changesSearch" placeholder="Search channels" aria-label="Search channels">
+        <select id="changesSource" aria-label="Source"></select>
+      </div>
+    </div>
+    <div class="changes-body" id="changesBody">
+      <div class="empty" id="changesMessage"></div>
+      <div class="rows" id="changesRows"></div>
+    </div>
+  </dialog>
+<script>
+(() => {
+  const el = id => document.getElementById(id);
+  const dialog = el('changesDialog'), list = el('changesRows'), message = el('changesMessage');
+  const search = el('changesSearch'), sourceSelect = el('changesSource'), count = el('changesCount');
+  const baseQuery = {window: {{ selected_window|tojson }}, kind: {{ selected_kind|tojson }}};
+  let rows = [], request = 0;
+
+  function say(text) {
+    message.textContent = text;
+    message.hidden = !text;
+  }
+
+  function applyFilters() {
+    const term = search.value.trim().toLowerCase();
+    let shown = 0;
+    for (const row of rows) {
+      const match = (!sourceSelect.value || row.el.dataset.source === sourceSelect.value)
+        && (!term || row.text.includes(term));
+      row.el.hidden = !match;
+      if (match) shown++;
+    }
+    count.textContent = shown === rows.length ? `${shown} channels` : `${shown} of ${rows.length} channels`;
+    say(shown ? '' : 'No channels match.');
+    el('changesBody').scrollTop = 0;
+  }
+
+  async function openList(button) {
+    const current = ++request;
+    const {section, title, source = ''} = button.dataset;
+    el('changesTitle').textContent = title;
+    rows = [];
+    list.replaceChildren();
+    count.textContent = '';
+    search.value = '';
+    search.disabled = sourceSelect.disabled = true;
+    sourceSelect.replaceChildren(new Option('All sources', ''));
+    say('Loading…');
+    document.body.style.overflow = 'hidden';
+    dialog.showModal();
+    try {
+      const resp = await fetch('/admin/reports/channel-changes?' + new URLSearchParams({...baseQuery, section}));
+      if (!resp.ok) throw new Error(resp.status);
+      const html = await resp.text();
+      if (current !== request) return;
+      list.innerHTML = html;
+    } catch (err) {
+      if (current === request) say('Could not load the list. Close this and try again.');
+      return;
+    }
+    rows = [...list.querySelectorAll('.row')].map(row => ({el: row, text: row.textContent.toLowerCase()}));
+    const totals = new Map();
+    for (const row of rows) totals.set(row.el.dataset.source, (totals.get(row.el.dataset.source) || 0) + 1);
+    for (const name of [...totals.keys()].sort((a, b) => a.localeCompare(b))) {
+      sourceSelect.add(new Option(`${name} (${totals.get(name)})`, name));
+    }
+    if (totals.has(source)) sourceSelect.value = source;
+    search.disabled = sourceSelect.disabled = false;
+    applyFilters();
+  }
+
+  document.querySelectorAll('button[data-section]').forEach(b => b.addEventListener('click', () => openList(b)));
+  search.addEventListener('input', applyFilters);
+  sourceSelect.addEventListener('change', applyFilters);
+  el('changesClose').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', e => { if (e.target === dialog) dialog.close(); });
+  dialog.addEventListener('close', () => { request++; document.body.style.overflow = ''; });
+})();
+</script>
 <script src="{{ url_for('static', filename='js/admin_theme.js') }}"></script>
   {% include 'admin/_update_modal.html' %}
 </body>

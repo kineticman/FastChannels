@@ -27,6 +27,15 @@ Key facts established by probing:
 - Channel list + guide: /api/v3/epg-channels/ (one per 24/7 feed, each with
   its currentlyPlaying content) and /api/v3/epg-channels/<id>/assets, public.
 
+- Subscribers who pay Tennis Channel directly choose that in the source
+  settings and sign in with email + password (tennis_site.py).
+- tennischannel.com was rebuilt in 2026 and no longer uses the API above,
+  which still answers. New TV-provider sign-ins go through the new site; ones
+  made before that (tennis_mvpd_auth has a 'device_identifier', no
+  'site_device') keep using the API above until they're redone. The free
+  channels play from the new site first and fall back to the API; the guide
+  does the reverse, since the new site's covers only about a day.
+
 Not verified for Tennis Channel itself: the test account's provider doesn't
 carry it, so its check-access response shape comes from the site's code.
 """
@@ -40,10 +49,12 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from .base import BaseScraper, ChannelData, ProgramData
+from .base import BaseScraper, ChannelData, ConfigField, ProgramData
+from .tennis_site import (CONTENT_ID, CONTENT_IDS, PROVIDER_SESSION_KEY, SESSION_KEY, DirectSession,
+                          ProviderSession, SignInRefused, free_stream, live_guide, request_playback, stream_entry)
 from ..gracenote_map import resolve_gracenote
 from ..tve.accounts import tve_account_for
-from ..tve.adobe_pass import MvpdCooldownMixin, TVEAuthError, TVENotAuthorizedError
+from ..tve.adobe_pass import MvpdCooldownMixin, TVEAuthError, TVENotAuthorizedError, adobe_profile_lapsed
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +75,10 @@ _DEFAULT_EPG_CHANNEL = '893'
 _LOGO = f'{SITE}/image/120x120/4bc747a8-93ed-4078-82b9-f2bc83adc28f.png'
 # EPG channel id → our name; the site calls two of them "GraceNote".
 _NAMES = {'893': 'Tennis Channel', '930': 'Tennis Channel 2', '931': 'Pickleball TV'}
+
+# The free feeds, for when the older API's channel list can't be read:
+# EPG channel id → content id.
+_FREE_FEEDS = {'930': '1755560', '931': '2041008'}
 
 _GUIDE_DAYS = 7
 # The stream URL's Akamai token (hdnea) lasts about a minute; the first
@@ -114,8 +129,19 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
     license_url = _LICENSE_URL
     all_channels_require_drm_bridge = True
 
+    config_schema = [
+        ConfigField('sign_in_method', 'How do you get Tennis Channel?', field_type='select', default='tve',
+                    options=[{'value': 'tve', 'label': 'Through a TV provider'},
+                             {'value': 'subscription', 'label': 'Tennis Channel subscription'}],
+                    help_text='Subscription: the plan sold on tennischannel.com. Beta: not yet tested with a '
+                              'subscriber account.'),
+        ConfigField('email', 'Tennis Channel email', placeholder='email@example.com'),
+        ConfigField('password', 'Tennis Channel password', field_type='password', secret=True),
+    ]
+
     def __init__(self, config: dict | None = None):
         super().__init__(config)
+        self._live_guide: dict | None = None
         self.session.headers.update({'User-Agent': UA, 'Origin': SITE, 'Referer': SITE + '/'})
 
     # ── channels + guide ─────────────────────────────────────────────────────
@@ -142,8 +168,8 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
             r.raise_for_status()
             rows = (r.json() or {}).get('data') or []
         except (requests.RequestException, ValueError) as exc:
-            logger.warning('[tennis_tve] could not read the channel list: %s', exc)
-            rows = []
+            logger.warning('[tennis_tve] could not read the channel list, using the known one: %s', exc)
+            return feeds + [{'epg': epg, 'content': content, 'free': True} for epg, content in _FREE_FEEDS.items()]
         for row in rows:
             epg = str(row.get('id'))
             content = ((row.get('currentlyPlaying') or row.get('nextPlaying') or {}).get('content') or {})
@@ -186,7 +212,7 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
     def fetch_epg(self, channels: list[ChannelData], **kwargs) -> list[ProgramData]:
         programs = []
         for ch in channels:
-            programs.extend(self._guide(ch.source_channel_id))
+            programs.extend(self._guide(ch.source_channel_id) or self._site_guide(ch.source_channel_id))
         logger.debug('[tennis_tve] %d guide entries', len(programs))
         return programs
 
@@ -215,6 +241,21 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
         programs.sort(key=lambda p: p.start_time)
         return programs
 
+    def _site_guide(self, epg_channel: str) -> list[ProgramData]:
+        """About a day of guide from the new site, for when the older API has none."""
+        if self._live_guide is None:
+            try:
+                self._live_guide = live_guide()
+                logger.info('[tennis_tve] guide taken from tennischannel.com (about a day)')
+            except (requests.RequestException, ValueError, TypeError) as exc:
+                logger.warning('[tennis_tve] could not read the guide on tennischannel.com: %s', exc)
+                self._live_guide = {}
+        return [ProgramData(
+            source_channel_id=epg_channel, title=e['title'], episode_title=e['episode'] or None,
+            start_time=datetime.fromtimestamp(e['start'], timezone.utc),
+            end_time=datetime.fromtimestamp(e['end'], timezone.utc), category='Sports',
+        ) for e in self._live_guide.get(epg_channel) or [] if e['title'] and e['end'] > e['start']]
+
     # ── playback ─────────────────────────────────────────────────────────────
 
     def audit_resolve(self, raw_url: str) -> str:
@@ -230,6 +271,17 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
         epg, _, content = path.partition('/')
         if not epg or not content:
             raise ValueError(f'Unsupported Tennis Channel stream URL: {raw_url}')
+        if 'free=1' not in query and self._subscriber():
+            return self._keep(epg, self.direct_session().playback())
+        if 'free=1' not in query and (session := self._provider_session()):
+            return self._keep(epg, self._provider_stream(session))
+        if 'free=1' in query and epg in CONTENT_IDS:
+            try:
+                entry = free_stream(epg)
+            except (requests.RequestException, RuntimeError) as exc:
+                logger.warning('[tennis_tve] %s: falling back to the older API: %s', epg, exc)
+            else:
+                return self._keep(epg, entry)
         streams = dict(self.cache.get('tennis_streams') or {})
         cached = streams.get(epg)
         if cached and cached.get('content') == content and float(cached.get('exp') or 0) - time.time() > _STREAM_MIN_LIFE:
@@ -249,6 +301,48 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
         self._update_cache('tennis_streams', streams)
         return stream
 
+    # ── Tennis Channel subscription (tennis_site.py) ───────────────────────
+
+    def _subscriber(self) -> bool:
+        return self.config.get('sign_in_method') == 'subscription'
+
+    def _keep(self, epg: str, entry: dict) -> str:
+        self._update_cache('tennis_streams', {**(self.cache.get('tennis_streams') or {}), epg: entry})
+        return entry['stream']
+
+    def direct_session(self) -> DirectSession:
+        email, password = (self.config.get('email') or '').strip(), self.config.get('password') or ''
+        if not email or not password:
+            raise TVEAuthError('Tennis Channel: not signed in yet — enter your Tennis Channel email and password '
+                               'in the source settings.')
+        return DirectSession(email, password, self.cache.get(SESSION_KEY),
+                             lambda session: self._save_session(SESSION_KEY, session))
+
+    def _save_session(self, cache_key: str, session: dict) -> None:
+        from ..config_store import persist_source_cache_updates
+        from ..models import Source
+        self.cache[cache_key] = session
+        source = Source.query.filter_by(name=self.source_name).first()
+        if source:
+            persist_source_cache_updates(source.id, {cache_key: session})
+
+    # ── TV provider, through the new site (tennis_site.py) ───────────────────
+
+    def _provider_session(self) -> ProviderSession | None:
+        """The sign-in made through the new site, or None for one from before."""
+        auth = self._auth()
+        if not auth.get('site_device'):
+            return None
+        return ProviderSession(auth['mso_id'], auth['site_device'], self.cache.get(PROVIDER_SESSION_KEY),
+                               lambda session: self._save_session(PROVIDER_SESSION_KEY, session))
+
+    def _provider_stream(self, session: ProviderSession) -> dict:
+        try:
+            return session.playback()
+        except SignInRefused as exc:
+            raise self._sign_in_needed(f'Tennis Channel: the {session.mso_id} sign-in has expired — sign in again '
+                                       'under Settings → TV Everywhere.') from exc
+
     def _access_code(self, content: str, media_token: str) -> str:
         r = self.session.post(f'{SITE}/api/v3/contents/{content}/check-access', json={'type': 'mvpd'}, timeout=20,
                               headers={'Accept': 'application/json', 'X-Mvpd-Token': media_token})
@@ -262,7 +356,19 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
 
     @classmethod
     def get_license_url(cls, config: dict, channel_id: str | None = None) -> str | None:
-        return cls.license_url
+        entry = (config.get('tennis_streams') or {}).get(channel_id or '') or {}
+        if not entry.get('license_url'):
+            return cls.license_url
+        # The license token lasts 6 hours; a longer watch renews with a new one.
+        if entry['license_exp'] - time.time() < 60:
+            try:
+                free_id = entry.get('content_id')
+                cookies = {} if free_id else (config.get(entry.get('session') or SESSION_KEY) or {}).get('cookies') or {}
+                body, _ = request_playback(cookies, free_id or CONTENT_ID)
+                return stream_entry(body)['license_url']
+            except (requests.RequestException, RuntimeError) as exc:
+                logger.warning('[tennis_tve] could not renew the license token: %s', exc)
+        return entry['license_url']
 
     @classmethod
     def prepare_license_request(
@@ -283,9 +389,9 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
     def _auth(self) -> dict:
         account = tve_account_for(self.source_name)
         auth = ((account.config or {}).get('tennis_mvpd_auth') or {}) if account else {}
-        if not auth.get('device_identifier') or not auth.get('mso_id'):
+        if not (auth.get('site_device') or auth.get('device_identifier')) or not auth.get('mso_id'):
             raise self._sign_in_needed(
-                'Tennis Channel: not signed in yet — use "Sign in" for Tennis Channel under Settings → TV Everywhere.')
+                'Tennis Channel: not signed in yet — sign in from its card on the Sources page.')
         return auth
 
     def _client_token(self, device_identifier: str, force: bool = False) -> str:
@@ -313,8 +419,7 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
         media_token = (decision.get('token') or {}).get('serializedToken')
         if decision.get('authorized') and media_token:
             return media_token
-        if r.status_code == 401 or (decision.get('error') or {}).get('code') in ('authenticated_profile_missing',
-                                                                                  'authenticated_profile_expired'):
+        if r.status_code == 401 or adobe_profile_lapsed(r):
             raise self._sign_in_needed(
                 f'Tennis Channel: the {auth["mso_id"]} sign-in has expired — sign in again under Settings → TV Everywhere.')
         raise TVENotAuthorizedError(f'Tennis Channel: your TV provider ({auth["mso_id"]}) doesn\'t include Tennis Channel.')

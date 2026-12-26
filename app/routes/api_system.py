@@ -202,7 +202,12 @@ def station_now_playing(station_id):
     suggested stationId actually matches what their channel is broadcasting.
     """
     from ..tvtv_lookup import lookup_now_playing
-    result = lookup_now_playing(str(station_id).strip())
+    # ?channel=<id>: also compare the station's coming airings with that
+    # channel's own (the guide picker's "same schedule" check).
+    channel = None
+    if channel_id := request.args.get('channel', type=int):
+        channel = db.session.get(Channel, channel_id)
+    result = lookup_now_playing(str(station_id).strip(), channel)
     if not result.get('found') and result.get('error') == 'not_in_index':
         return jsonify(result), 404
     return jsonify(result)

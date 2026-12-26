@@ -128,8 +128,7 @@ def _mixed_guide_unsupported(dvr_url: str):
     if parsed < _MIXED_GUIDE_MIN_DVR_VERSION:
         error = (f'Channels DVR {version} is too old for mixed guide mode, which needs '
                  '2026.08.25 or newer. Gracenote channels in this feed would show no guide. '
-                 'Update Channels DVR, or switch this feed back to separate standard + '
-                 'Gracenote playlists.')
+                 'Update Channels DVR first.')
     else:
         return None
     return jsonify({
@@ -2278,7 +2277,11 @@ def _reconcile_drm_bridge_mode() -> None:
                 ch.requires_drm_bridge = False
                 ch.is_active = False
                 ch.is_enabled = False
-                ch.disable_reason = ch.disable_reason or 'DRM'
+                # An AuditError label can outlive the outage it recorded. Kept here,
+                # it would hide the channel from the recovery above, which only
+                # looks for DRM, and leave it off after the bridge comes back.
+                if not ch.disable_reason or ch.disable_reason.startswith('AuditError'):
+                    ch.disable_reason = 'DRM'
             disabled += len(rows)
             if rows:
                 per_source.setdefault(source_name, []).append(f'disabled {len(rows)}')

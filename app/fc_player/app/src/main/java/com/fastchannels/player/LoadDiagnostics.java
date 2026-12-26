@@ -11,6 +11,7 @@ import android.view.Display;
 
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.DecoderCounters;
@@ -46,6 +47,7 @@ import java.util.function.Supplier;
 @UnstableApi
 final class LoadDiagnostics implements AnalyticsListener {
     static final String TAG = "FCPlayer.Diag";
+    private static final String PLAYBACK_TAG = "FCPlayer.Playback";
     private static final long TICK_MS = 5_000;
     private static final long SLOW_CHUNK_MS = 2_500;
 
@@ -70,6 +72,7 @@ final class LoadDiagnostics implements AnalyticsListener {
         @Override
         public void run() {
             logTick();
+            watchQuality();
             handler.postDelayed(this, TICK_MS);
         }
     };
@@ -94,6 +97,7 @@ final class LoadDiagnostics implements AnalyticsListener {
         slowChunks = 0;
         chunkCount = 0;
         tickCount = 0;
+        resetQuality();
         handler.removeCallbacks(tick);
         handler.postDelayed(tick, TICK_MS);
         Log.i(TAG, "tune channel_key=" + key() + " " + display());
@@ -221,6 +225,58 @@ final class LoadDiagnostics implements AnalyticsListener {
             }
         }
         Log.w(TAG, sb.toString());
+    }
+
+    private static final int LOW_QUALITY_TICKS = 36;  // 3 minutes
+    private int lowTicks = 0;
+    private int lowTicksWithBandwidth = 0;
+    private boolean lowQualityLogged = false;
+
+    private void resetQuality() {
+        lowTicks = 0;
+        lowTicksWithBandwidth = 0;
+        lowQualityLogged = false;
+    }
+
+    /** One line when the picture has stayed far below the best this channel offers for 3
+     * minutes although the connection could carry it, and one when it recovers. Logged under
+     * the playback tag because FastChannels copies that one into its own log. A slow
+     * connection is not reported: low quality is the right choice there. */
+    private void watchQuality() {
+        Format now = player.getVideoFormat();
+        if (now == null || now.height <= 0 || !player.isPlaying()) return;
+        Format best = now;
+        for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
+            if (group.getType() != C.TRACK_TYPE_VIDEO) continue;
+            for (int i = 0; i < group.length; i++) {
+                // "Selected" is every rendition the player may switch between.
+                if (group.isTrackSelected(i) && group.getTrackFormat(i).height > best.height) {
+                    best = group.getTrackFormat(i);
+                }
+            }
+        }
+        if (now.height > best.height * 0.6f) {
+            if (lowQualityLogged) {
+                Log.i(PLAYBACK_TAG, "quality recovered to " + describe(now) + " after "
+                        + lowTicks * TICK_MS / 60_000 + " min channel_key=" + key());
+            }
+            resetQuality();
+            return;
+        }
+        lowTicks++;
+        if (best.bitrate > 0 && bandwidth.getBitrateEstimate() * 0.7 > best.bitrate) lowTicksWithBandwidth++;
+        if (!lowQualityLogged && lowTicks >= LOW_QUALITY_TICKS && lowTicksWithBandwidth >= lowTicks * 0.8) {
+            lowQualityLogged = true;
+            Log.w(PLAYBACK_TAG, String.format(Locale.US,
+                    "quality stuck at %s for %d min, best is %s, bandwidth %.1fMbps, liveOffset %.1fs channel_key=%s",
+                    describe(now), lowTicks * TICK_MS / 60_000, describe(best),
+                    bandwidth.getBitrateEstimate() / 1e6,
+                    player.getCurrentLiveOffset() == C.TIME_UNSET ? -1 : player.getCurrentLiveOffset() / 1000.0, key()));
+        }
+    }
+
+    private static String describe(Format f) {
+        return f.width + "x" + f.height + "/" + (f.bitrate > 0 ? f.bitrate / 1000 + "k" : "?");
     }
 
     private boolean tuneSummaryLogged = false;
@@ -373,9 +429,33 @@ final class LoadDiagnostics implements AnalyticsListener {
         tickCount++;
         logHighAllocator();
         Log.i(TAG, "tick#" + tickCount + " state=" + stateName(player.getPlaybackState())
-                + " pos=" + player.getCurrentPosition() / 1000 + "s " + where() + " " + decoderProgress() + " " + snapshot()
+                + playState() + " pos=" + player.getCurrentPosition() / 1000 + "s " + where() + " " + decoderProgress() + " " + snapshot()
                 + " rebuffers=" + rebuffers + "(" + rebufferTotalMs + "ms) slowChunks=" + slowChunks
                 + "/" + chunkCount);
+    }
+
+    /** Whether the player is meant to be running. READY covers a paused player too, and a
+     * paused one looks just like a frozen one in every other number here (forum #4566). */
+    private String playState() {
+        int suppressed = player.getPlaybackSuppressionReason();
+        return (player.getPlayWhenReady() ? " play" : " PAUSED")
+                + (suppressed == Player.PLAYBACK_SUPPRESSION_REASON_NONE ? "" : " SUPPRESSED(" + suppressed + ")");
+    }
+
+    @Override
+    public void onPlayWhenReadyChanged(EventTime eventTime, boolean playWhenReady, int reason) {
+        String r = reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ? "USER_REQUEST"
+                : reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ? "AUDIO_FOCUS_LOSS"
+                : reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ? "AUDIO_BECOMING_NOISY"
+                : reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE ? "REMOTE" : String.valueOf(reason);
+        // USER_REQUEST is any setPlayWhenReady call, this app's own included; one that came
+        // through the media session has a "session command" line just before it.
+        trace((playWhenReady ? "PLAY" : "PAUSE") + " reason=" + r + " channel_key=" + key());
+    }
+
+    @Override
+    public void onPlaybackSuppressionReasonChanged(EventTime eventTime, int reason) {
+        trace("suppression reason=" + reason);
     }
 
     private static String stateName(int s) {

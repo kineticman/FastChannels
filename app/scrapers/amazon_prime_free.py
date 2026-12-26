@@ -12,8 +12,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from typing import Any
 
+import requests as _requests
+
 from . import stream_pin
-from .base import BaseScraper, ChannelData, ConfigField, ProgramData, infer_language_from_metadata
+from .base import BaseScraper, ChannelData, ConfigField, ProgramData, ScrapeRetrySoonError, infer_language_from_metadata
 from .category_utils import infer_category_from_name
 from ..gracenote_map import resolve_gracenote
 
@@ -164,6 +166,13 @@ class AmazonPrimeFreeScraper(BaseScraper):
     _NATIVE_MAX_VIDEO_RESOLUTION = '1080p'
     _PRS_WORKERS = 20        # parallel HTTP workers for bulk resolution
     _PRS_TIMEOUT = 10        # per-request timeout (seconds)
+    _PE_MISS_LIMIT = 3       # same as the worker's grace for missing channels
+    _LIVE_TV_ATTEMPTS = 3
+    _LIVE_TV_RETRY_SECONDS = 5
+    _PAGE_RETRY_SECONDS = (3, 8)   # waits between tries of one listing page
+    # Envelopes come from the Live TV listing, so an expired one can be replaced
+    # from there at play time. Sports gets its own from the event's page.
+    _LISTING_ENVELOPES = True
 
     def __init__(self, config: dict | None = None):
         super().__init__(config)
@@ -215,13 +224,17 @@ class AmazonPrimeFreeScraper(BaseScraper):
         # {station_gti: {"pe": str, "expiry": ms, "asin": str}}. Each channel's PE is bound to
         # THAT channel's content — using one channel's PE for another returns the wrong stream.
         # The PE TTL is ~3 h and the scrape interval is well under that, so a scraped PE is
-        # normally still valid at play time; if expired we re-mint via enrichItemMetadata (ASIN).
+        # normally still valid at play time; if not, resolve() reads the listing again.
         # channel_pe lives in the source_cache table (regenerable, pruned each scrape).
         raw_cpe = self.cache.get("channel_pe") or {}
         self._channel_pe: dict[str, dict[str, Any]] = (
             raw_cpe if isinstance(raw_cpe, dict) else {}
         )
         self._harvested_channel_pe_ids: set[str] = set()
+        # Set when station pagination stopped before Amazon said it was done.
+        self._listing_cut_short = False
+        # Error codes from the last GetLivePlaybackResources call in _resolve_live().
+        self._live_errors: list[str] = []
 
     # ------------------------------------------------------------------
     # DRM / license support
@@ -301,11 +314,13 @@ class AmazonPrimeFreeScraper(BaseScraper):
 
     @classmethod
     def _get_live_playback_resources(cls, config: dict, title_id: str,
-                                     pe: str | None = None) -> dict | None:
+                                     pe: str | None = None,
+                                     errors: list[str] | None = None) -> dict | None:
         """POST GetLivePlaybackResources with the full multi-resource body and return the
         parsed response (livePlaybackUrls + sessionization + widevineServiceCertificate), or
         None on error. `pe` must be the per-channel playbackEnvelope for `title_id` — the
-        endpoint returns whatever content the PE is bound to, ignoring title_id otherwise."""
+        endpoint returns whatever content the PE is bound to, ignoring title_id otherwise.
+        An error code Amazon answers with is added to `errors`."""
         import uuid as _uuid
         import requests as _req
         pe = pe or cls._channel_pe_for(config, title_id)
@@ -377,6 +392,8 @@ class AmazonPrimeFreeScraper(BaseScraper):
         if data.get('globalError'):
             logger.warning('[amazon] GetLivePlaybackResources globalError for %s: %s',
                            title_id[:40], data['globalError'])
+            if errors is not None and isinstance(data['globalError'], dict):
+                errors.append(str(data['globalError'].get('code') or ''))
             return None
         return data
 
@@ -475,12 +492,12 @@ class AmazonPrimeFreeScraper(BaseScraper):
         # three-miss grace: a short pagination run once dropped 210 at once.
         self.excluded_channel_ids = set()
 
-        page = self.get(self.LIVE_TV_URL)
-        if not page:
-            logger.error("[%s] failed to load Live TV page", self.source_name)
-            return []
+        # Stop here without a real page: going on with no channels would empty
+        # the saved playback envelopes, and the kept channels couldn't play.
+        html = self._live_tv_html()
+        if not html:
+            raise ScrapeRetrySoonError("Amazon did not return its Live TV page, so this scrape was skipped.")
 
-        html = page.text
         stations = self._extract_initial_stations(html)
         self._harvest_pe_from_html(html)
 
@@ -517,15 +534,29 @@ class AmazonPrimeFreeScraper(BaseScraper):
             logger.debug("[%s] skipped stations: %s", self.source_name, preview)
         logger.debug("[%s] %d channels", self.source_name, len(channels))
 
-        # Persist the per-channel playback envelopes harvested from the carousel. Prune entries
-        # for channels no longer present so the map doesn't grow unbounded.
+        # A listing that was cut short is worth another try soon.
+        self.retry_soon = self._listing_cut_short
+
+        # Persist the per-channel playback envelopes harvested from the carousel. A channel
+        # missing from this listing stays active for a few scrapes, so its last envelope stays
+        # too; it goes after the same number of misses, so the map doesn't grow unbounded.
         if self._channel_pe:
             live_ids = {c.source_channel_id for c in channels}
-            self._channel_pe = {k: v for k, v in self._channel_pe.items() if k in live_ids}
-            self._update_cache("channel_pe", dict(self._channel_pe))
-            logger.log(logging.DEBUG if len(self._channel_pe) >= len(channels) else logging.INFO,
-                        "[%s] harvested playback envelopes for %d/%d channels",
-                        self.source_name, len(self._channel_pe), len(channels))
+            kept: dict[str, dict[str, Any]] = {}
+            carried = 0
+            for station_id, entry in self._channel_pe.items():
+                if station_id in live_ids:
+                    kept[station_id] = entry
+                elif station_id not in self.excluded_channel_ids:
+                    # A cut-short listing says nothing about what it left out.
+                    missed = int(entry.get("missed") or 0) + (0 if self._listing_cut_short else 1)
+                    if missed < self._PE_MISS_LIMIT:
+                        kept[station_id] = {**entry, "missed": missed}
+                        carried += 1
+            self._channel_pe = kept
+            self._update_cache("channel_pe", dict(kept))
+            logger.debug("[%s] harvested playback envelopes for %d/%d channels, kept %d for channels not listed",
+                         self.source_name, len(kept) - carried, len(channels), carried)
 
         # Stream URLs are resolved lazily at play time in resolve() via GetLivePlaybackResources
         # (the only endpoint whose manifest KID the Widevine license path entitles). No bulk
@@ -579,6 +610,12 @@ class AmazonPrimeFreeScraper(BaseScraper):
         # That manifest cannot be licensed without the matching envelope.
         pe = self._channel_pe_for({**self.config, **self.cache}, station_id)
         if not pe:
+            pe = self._refresh_envelope(station_id)
+        if not pe:
+            # A stream already playing holds its license; don't cut it off.
+            pinned = stream_pin.get(self.source_name, self._stream_cache_key(station_id))
+            if pinned:
+                return pinned
             logger.warning("[%s] no current playback envelope for %s",
                            self.source_name, station_id[:40])
             return None
@@ -610,9 +647,14 @@ class AmazonPrimeFreeScraper(BaseScraper):
             return raw_url
         logger.debug("[%s] resolving live stream for %s", self.source_name, station_id[:40])
         url = self._resolve_live(station_id, pe)
-        if not url:
-            # PE may have expired server-side before our local expiry. Signal the play
-            # route to trigger a background re-scrape so all PEs are refreshed.
+        if not url and any(code.startswith('PlaybackEnvelope') for code in self._live_errors):
+            # Amazon refused the envelope: get another and try once more.
+            fresh = self._refresh_envelope(station_id)
+            if fresh and fresh != pe:
+                pe_fingerprint = hashlib.sha256(fresh.encode('utf-8')).hexdigest()[:16]
+                url = self._resolve_live(station_id, fresh)
+
+        if not url and stream_pin.once(f'{self.source_name}:envelope-rescrape', 600):
             self._requested_rescrape = True
 
         if url:
@@ -628,6 +670,67 @@ class AmazonPrimeFreeScraper(BaseScraper):
 
         logger.warning("[%s] could not resolve live stream for %s", self.source_name, station_id[:40])
         return None
+
+    def _refresh_envelope(self, station_id: str) -> str | None:
+        """A new playback envelope for one channel, read from the Live TV listing
+        at play time because the saved one expired. The rest were saved by the
+        same scrape and are as old, so a rescrape is asked for too. At most once
+        a minute per channel, since a player keeps asking for its manifest."""
+        if not self._LISTING_ENVELOPES or not self._cookie_header:
+            return None
+        if not stream_pin.once(f'{self.source_name}:envelope:{station_id}', 60):
+            return None
+        if stream_pin.once(f'{self.source_name}:envelope-rescrape', 600):
+            self._requested_rescrape = True
+        self._LIVE_TV_ATTEMPTS = 1   # a player is waiting: no pauses between tries
+        started = time.time()
+        self._harvested_channel_pe_ids = set()
+        try:
+            html = self._live_tv_html()
+            if html:
+                self._harvest_pe_from_html(html)
+                seed = self._extract_pagination_seed(html)
+                if seed and station_id not in self._harvested_channel_pe_ids:
+                    self._harvest_until(seed, station_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('[%s] could not read the listing for a new playback envelope: %s',
+                           self.source_name, type(exc).__name__)
+        if self._harvested_channel_pe_ids:
+            self._update_cache('channel_pe', dict(self._channel_pe))
+        found = station_id in self._harvested_channel_pe_ids
+        logger.info('[%s] playback envelope expired for %s: %s after %.1fs', self.source_name,
+                    station_id[:40], 'got a new one' if found else 'found no new one', time.time() - started)
+        return self._channel_pe[station_id]['pe'] if found else None
+
+    def _harvest_until(self, seed: dict[str, Any], station_id: str) -> None:
+        """Read listing pages four at a time until one has the channel. One after
+        another, the last page takes about 12s, longer than a player waits; the
+        first page's token works for every page (confirmed live 2026-12-24)."""
+        size = int(self.PAGINATE_DEFAULT_PARAMS['pageSize'])
+
+        def fetch(start: int) -> dict:
+            r, error, _again = self._try_get(self.PAGINATE_URL, headers=self.PAGINATE_HEADERS, params={
+                **self.PAGINATE_DEFAULT_PARAMS, 'paginationTargetId': seed['pagination_target_id'],
+                'serviceToken': seed['service_token'], 'startIndex': str(start)})
+            if r is None:
+                logger.warning('[%s] listing page at %d failed: %s', self.source_name, start, error)
+                return {'hasMoreItems': True}
+            try:
+                return r.json()
+            except ValueError:
+                return {}
+
+        start = int(seed['start_index'])
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for _ in range(6):   # up to 2,400 channels
+                pages = list(pool.map(fetch, range(start, start + 4 * size, size)))
+                for page in pages:
+                    for entity in page.get('entities') or []:
+                        self._harvest_pe_from_entity(entity)
+                if (station_id in self._harvested_channel_pe_ids
+                        or not all(page.get('hasMoreItems') for page in pages)):
+                    return
+                start += 4 * size
 
     def forget_stream(self, station_id: str, url: str) -> bool:
         """Stop reusing a manifest URL that failed to load, so the next
@@ -659,7 +762,8 @@ class AmazonPrimeFreeScraper(BaseScraper):
 
     def _resolve_live(self, title_id: str, pe: str | None = None) -> str | None:
         """Resolve the live DASH manifest URL from a GetLivePlaybackResources session."""
-        data = self._get_live_playback_resources(self.config, title_id, pe)
+        self._live_errors = []
+        data = self._get_live_playback_resources(self.config, title_id, pe, errors=self._live_errors)
         if not data:
             return None
         url_sets = data.get("livePlaybackUrls", {}).get("urlSets", {})
@@ -815,6 +919,64 @@ class AmazonPrimeFreeScraper(BaseScraper):
     # HTML / JSON extraction helpers
     # ------------------------------------------------------------------
 
+    def _try_get(self, url: str, **kwargs) -> tuple[_requests.Response | None, str, bool]:
+        """(response, error, worth another try) for one GET."""
+        try:
+            r = self.session.get(url, timeout=30, **kwargs)
+        except _requests.RequestException as exc:
+            return None, type(exc).__name__, isinstance(
+                exc, (_requests.exceptions.ConnectionError, _requests.exceptions.Timeout))
+        if r.status_code < 400:
+            return r, '', False
+        return None, f'HTTP {r.status_code}', r.status_code == 429 or r.status_code >= 500
+
+    def get(self, url: str, **kwargs) -> _requests.Response | None:
+        """BaseScraper.get, but its log line leaves out the query string:
+        Amazon's is over 2 KB and carries session tokens."""
+        r, error, _again = self._try_get(url, **kwargs)
+        if r is None:
+            logger.warning('[%s] GET %s failed: %s', self.source_name, url.split('?')[0], error)
+        return r
+
+    def _get_page(self, url: str, **kwargs) -> _requests.Response | None:
+        """GET for a listing page. Amazon answers 503 now and then and is fine
+        moments later, so errors like that are retried; one that lasts raises
+        ScrapeRetrySoonError. None for an error that won't clear by itself."""
+        path = url.split('?')[0]
+        attempts = len(self._PAGE_RETRY_SECONDS) + 1
+        for attempt in range(1, attempts + 1):
+            r, error, again = self._try_get(url, **kwargs)
+            if r is not None:
+                if attempt > 1:
+                    logger.info('[%s] %s answered on attempt %d', self.source_name, path, attempt)
+                return r
+            logger.warning('[%s] GET %s failed: %s (attempt %d/%d)', self.source_name, path, error,
+                           attempt, attempts if again else attempt)
+            if not again:
+                return None
+            if attempt < attempts:
+                time.sleep(self._PAGE_RETRY_SECONDS[attempt - 1])
+        raise ScrapeRetrySoonError(f'Amazon did not answer ({error}), so this scrape was skipped.')
+
+    def _live_tv_html(self) -> str | None:
+        """The Live TV page, or None. Amazon now and then answers with a small
+        "Amazon.com" page (HTTP 200, no channels) in its place; the same
+        request a few seconds later normally gets the real one."""
+        for attempt in range(1, self._LIVE_TV_ATTEMPTS + 1):
+            if attempt > 1:
+                time.sleep(self._LIVE_TV_RETRY_SECONDS)
+            page = self.get(self.LIVE_TV_URL)
+            if not page:
+                continue
+            html = page.text
+            if self._STATION_NEEDLE in html or self._extract_pagination_seed(html):
+                return html
+            title = re.search(r"<title[^>]*>([^<]*)", html)
+            logger.info("[%s] Live TV page came back without channels (attempt %d/%d, %d chars, title %r)",
+                        self.source_name, attempt, self._LIVE_TV_ATTEMPTS, len(html),
+                        title.group(1).strip()[:80] if title else "")
+        return None
+
     def _extract_initial_stations(self, html: str) -> dict[str, dict[str, Any]]:
         stations: dict[str, dict[str, Any]] = {}
         start = 0
@@ -873,9 +1035,9 @@ class AmazonPrimeFreeScraper(BaseScraper):
 
     def _harvest_pe_from_html(self, html: str) -> None:
         """Capture playbackEnvelopes for the initial-page channels embedded in the livetv HTML.
-        In a playbackAction object `channelId` and `fallbackUrl` precede the nested
-        `playbackExperienceMetadata.playbackEnvelope`, so associate each envelope with the
-        nearest preceding channelId in the same object."""
+        In a playbackAction object `channelId`, `fallbackUrl` and `expiryTime` precede the
+        nested `playbackExperienceMetadata.playbackEnvelope`, so associate each envelope with
+        the nearest preceding channelId in the same object."""
         for m in re.finditer(r'"playbackEnvelope":"((?:[^"\\]|\\.)+)"', html):
             pe = m.group(1)
             back = html[max(0, m.start() - 1500):m.start()]
@@ -888,7 +1050,9 @@ class AmazonPrimeFreeScraper(BaseScraper):
             # found earlier in the current HTML response.
             if gti in self._harvested_channel_pe_ids:
                 continue
-            exp = re.search(r'"expiryTime":(\d+)', html[m.start():m.start() + 400])
+            # Before the envelope since at least 2026-12; accept it after one too.
+            exp = (re.search(r'"expiryTime":(\d+)', back[back.rindex(gti):])
+                   or re.search(r'"expiryTime":(\d+)', html[m.end():m.end() + 100]))
             fb = re.findall(r'"fallbackUrl":"([^"]+)"', back)
             self._record_pe(gti, {
                 'playbackEnvelope': pe,
@@ -934,6 +1098,7 @@ class AmazonPrimeFreeScraper(BaseScraper):
         service_token = seed["service_token"]
         has_more = True
         page_no = 0
+        self._listing_cut_short = False
 
         while has_more and page_no < 200:
             params = dict(self.PAGINATE_DEFAULT_PARAMS)
@@ -945,14 +1110,19 @@ class AmazonPrimeFreeScraper(BaseScraper):
                 }
             )
 
-            response = self.get(self.PAGINATE_URL, params=params, headers=self.PAGINATE_HEADERS)
+            try:
+                response = self._get_page(self.PAGINATE_URL, params=params, headers=self.PAGINATE_HEADERS)
+            except ScrapeRetrySoonError:
+                response = None   # keep the stations read so far
             if not response:
+                self._listing_cut_short = True
                 break
 
             try:
                 payload = response.json()
             except ValueError:
                 if self._cookie_header:
+                    self._listing_cut_short = True
                     logger.warning("[%s] non-JSON paginateCollection response at startIndex=%s — cookies may be expired", self.source_name, start_index)
                 else:
                     logger.info("[%s] pagination requires auth (no cookie configured) — using %d channels from initial page only", self.source_name, len(stations))
@@ -984,6 +1154,7 @@ class AmazonPrimeFreeScraper(BaseScraper):
                 else:
                     start_index += len(entities)
                     if not entities:
+                        self._listing_cut_short = True
                         break
             page_no += 1
 

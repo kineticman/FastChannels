@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from ..sports import infer_sport
+from ..sports import infer_league, infer_sport
 from .base import (
     BaseScraper, ChannelData, ConfigField, ProgramData, ScrapeSkipError,
     infer_language_from_metadata, EVENT_CHANNEL_TAG,
@@ -35,7 +35,7 @@ from .m3u_import import (
     M3UEntry, M3UPlaylist, assign_channel_ids, decode_m3u, parse_m3u, slugify,
 )
 from .xmltv_import import (
-    XMLTVTooLargeError, close_open_ends, iter_xmltv, program_from_xmltv,
+    XMLTVTooLargeError, close_open_ends, iter_xmltv, parse_xmltv_time, program_from_xmltv,
 )
 
 logger = logging.getLogger(__name__)
@@ -64,6 +64,15 @@ RATE_LIMIT_MAX_WAIT = 30
 # source_cache key: what the last scrape saw in the playlist, so the edit
 # dialog can open without fetching it again.
 SNAPSHOT_CACHE_KEY = 'playlist_snapshot'
+
+# source_cache key: the channels each additional guide listed at the last
+# import, for choosing which one a channel takes its listings from.
+EXTRA_GUIDES_CACHE_KEY = 'extra_guide_channels'
+EXTRA_GUIDE_CHANNELS_MAX = 5000
+# Each listed channel keeps its next few programmes, so a channel's guide can
+# be previewed when choosing it.
+EXTRA_GUIDE_PREVIEW_PROGRAMMES = 10
+EXTRA_GUIDE_PREVIEW_HOURS = 48
 
 EPG_PAST_HOURS = 2
 EPG_FUTURE_DAYS = 7
@@ -298,6 +307,8 @@ def _split_values(raw: str) -> list[str]:
     return [part.strip() for part in raw.replace(';', ',').split(',') if part.strip()]
 
 
+_NETWORK_PREFIX_RE = re.compile(r'^\s*\[[^\]]*\]\s*')
+
 _GROUP_SPLIT_RE = re.compile(r'\s*[;|:]\s*|\s+-\s+')
 
 
@@ -345,6 +356,10 @@ def entries_to_channels(entries: list[M3UEntry], config: dict) -> list[ChannelDa
             tags.append(EVENT_CHANNEL_TAG)
         # Playlists name no sport; an event's is inferred from its name and labels.
         sport = infer_sport([entry.name, *tags]) if EVENT_CHANNEL_TAG in tags else None
+        # Its league likewise, from the name first. A leading "[ESPN]"-style
+        # network prefix is left out: "[NFL Network] College Football: …" is NCAAF.
+        league = (infer_league([_NETWORK_PREFIX_RE.sub('', entry.name), *tags])
+                  if EVENT_CHANNEL_TAG in tags else None)
         guide_title = entry.attr('tvc-guide-title')
         channels.append(ChannelData(
             source_channel_id=channel_id,
@@ -367,6 +382,7 @@ def entries_to_channels(entries: list[M3UEntry], config: dict) -> list[ChannelDa
             tags=tags,
             playlist_group=group,
             sport=sport,
+            league=league,
             # Shown in the placeholder guide blocks of a channel the XMLTV
             # doesn't cover, and passed on in our own M3U.
             description=entry.attr('tvc-guide-description', 'tvg-description') or None,
@@ -375,6 +391,29 @@ def entries_to_channels(entries: list[M3UEntry], config: dict) -> list[ChannelDa
             guide_block_minutes=_placeholder_minutes(entry),
         ))
     return channels
+
+
+def _add_preview(upcoming: list, el, now: datetime, until: datetime) -> None:
+    """Keep a channel's next few programmes (still on, or starting before
+    `until`) in `upcoming`, in start order."""
+    start = parse_xmltv_time(el.get('start'))
+    stop = parse_xmltv_time(el.get('stop'))
+    title = (el.findtext('title') or '').strip()
+    if not title or start is None or start >= until or (stop is not None and stop <= now):
+        return
+    # UTC, so the ISO strings sort in time order whatever offset the guide uses.
+    start = start.astimezone(timezone.utc)
+    stop = stop.astimezone(timezone.utc) if stop else None
+    if len(upcoming) >= EXTRA_GUIDE_PREVIEW_PROGRAMMES and start.isoformat() >= upcoming[-1]['start']:
+        return
+    upcoming.append({
+        'title': title[:200],
+        'subtitle': (el.findtext('sub-title') or '').strip()[:200] or None,
+        'start': start.isoformat(),
+        'stop': stop.isoformat() if stop else None,
+    })
+    upcoming.sort(key=lambda p: p['start'])
+    del upcoming[EXTRA_GUIDE_PREVIEW_PROGRAMMES:]
 
 
 class PlaylistScraper(BaseScraper):
@@ -386,6 +425,8 @@ class PlaylistScraper(BaseScraper):
     scrape_interval = 720
     min_scrape_interval = 60
     stream_audit_enabled = False
+    # Only the guide picker reads it; keep it off the play path.
+    LAZY_CACHE_KEYS = frozenset({EXTRA_GUIDES_CACHE_KEY})
     epg_quality = 'full'
 
     phase_timeouts = {
@@ -459,9 +500,9 @@ class PlaylistScraper(BaseScraper):
 
     def fetch_epg(self, channels: list[ChannelData], **kwargs) -> list[ProgramData]:
         epg_url = (self.config.get('epg_url') or '').strip()
-        if not epg_url:
+        extra_urls = [u for u in (self.config.get('extra_epg_urls') or []) if isinstance(u, str) and u.strip()]
+        if not epg_url and not extra_urls:
             return []
-        epg_url = validate_url(epg_url, 'Guide URL')
 
         enabled_ids = kwargs.get('enabled_ids')
         if len(channels) <= GUIDE_ALL_CHANNELS_MAX:
@@ -471,32 +512,146 @@ class PlaylistScraper(BaseScraper):
             logger.info('[%s] guide: skipped, no enabled channels to import it for', self.source_name)
             return []
 
-        # XMLTV channel id → our channel ids. Several playlist entries can
-        # share one guide channel (HD/SD variants).
-        by_guide_id: dict[str, list[str]] = {}
-        by_name: dict[str, list[str]] = {}
-        for ch in wanted:
-            if ch.guide_key:
-                by_guide_id.setdefault(ch.guide_key.casefold(), []).append(ch.source_channel_id)
-            else:
-                # No tvg-id: fall back to matching the guide's display-name.
-                by_name.setdefault(ch.name.casefold(), []).append(ch.source_channel_id)
+        # Channels the user pointed at an additional guide take their listings
+        # from it alone; the main guide skips them. Guide 0 is the main guide
+        # itself under another of its channel ids (the tvg-id is wrong).
+        wanted_ids = {ch.source_channel_id for ch in wanted}
+        all_overrides = self._guide_overrides(len(extra_urls), bool(epg_url))
+        overrides = {sid: o for sid, o in all_overrides.items() if sid in wanted_ids}
 
         now = datetime.now(timezone.utc)
-        window_start = now - timedelta(hours=EPG_PAST_HOURS)
-        window_end = now + timedelta(days=EPG_FUTURE_DAYS)
+        window = (now - timedelta(hours=EPG_PAST_HOURS), now + timedelta(days=EPG_FUTURE_DAYS))
+        programs: list[ProgramData] = []
+        main_listing = None
 
+        if epg_url:
+            # XMLTV channel id → our channel ids. Several playlist entries can
+            # share one guide channel (HD/SD variants).
+            by_guide_id: dict[str, list[str]] = {}
+            by_name: dict[str, list[str]] = {}
+            for ch in wanted:
+                if ch.source_channel_id in overrides:
+                    guide, xmltv_id = overrides[ch.source_channel_id]
+                    if guide == 0:
+                        by_guide_id.setdefault(xmltv_id.casefold(), []).append(ch.source_channel_id)
+                    continue
+                if ch.guide_key:
+                    by_guide_id.setdefault(ch.guide_key.casefold(), []).append(ch.source_channel_id)
+                else:
+                    # No tvg-id: fall back to matching the guide's display-name.
+                    by_name.setdefault(ch.name.casefold(), []).append(ch.source_channel_id)
+            # Its channel list is saved too, for pointing a channel at another
+            # of its channels in the guide picker.
+            seen: dict[str, dict] = {}
+            programs += self._import_guide(validate_url(epg_url, 'Guide URL'), 'Guide',
+                                           by_guide_id, by_name, window, channels_seen=seen)
+            main_listing = {'url': epg_url, 'channels': list(seen.values())[:EXTRA_GUIDE_CHANNELS_MAX]}
+            listed = {xid.casefold() for xid, info in seen.items() if info['programmes']}
+            remapped = {o[1].casefold() for o in overrides.values() if o[0] == 0}
+            for xmltv_id in sorted(remapped - listed):
+                logger.warning('[%s] the guide has no programmes for channel id %r, which a channel '
+                               'points at; it gets placeholder blocks', self.source_name, xmltv_id)
+
+        # Every additional guide is read even when no channel uses it yet: its
+        # channel list is saved for picking which channel to point at.
+        # One that fails is skipped, keeping its last channel list and its
+        # channels' stored listings: it must not cost the playlist the guides
+        # that did load.
+        listings = []
+        failed: list[PlaylistError] = []
+        for index, url in enumerate(extra_urls, 1):
+            label = f'Additional guide {index}'
+            by_guide_id = {}
+            for sid, (guide, xmltv_id) in overrides.items():
+                if guide == index:
+                    by_guide_id.setdefault(xmltv_id.casefold(), []).append(sid)
+            seen: dict[str, dict] = {}
+            try:
+                programs += self._import_guide(validate_url(url, label), label, by_guide_id, {}, window,
+                                               channels_seen=seen)
+            except PlaylistError as exc:
+                logger.warning('[%s] %s skipped, keeping what its last import listed: %s',
+                               self.source_name, label, exc)
+                failed.append(exc)
+                last = self.load_lazy_cache_key(EXTRA_GUIDES_CACHE_KEY) or {}
+                listings += [g for g in last.get('guides') or [] if g.get('url') == url][:1]
+                continue
+            listings.append({'url': url, 'channels': list(seen.values())[:EXTRA_GUIDE_CHANNELS_MAX]})
+            listed = {xid.casefold() for xid, info in seen.items() if info['programmes']}
+            for xmltv_id, sids in by_guide_id.items():
+                if xmltv_id not in listed:
+                    logger.warning('[%s] %s has no programmes for channel id %r, which %d channel(s) '
+                                   'point at; they get placeholder blocks', self.source_name, label,
+                                   xmltv_id, len(sids))
+        if failed and not epg_url and len(failed) == len(extra_urls):
+            raise failed[0]   # nothing loaded at all: show it on the source
+        self._update_cache(EXTRA_GUIDES_CACHE_KEY, {
+            'checked_at': now.isoformat(),
+            'main': main_listing,
+            'guides': listings,
+        })
+
+        # A guide picked while this import ran: its channel's listings here are
+        # from the old guide, and the import queued behind this one has the new.
+        latest = self._guide_overrides(len(extra_urls), bool(epg_url))
+        changed = {sid for sid in all_overrides.keys() | latest.keys()
+                   if all_overrides.get(sid) != latest.get(sid)}
+        if changed:
+            programs = [p for p in programs if p.source_channel_id not in changed]
+
+        programs = [p for p in close_open_ends(programs) if p.end_time >= window[0]]
+        matched = len({p.source_channel_id for p in programs})
+        logger.info('[%s] guide: %d programmes for %d of %d channels%s',
+                    self.source_name, len(programs), matched, len(wanted),
+                    f' ({len(overrides)} from additional guides)' if overrides else '')
+        return programs
+
+    def _guide_overrides(self, extra_count: int, has_main: bool = True) -> dict[str, tuple[int, str]]:
+        """{source_channel_id: (guide number, its channel id)} for this
+        playlist's channels pointed at one of its additional guides (1…n) or
+        at another channel of its main guide (0)."""
+        if not extra_count and not has_main:
+            return {}
+        from ..extensions import db
+        from ..models import Channel, Source
+        rows = (db.session.query(Channel.source_channel_id, Channel.guide_extra, Channel.guide_extra_id)
+                .join(Source, Source.id == Channel.source_id)
+                .filter(Source.name == self.source_name,
+                        Channel.guide_extra != None, Channel.guide_extra_id != None)
+                .all())
+        return {sid: (guide, xmltv_id) for sid, guide, xmltv_id in rows
+                if sid and xmltv_id and (1 if not has_main else 0) <= guide <= extra_count}
+
+    def _import_guide(self, url: str, label: str, by_guide_id: dict[str, list[str]],
+                      by_name: dict[str, list[str]], window, channels_seen: dict | None = None,
+                      ) -> list[ProgramData]:
+        """Download one XMLTV guide and return programmes for our channels it
+        covers, matched by channel id (by_guide_id, casefolded) or display-name
+        (by_name). channels_seen, if given, collects every channel the guide
+        lists: {id: {'id', 'name', 'programmes', 'upcoming'}}, 'upcoming' being
+        its next few programmes, for previewing it."""
+        window_start, window_end = window
+        now = datetime.now(timezone.utc)
+        preview_end = now + timedelta(hours=EXTRA_GUIDE_PREVIEW_HOURS)
         fd, path = tempfile.mkstemp(prefix='fc-xmltv-', suffix='.tmp')
         programs: list[ProgramData] = []
         try:
             with os.fdopen(fd, 'wb') as fp:
-                _download(self.session, epg_url, 'Guide', MAX_XMLTV_DOWNLOAD_BYTES, self._user_agent(), dest=fp)
+                _download(self.session, url, label, MAX_XMLTV_DOWNLOAD_BYTES, self._user_agent(), dest=fp)
 
             targets: dict[str, list[str]] = {}
             try:
                 for tag, el in iter_xmltv(path):
                     if tag == 'channel':
                         xmltv_id = el.get('id') or ''
+                        if channels_seen is not None and xmltv_id not in channels_seen:
+                            channels_seen[xmltv_id] = {
+                                'id': xmltv_id,
+                                'name': next((dn.text.strip() for dn in el.findall('display-name')
+                                              if dn.text and dn.text.strip()), xmltv_id),
+                                'programmes': False,
+                                'upcoming': [],
+                            }
                         sids = list(by_guide_id.get(xmltv_id.casefold(), ()))
                         if not sids and by_name:
                             for dn in el.findall('display-name'):
@@ -508,6 +663,11 @@ class PlaylistScraper(BaseScraper):
                         continue
 
                     xmltv_id = el.get('channel') or ''
+                    if channels_seen is not None:
+                        seen = channels_seen.setdefault(
+                            xmltv_id, {'id': xmltv_id, 'name': xmltv_id, 'programmes': False, 'upcoming': []})
+                        seen['programmes'] = True
+                        _add_preview(seen['upcoming'], el, now, preview_end)
                     # A guide that lists <programme> before (or without) its
                     # <channel> elements still matches on tvg-id.
                     sids = targets.get(xmltv_id) or by_guide_id.get(xmltv_id.casefold())
@@ -522,9 +682,10 @@ class PlaylistScraper(BaseScraper):
                     for sid in sids[1:]:
                         programs.append(program_from_xmltv(sid, el, allow_open_end=True))
             except ET.ParseError as exc:
-                raise PlaylistError(f'Guide is not valid XMLTV: {exc}') from None
+                raise PlaylistError(f'{label} is not valid XMLTV: {exc}') from None
             except (OSError, EOFError) as exc:
-                raise PlaylistError(f'Guide could not be read (truncated or corrupt download): {type(exc).__name__}') from None
+                raise PlaylistError(f'{label} could not be read (truncated or corrupt download): '
+                                    f'{type(exc).__name__}') from None
             except XMLTVTooLargeError as exc:
                 raise PlaylistError(str(exc)) from None
         finally:
@@ -532,11 +693,6 @@ class PlaylistScraper(BaseScraper):
                 os.unlink(path)
             except OSError:
                 pass
-
-        programs = [p for p in close_open_ends(programs) if p.end_time >= window_start]
-        matched = len({p.source_channel_id for p in programs})
-        logger.info('[%s] guide: %d programmes for %d of %d channels',
-                    self.source_name, len(programs), matched, len(wanted))
         return programs
 
     # ── resolve ──────────────────────────────────────────────

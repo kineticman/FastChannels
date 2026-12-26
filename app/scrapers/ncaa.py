@@ -28,10 +28,10 @@ import logging
 import re
 import threading
 import time
-import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
 from ..sports import normalize_sport
+from . import hudl_vcloud
 from .base import (BaseScraper, ChannelData, ConfigField, ProgramData, StreamDeadError,
                    EVENT_CHANNEL_TAG)
 
@@ -42,7 +42,6 @@ TODAY_FEED = f'{SITE}/ncaa/liveschedule/today'
 MONTH_FEED = f'{SITE}/ncaa/liveschedule/monthly'
 GQL = 'https://sdataprod.ncaa.com/'
 NGTV_MEDIA = 'https://medium.ngtv.io/v2/media/{}/desktop'
-HUDL_VMAP = 'https://vcloud.hudl.com/api/broadcast/vmap/{}'
 HUDL_EMBED_RE = re.compile(r'vcloud\.hudl\.com/broadcast/embed/(\d+)')
 _UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
        '(KHTML, like Gecko) Chrome/140.0 Safari/537.36')
@@ -524,22 +523,7 @@ class NCAAScraper(BaseScraper):
         raise RuntimeError('NCAA: no playable stream')
 
     def _hudl(self, broadcast_id: str) -> str:
-        r = self.session.get(HUDL_VMAP.format(broadcast_id), timeout=20, headers={
-            'User-Agent': _UA, 'Referer': f'https://vcloud.hudl.com/broadcast/embed/{broadcast_id}'})
-        r.raise_for_status()
-        try:
-            root = ET.fromstring(r.text)
-        except ET.ParseError as exc:
-            raise RuntimeError(f'NCAA: unreadable Hudl player config ({exc})') from exc
-        for content in root.iter('Content'):
-            url = (content.text or '').strip()
-            if content.get('type') == 'live' and content.get('streaming') == 'true' and '.m3u8' in url:
-                return url
-        b = root.find('.//Broadcast')
-        status = (b.get('status') if b is not None else None) or 'Upcoming'
-        if status.lower() in ('archived', 'finished', 'unavailable'):
-            raise StreamDeadError(f'NCAA game has ended ({status})')
-        raise RuntimeError(f'NCAA: no live stream yet ({status})')
+        return hudl_vcloud.live_url(self.session, broadcast_id, 'NCAA')
 
     def resolve(self, raw_url: str) -> str:
         kind, ident, end = parse_stream_url(raw_url)

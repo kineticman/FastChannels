@@ -881,10 +881,13 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
 
 
 def _free_network_name(ch) -> str | None:
-    if not ch.source or ch.source.name != 'free_networks':
+    """The network a Free Networks or Free Events channel comes from (its
+    channel id is "<network key>.<id>"), shown after the source's name."""
+    from .. import folded_sources
+    if not ch.source or ch.source.name not in folded_sources.NETWORK_HOSTS:
         return None
-    from ..scrapers.free_networks import network_name
-    return network_name(ch.source_channel_id)
+    key = (ch.source_channel_id or '').split('.', 1)[0]
+    return folded_sources.network_display_names(ch.source.name).get(key) if key else None
 
 
 @playback_bp.route('/channels/<int:channel_id>/preview', methods=['GET'])
@@ -900,36 +903,30 @@ def preview_channel(channel_id):
     license_url = info['license_url']
     needs_detection = info['needs_detection']
 
-    current_program = (
-        Program.query
-        .filter(
-            Program.channel_id == ch.id,
-            Program.start_time <= now,
-            Program.end_time > now,
-        )
-        .order_by(Program.start_time.asc())
-        .first()
-    )
-    next_program = (
-        Program.query
-        .filter(
-            Program.channel_id == ch.id,
-            Program.start_time >= now,
-        )
-        .order_by(Program.start_time.asc())
-        .first()
-    )
+    # An event's upstream guide pads the game with "This event has not
+    # started/has ended" programmes. The XMLTV output drops them; so does the
+    # preview, so Now/Next name the game rather than the padding.
+    from ..generators.xmltv import _UPSTREAM_FILLER_RE
+    skip_padding = is_event_channel(ch)
 
+    def _first(query):
+        for p in query.order_by(Program.start_time.asc()).limit(12):
+            if not (skip_padding and _UPSTREAM_FILLER_RE.match(p.title or '')):
+                return p
+        return None
+
+    current_program = _first(Program.query.filter(
+        Program.channel_id == ch.id, Program.start_time <= now, Program.end_time > now))
+    next_program = _first(Program.query.filter(
+        Program.channel_id == ch.id,
+        Program.start_time >= (current_program.end_time if current_program else now)))
     if current_program and next_program and current_program.id == next_program.id:
-        next_program = (
-            Program.query
-            .filter(
-                Program.channel_id == ch.id,
-                Program.start_time >= current_program.end_time,
-            )
-            .order_by(Program.start_time.asc())
-            .first()
-        )
+        next_program = None
+
+    # The next few programmes, the one on now first: the guide picker lays
+    # them beside each candidate guide channel's.
+    from ..guide_match import channel_schedules
+    upcoming = channel_schedules([ch.id], now, limit=5).get(ch.id, [])
 
     def _program_dict(p):
         if not p:
@@ -986,6 +983,7 @@ def preview_channel(channel_id):
         },
         'current_program': _program_dict(current_program),
         'next_program': _program_dict(next_program),
+        'upcoming': upcoming,
         'play_url': play_url,
         'preview_url': preview_url,
         'needs_detection': needs_detection,

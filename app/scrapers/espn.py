@@ -72,7 +72,8 @@ import requests
 from ..gracenote_map import resolve_gracenote
 from ..matchups import matchup_body, matchup_description, matchup_title, team_name
 from ..timezone_utils import current_zoneinfo
-from ..tve.adobe_pass import TVEAuthError, TVENotAuthorizedError, refresh_adobe_client_token
+from ..tve.adobe_pass import (TVEAuthError, TVENotAuthorizedError, adobe_signin_gone,
+                              refresh_adobe_client_token)
 from .base import BaseScraper, ChannelData, ConfigField, ProgramData, EVENT_CHANNEL_TAG
 
 logger = logging.getLogger(__name__)
@@ -1264,8 +1265,14 @@ class ESPNScraper(BaseScraper):
             rejected = r.status_code == 401 and _error(r).get('code') == 'adobe-pass-unauthorized'
             if not rejected:
                 break
+        message = 'ESPN: the TV-provider sign-in was rejected — sign in again on the Sources page.'
+        # A lapsed sign-in (YouTube TV's last 30 days) is a 400, not a 401.
+        if (r.status_code == 400 and _error(r).get('code') == 'adobe-pass-failed-bad-request'
+                and adobe_signin_gone(_ADOBE_REQUESTOR, self.config['adobe_mvpd'],
+                                      body['tveAuth']['accessToken'], self.config['adobe_device_fingerprint'])):
+            rejected = True
+            message = 'ESPN: the TV-provider sign-in has expired — sign in again on the Sources page.'
         if rejected:
-            message = 'ESPN: the TV-provider sign-in was rejected — sign in again on the Sources page.'
             from ..tve.signin_notice import mark_signin_needed
             mark_signin_needed('espn', message)
             raise ESPNAuthError(message)

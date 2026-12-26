@@ -139,7 +139,7 @@ def _source_signin_payload(source_name: str) -> dict:
     (each is one /settings/tve/link-login run) and how each stands."""
     info = separate_signin_info(source_name)
     info['networks'] = [
-        {k: row.get(k) for k in ('label', 'family', 'requestor_id', 'last_signed_in_at', 'needs_signin',
+        {k: row.get(k) for k in ('label', 'family', 'requestor_id', 'last_signed_in_at', 'needs_signin', 'never_signed_in',
                                  'last_error_message', 'last_error_at', 'unsupported')}
         for row in _source_status_rows(source_name)
     ]
@@ -278,7 +278,8 @@ def tve_reset():
                                             'versant_session', 'versant_playback',
                                             'univision_user', 'univision_qpat_user',
                                             'univision_media_tokens', 'disney_adobe_tokens',
-                                            'disney_streams', 'tennis_client', 'tennis_streams',
+                                            'disney_streams', 'tennis_client', 'tennis_streams', 'tennis_direct',
+                                            'tennis_provider_session',
                                             'newsmax_client', 'newsmax_authz',
                                             'bein_session', 'bein_streams',
                                             'dazn_session', 'dazn_streams',
