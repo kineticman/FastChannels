@@ -305,7 +305,7 @@ public class PlaybackActivity extends Activity {
         // playlist parser already exposes the latter as an ordinary selectable text track
         // (application/cea-608) with no extra extractor wiring needed; confirmed live
         // 2026-08-25 rendering real captions on both DirecTV and Roku.
-        trackSelector = new DefaultTrackSelector(this);
+        trackSelector = new DefaultTrackSelector(this, new LiveEdgeTrackSelection.Factory());
 
         renderersFactory = new AudioModeRenderersFactory(this);
         // Stock buffering. Built here only so LoadDiagnostics can read the allocator.
