@@ -127,6 +127,7 @@ public class PlaybackActivity extends Activity {
 
     private ExoPlayer player;
     private AudioModeRenderersFactory renderersFactory;
+    private static final long INITIAL_BITRATE_ESTIMATE = 10_000_000L;
     private DefaultTrackSelector trackSelector;
     private MediaSession mediaSession;
     private String activeChannelKey;
@@ -290,7 +291,13 @@ public class PlaybackActivity extends Activity {
         // selector never had real throughput data to act on, so it just stayed at its
         // conservative initial estimate forever. Explicitly building one BandwidthMeter and
         // wiring it into both the player and the data source factory closes that loop.
-        DefaultBandwidthMeter bandwidthMeter = new DefaultBandwidthMeter.Builder(this).build();
+        //
+        // The stock starting guess was 1 Mbps on a Fire TV stick, so the first tune after the app
+        // starts filled its buffer with 360p and showed ESPN that way for 15-20 s. 10 Mbps starts
+        // most channels in HD; real measurements replace it within the first few segments.
+        DefaultBandwidthMeter bandwidthMeter = new DefaultBandwidthMeter.Builder(this)
+                .setInitialBitrateEstimate(INITIAL_BITRATE_ESTIMATE)
+                .build();
         DefaultHttpDataSource.Factory httpDataSourceFactory =
                 new DefaultHttpDataSource.Factory()
                         .setAllowCrossProtocolRedirects(true)
