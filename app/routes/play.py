@@ -356,6 +356,17 @@ def _new_dash_tune(source_name: str, raw_id: str, client_ip: str) -> bool:
 
 
 @play_bp.before_request
+def _note_stream_request() -> None:
+    """Lets the bridge watchdog tell a stick that never asked for its stream."""
+    if not request.path.endswith(('.mpd', '.m3u8')):
+        return
+    from ..stick_network import note_stream_request
+    rdb = _watch_debug_redis()
+    if rdb:
+        note_stream_request(rdb, request.path, request.headers.get('User-Agent') or '')
+
+
+@play_bp.before_request
 def _log_dash_tune() -> None:
     """The [play] line for those routes: once when a client starts a channel, then
     nothing while its requests keep coming."""

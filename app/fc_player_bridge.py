@@ -1119,6 +1119,16 @@ def device_controls_status(address: str | None = None) -> dict:
         'screen_off_timeout': _setting_number(address, 'system', 'screen_off_timeout'),
         'sleep_timeout': _setting_number(address, 'secure', 'sleep_timeout'),
     }
+    # Playing needs the device to reach FastChannels; adb only needs the reverse.
+    from . import stick_network
+    from .url import public_base_url
+    # What its last tune gave it, since ah4c can use another address than the Server URL.
+    last_base = stick_network.last_base(address)
+    base_url = last_base or public_base_url()
+    reachable, reason = stick_network.check(address, base_url)
+    result.update({'fastchannels_url': base_url, 'reaches_fastchannels': reachable,
+                   'reaches_fastchannels_problem': reason,
+                   'fastchannels_url_from_tune': bool(last_base)})
     if version_name:
         result.update(_bundled_update_status(player_version_code))
     else:
@@ -2014,6 +2024,21 @@ def _device_event_targets() -> list[tuple[str, str | None]]:
     return list(targets.items())
 
 
+def _error_cause(entry: str) -> str:
+    """What went wrong underneath a playback error. Media3's own first line is only
+    "Source error" for almost everything; the reason is the last "Caused by" of the trace."""
+    causes = re.findall(r'Caused by: ([^\r\n]+)', entry)
+    # A timeout is reported on top of the socket it closed; the timeout is the reason.
+    causes = [c for c in causes if not c.strip().endswith('Socket closed')] or causes
+    if not causes:
+        return ''
+    # com.example.Outer$InnerException: message -> InnerException: message
+    cause = re.sub(r'^(?:[\w]+\.)+(?:\w+\$)?', '', causes[-1]).strip()
+    if re.search(r'insufficient.output.protection|output protection', entry, re.I):
+        return f'the HDMI connection was refused for protected video (HDCP); {cause}'
+    return f'license request: {cause}' if 'DrmSessionException' in entry else cause
+
+
 def _device_event_text(entry: str) -> str:
     """One readable log line for an entry, without the logcat header's own tag and pid."""
     if _entry_is_crash(entry):
@@ -2025,6 +2050,9 @@ def _device_event_text(entry: str) -> str:
             text = f'{button.group(2)} received from {button.group(1)}'
         elif text.startswith('boundary PAUSE'):
             text = 'paused' + text[len('boundary PAUSE'):]
+        cause = _error_cause(entry) if text.startswith('playback error') else ''
+        if cause:
+            text = f'{text} ({cause})'
     text = redact(text)   # the log itself only cleans debug lines
     return text if len(text) <= _DEVICE_EVENTS_LINE_MAX else text[:_DEVICE_EVENTS_LINE_MAX] + '...'
 
@@ -2199,6 +2227,7 @@ def trigger_channel(manifest_url: str, license_url: str | None = None, *, name: 
     """
     address = adb_address or _adb_address()
     drm = bool(license_url)
+    started_at = time.time()
 
     if channel_key:
         if adb_address is None and idle_stop_enabled():
@@ -2253,6 +2282,10 @@ def trigger_channel(manifest_url: str, license_url: str | None = None, *, name: 
     if not ok:
         logger.warning('[fc-player] trigger_channel am start failed: rc=%s stdout=%s stderr=%s',
                         result.returncode, (result.stdout or '').strip(), (result.stderr or '').strip())
+    else:
+        # An acknowledged launch says nothing about the device reaching us for the stream.
+        from .stick_network import note_tune
+        note_tune(address, manifest_url, name, started_at)
     return ok
 
 

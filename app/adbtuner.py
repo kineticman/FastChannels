@@ -225,6 +225,30 @@ def set_up(settings, fastchannels_url: str) -> dict:
     }
 
 
+def unreachable_tuners(settings, base_url: str) -> list[dict]:
+    """ADBTuner's devices that can't open base_url, as {'name', 'reason'}. Devices
+    FastChannels can't ask (no adb approval) are left out: nothing is known about them."""
+    from concurrent.futures import ThreadPoolExecutor
+    from . import stick_network
+    from .bridge_devices import normalize_address
+    from .fc_player_bridge import _device_connected
+
+    def probe(tuner):
+        address = normalize_address(tuner.get('device_ip_address'))
+        if not address or not _device_connected(address)[0]:
+            return None
+        reachable, reason = stick_network.check(address, base_url)
+        if reachable is not False:
+            return None
+        return {'name': tuner.get('name') or address, 'reason': reason}
+
+    tuners = client_from_settings(settings).tuners()
+    if not tuners:
+        return []
+    with ThreadPoolExecutor(max_workers=min(8, len(tuners))) as pool:
+        return [row for row in pool.map(probe, tuners) if row]
+
+
 _LIVE_TUNE_STATUSES = ('tuning', 'streaming')
 
 

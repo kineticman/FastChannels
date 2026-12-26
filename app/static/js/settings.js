@@ -494,6 +494,15 @@ async function setUpAdbtuner() {
     status.className = 'save-status ok';
     status.textContent = `✓ Done. ADBTuner list ${data.list_id} has ${count} channel${count === 1 ? '' : 's'}.`
       + (data.last_fetch_error ? ` ADBTuner reported: ${data.last_fetch_error}` : '');
+    const cut = data.unreachable_devices || [];
+    if (cut.length) {
+      // No reload: this has to stay readable.
+      status.className = 'save-status error';
+      status.style.textAlign = 'left';
+      status.textContent = `Set up, but these devices can't reach FastChannels at ${data.server_url}, so they will only show black: `
+        + cut.map(d => `${d.name} (${d.reason})`).join('; ') + '. To change the address, go to Settings > FastChannels Server URL.';
+      return;
+    }
     setTimeout(() => location.reload(), 1800);
   } catch (e) {
     status.className = 'save-status error';
@@ -941,12 +950,18 @@ async function refreshFcPlayerDeviceControls() {
       player += ` — <span style="color:var(--warning)">update available${data.bundled_version ? ` (${_escapeHtml(data.bundled_version)})` : ''}</span>`;
     }
     const playback = data.player_playing ? 'Playing' : 'Idle';
+    const fcUrl = _escapeHtml(data.fastchannels_url || '');
+    const fastchannels = data.reaches_fastchannels == null ? ''
+      : `<strong>FastChannels</strong>${data.reaches_fastchannels
+        ? `<span>Reachable at ${fcUrl}</span>`
+        : `<span style="color:var(--warning)">This device can't reach ${fcUrl}, so channels will only show black: ${_escapeHtml(data.reaches_fastchannels_problem)}.${data.fastchannels_url_from_tune ? ' This is the address its last tune used; a new tune picks up a changed one.' : ''}</span>`}`;
     body.innerHTML = `
       <div style="display:grid;grid-template-columns:max-content 1fr;gap:0.25rem 0.8rem">
         <strong>Connection</strong><span style="color:var(--success)">Connected via ADB</span>
         <strong>Device</strong><span>${_escapeHtml(data.model || 'Android TV device')}${data.android_version ? ` · Android ${_escapeHtml(data.android_version)}` : ''}</span>
         <strong>Screen</strong><span>${_escapeHtml(awake)} · Display ${_escapeHtml(data.display_power || 'Unknown')}</span>
         <strong>Player</strong><span>${player} · ${playback}</span>
+        ${fastchannels}
         <strong>Keep awake</strong><span>${Number(data.stay_on_while_powered) ? 'On while powered' : 'Off'}</span>
         <strong>Screen off</strong><span>${fcPlayerTimeoutLabel(data.screen_off_timeout)}</span>
         <strong>Sleep</strong><span>${fcPlayerTimeoutLabel(data.sleep_timeout)}</span>

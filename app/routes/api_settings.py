@@ -1478,7 +1478,15 @@ def adbtuner_setup():
         _reconcile_drm_bridge_mode()
         db.session.commit()
     _invalidate_and_refresh_xml()
-    return jsonify({'ok': True, **result})
+    # The devices get the playlist's address, which is the Server URL, not the one typed here.
+    from ..url import public_base_url
+    base_url = public_base_url()
+    try:
+        unreachable = adbtuner.unreachable_tuners(row, base_url)
+    except Exception as e:
+        logger.debug('[adbtuner] could not check its devices: %s', e)
+        unreachable = []
+    return jsonify({'ok': True, **result, 'server_url': base_url, 'unreachable_devices': unreachable})
 
 
 @settings_bp.route('/settings/adbtuner/status', methods=['GET'])
