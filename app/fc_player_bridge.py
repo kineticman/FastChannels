@@ -1975,7 +1975,7 @@ _DEVICE_EVENTS_CMD = (
 # Info lines worth keeping. Warnings, errors and crashes always are; the rest of the info
 # lines ("playing ...", "first frame ...") are on every normal tune.
 _DEVICE_INFO_RE = re.compile(
-    r'paused by sleep|awake again|releasing its decoders|boundary PAUSE|session command'
+    r'paused by sleep|awake again|releasing its decoders|boundary PAUSE|session command|quality recovered'
     r'|media button .*action=ACTION_DOWN')
 _DEVICE_EVENTS_TUNED_WITHIN = timedelta(hours=24)
 _DEVICE_EVENTS_FIRST_LOOK_S = 120
