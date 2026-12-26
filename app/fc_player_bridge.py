@@ -259,6 +259,7 @@ _BLOCK_BOUNDARY_VERIFY_POLL_S = 1.5
 # long past the boundary, matching the old fixed-buffer's worst case so this redesign
 # is never worse than what it replaced, only potentially much faster.
 _BLOCK_BOUNDARY_VERIFY_MAX_WAIT_S = 25
+_BLOCK_BOUNDARY_JOINED_MAX_WAIT_S = 120
 # Marks a boundary as already handled so a re-scheduled job (or the discovery tick
 # noticing the same boundary again before it's cleared) doesn't retune twice.
 _BLOCK_BOUNDARY_RETUNED_PREFIX = 'fc:fc-player:block-boundary-retuned:'
@@ -1526,6 +1527,13 @@ def _sling_block_confirmed(channel_id: str, boundary_ts: float) -> bool:
     if clipslist_start < boundary_ts - 1:
         return False  # still the old block per its own declared window
 
+    # The usual case: the manifest route joins this block onto the one already playing, so
+    # there is nothing to restart. Only a block that doesn't continue needs the swap/retune.
+    from .sling_timeline import continues_current
+    if continues_current(_redis(), channel_id, manifest_text):
+        mark_boundary_handled_by_client(channel_id)
+        return False
+
     segment_url = _sling_segment_url_for_now(manifest_text)
     if not segment_url:
         return True  # couldn't parse segment info — clipslist check alone is our best signal
@@ -1669,7 +1677,11 @@ def fire_block_boundary_retune(channel_key: str, boundary_ts: float) -> None:
             return
 
         if source_name == 'sling':
-            deadline = boundary_ts + _BLOCK_BOUNDARY_VERIFY_MAX_WAIT_S
+            # A joined timeline plays on while Sling is late with the next block (seen 26 s
+            # late on History 2026-12-26), so a restart before it arrives only interrupts.
+            from .sling_timeline import is_active
+            wait_s = _BLOCK_BOUNDARY_JOINED_MAX_WAIT_S if is_active(r, channel_id) else _BLOCK_BOUNDARY_VERIFY_MAX_WAIT_S
+            deadline = boundary_ts + wait_s
             confirmed = False
             attempts = 0
             while time.time() < deadline:
@@ -1677,6 +1689,8 @@ def fire_block_boundary_retune(channel_key: str, boundary_ts: float) -> None:
                 if _sling_block_confirmed(channel_id, boundary_ts):
                     confirmed = True
                     break
+                if r.exists(retuned_key):
+                    return  # joined onto the block already playing, or swapped by the player
                 time.sleep(_BLOCK_BOUNDARY_VERIFY_POLL_S)
             logger.info('[fc-player] block-boundary verification for %s: confirmed=%s after %d attempt(s)',
                         channel_key, confirmed, attempts)

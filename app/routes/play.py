@@ -2891,7 +2891,11 @@ def _sling_unbound_live_period(mpd: str) -> str:
     has ended its bound is real. Keeping it stops the player at the actual end instead of
     running into segments that will never exist. Earlier periods are left alone — Media3
     bounds them by the next period's start.
+
+    The end of the block itself is not a real end: the next block carries on from it (see
+    sling_timeline), so a period that runs to there always loses its bound.
     """
+    total_match = re.search(r'<(?:\w+:)?MPD\b[^>]*?\smediaPresentationDuration="([^"]*)"', mpd)
     mpd = re.sub(r'(<(?:\w+:)?MPD\b[^>]*?)\s+mediaPresentationDuration="[^"]*"', r'\1', mpd)
     periods = list(re.finditer(r'<(?:\w+:)?Period\b[^>]*>', mpd))
     if not periods:
@@ -2905,7 +2909,11 @@ def _sling_unbound_live_period(mpd: str) -> str:
     start_match = re.search(r'\sstart="([^"]*)"', tag)
     try:
         ast = datetime.fromisoformat(ast_match.group(1).replace('Z', '+00:00')).timestamp()
-        end = ast + _iso_duration_s(start_match.group(1)) + _iso_duration_s(dur_match.group(1))
+        period_end = _iso_duration_s(start_match.group(1)) + _iso_duration_s(dur_match.group(1))
+        end = ast + period_end
+        total = _iso_duration_s(total_match.group(1)) if total_match else None
+        if total is not None and abs(total - period_end) < 1:
+            end = None
     except (AttributeError, TypeError, ValueError):
         end = None
     # Sling publishes ~6s ahead of wall clock, so within 4s of the end every segment exists.
@@ -3004,7 +3012,8 @@ def sling_dash_proxy(channel_id: str):
         logger.warning('[sling-dash] manifest fetch failed for %s: %s', raw_id[:40], e)
         return _unavailable_response()
 
-    mpd = r.text
+    from ..sling_timeline import join_block
+    mpd = join_block(rdb, raw_id, r.text)
     # Sling's manifest embeds a raw <laurl licenseUrl="http://p-drmwv.movetv.com/widevine/proxy"/>
     # inside the Widevine ContentProtection block. Shaka (watch page) and inputstream.adaptive
     # (Kodi bridge) both ignore it in favor of our explicitly configured license server, but
