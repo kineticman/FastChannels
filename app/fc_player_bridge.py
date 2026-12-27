@@ -1343,6 +1343,16 @@ def _note_active_channel_key(channel_key: str, adb_address: str) -> None:
         logger.warning('[fc-player] _note_active_channel_key failed: %s', e)
 
 
+def _renew_active_channel_tracking(r, channel_key: str) -> None:
+    """Keeps a device's entries alive while it is still playing. They are only written at
+    tune time, so a channel left on for more than 6 h lost its block-boundary retune
+    (A&E and HGTV soak, 2026-12-27). Never recreates an entry a stop has cleared."""
+    address = _tracked_channel_address(r, channel_key)
+    if address is not None:
+        r.expire(_ACTIVE_CHANNEL_PREFIX + channel_key, _ACTIVE_CHANNEL_KEY_TTL_S)
+        r.expire(_ACTIVE_DEVICE_PREFIX + address, _ACTIVE_CHANNEL_KEY_TTL_S)
+
+
 def _tracked_channel_address(r, channel_key: str) -> str | None:
     """Ignore stale channel entries unless the device still names that channel."""
     raw = r.get(_ACTIVE_CHANNEL_PREFIX + channel_key)
@@ -1640,6 +1650,8 @@ def sling_boundary_status(channel_id: str) -> dict:
     channel_key = f'sling:{channel_id}'
     try:
         r = _redis()
+        # Only the player polls this, every 30 s or faster, so it proves it's still playing.
+        _renew_active_channel_tracking(r, channel_key)
         boundary_raw = r.get(_BLOCK_BOUNDARY_PREFIX + channel_key)
         if boundary_raw is None:
             return {'confirmed': False, 'boundary_epoch': None}

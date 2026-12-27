@@ -26,6 +26,10 @@ _STATE_KEY = 'sling:timeline:'
 # Refreshed by every manifest poll (~2 s), so it lasts as long as somebody is playing.
 _STATE_TTL_S = 300
 _MAX_DRIFT_S = 0.05
+# After an encoder restart Sling starts the new period's media time at zero, but the encoder's
+# clock is about 4 s behind the manifest's, and the next block's media time shows it (4.02 s on
+# HGTV 2026-12-27). Same folder, key and segment numbers, so it is still one stream.
+_MAX_RESTART_DRIFT_S = 6
 
 _PERIOD_RE = re.compile(r'<Period\b[^>]*>.*?</Period>', re.DOTALL)
 _TEMPLATE_RE = re.compile(r'<SegmentTemplate\b[^>]*>')
@@ -86,7 +90,9 @@ def _continues(tail: dict, tail_ast: float, first: dict, first_ast: float) -> bo
     for old, new in zip(tail['templates'], first['templates']):
         if old['same'] != new['same']:
             return False
-        if abs((new['pto'] - old['pto']) / new['timescale'] - elapsed) > _MAX_DRIFT_S:
+        restarted = old['pto'] == 0 and old['sn'] <= 1
+        drift = (new['pto'] - old['pto']) / new['timescale'] - elapsed
+        if abs(drift) > (_MAX_RESTART_DRIFT_S if restarted else _MAX_DRIFT_S):
             return False
         segment_s = int(new['same'][1]) / new['timescale']
         if abs(old['sn'] + elapsed / segment_s - new['sn']) > 1:
