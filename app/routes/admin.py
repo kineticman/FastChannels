@@ -1039,12 +1039,11 @@ def sources():
 
     from ..scrapers.category_utils import CANONICAL_CATEGORIES
     _app_settings = AppSettings.get()
-    from ..network_choices import SOURCES as _NETWORK_SOURCES, new_networks
+    from ..network_choices import SOURCES as _NETWORK_SOURCES, network_keys, new_networks
     new_network_counts = {}
     for s in sources_list:
         if s.name in _NETWORK_SOURCES and s.name in all_scrapers:
-            _opts = next((f.options for f in all_scrapers[s.name].config_schema if f.key == 'disabled_networks'), [])
-            new_network_counts[s.id] = len(new_networks(s.config, [o['value'] for o in _opts]))
+            new_network_counts[s.id] = len(new_networks(s.config, network_keys(all_scrapers[s.name])))
     playlist_cards = {s.id: _playlist_card(s) for s in sources_list if s.name.startswith('m3u_')}
     return render_template('admin/sources.html',
                            playlist_cards=playlist_cards,

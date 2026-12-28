@@ -15,8 +15,11 @@ Without it, nothing is new.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 KNOWN_KEY = 'known_networks'
+# {network: ISO time it arrived here}, for the dashboard's 'Since you last looked'.
+ARRIVED_KEY = 'new_networks_at'
 
 # The networks in 6.5.0, the last release that turned new ones on by itself.
 # Frozen: never add to these.
@@ -55,6 +58,51 @@ def new_networks(config: dict | None, all_keys) -> set[str]:
     """The networks in all_keys this install hasn't been shown yet."""
     raw = (config or {}).get(KNOWN_KEY)
     return set() if raw is None else set(all_keys) - split_keys(raw)
+
+
+def network_keys(scraper_cls) -> list[str]:
+    """Every network the source's checklist offers."""
+    options = next((f.options for f in scraper_cls.config_schema if f.key == 'disabled_networks'), None)
+    return [str(o['value']) for o in options or []]
+
+
+def stamp_new_networks(scrapers, now) -> int:
+    """Startup: record when each new network arrived on this install, once.
+    Returns how many were stamped. Caller commits."""
+    from .models import Source
+    stamped = 0
+    for source in Source.query.filter(Source.name.in_(SOURCES)).all():
+        cls = scrapers.get(source.name)
+        if cls is None:
+            continue
+        cfg = dict(source.config or {})
+        old = cfg.get(ARRIVED_KEY) or {}
+        arrived = {k: old.get(k) or now.isoformat() for k in sorted(new_networks(cfg, network_keys(cls)))}
+        if arrived == old:
+            continue
+        stamped += len(set(arrived) - set(old))
+        if arrived:
+            cfg[ARRIVED_KEY] = arrived
+        else:
+            cfg.pop(ARRIVED_KEY, None)
+        source.config = cfg
+    return stamped
+
+
+def networks_new_since(config: dict | None, all_keys, since) -> set[str]:
+    """The new networks that arrived after `since` (naive UTC)."""
+    arrived = (config or {}).get(ARRIVED_KEY) or {}
+    out = set()
+    for key in new_networks(config, all_keys):
+        try:
+            at = datetime.fromisoformat(arrived[key])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if at.tzinfo is not None:
+            at = at.astimezone(timezone.utc).replace(tzinfo=None)
+        if at > since:
+            out.add(key)
+    return out
 
 
 def seed_known_networks(conn) -> None:

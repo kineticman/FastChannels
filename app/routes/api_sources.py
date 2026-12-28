@@ -636,9 +636,9 @@ def get_source_config(source_id):
             key = (scid or '').split('.', 1)[0]
             counts[key] = counts.get(key, 0) + 1
         extra['option_counts'] = {'disabled_networks': counts}
-        from ..network_choices import new_networks
-        options = next((f['options'] for f in schema if f['key'] == 'disabled_networks'), None) or []
-        extra['new_options'] = {'disabled_networks': sorted(new_networks(saved, [o['value'] for o in options]))}
+        from ..network_choices import network_keys, new_networks
+        extra['new_options'] = {'disabled_networks': sorted(new_networks(saved, network_keys(scraper_cls)))
+                                if scraper_cls else []}
     return jsonify({'schema': schema, 'values': values, 'config_complete': config_complete,
                     'config_status': config_status,
                     'oauth_token_time': saved.get('oauth_token_time'),

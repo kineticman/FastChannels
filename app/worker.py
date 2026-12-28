@@ -4151,6 +4151,10 @@ def seed_sources():
             caught_up = stamp_recent_untracked(scrapers, now)
             if caught_up:
                 logger.info('Marked %d recently released source(s) as new for the dashboard', caught_up)
+        from app.network_choices import stamp_new_networks
+        new_nets = stamp_new_networks(scrapers, now)
+        if new_nets:
+            logger.info('%d new network(s) added, off until ticked on the Sources page', new_nets)
         if fresh_install:
             AppSettings.query.filter_by(id=1).update(
                 {'whats_new_seen_at': datetime.now(timezone.utc).replace(tzinfo=None)},
