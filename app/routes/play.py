@@ -3469,7 +3469,9 @@ def license_proxy(source_name: str, channel_id: str | None = None):
     # AST/streamSessionId is reused for a later tune or was minted under an access
     # token that has since been refreshed. Mint a fresh stream session and retry
     # once; the license URL carries streamSessionId, so it's rebuilt too.
-    if r.status_code == 401 and source_name == 'spectrum' and channel_id:
+    # Disney TVE answers 401 once its token has run out: only a tune renews it, and
+    # a player that tunes nothing (a saved recording, hours later) gets the old one.
+    if r.status_code == 401 and source_name in ('spectrum', 'disney_tve') and channel_id:
         try:
             fresh_cfg = {**(source.config or {}), **load_source_cache(source.id)}
             fresh_scraper = scraper_cls(config=fresh_cfg)
@@ -3478,7 +3480,7 @@ def license_proxy(source_name: str, channel_id: str | None = None):
             # is spectrum://travel/<id> and must re-mint with travelChannel=true.
             channel = (
                 Channel.query.join(Source)
-                .filter(Source.name == 'spectrum', Channel.source_channel_id == channel_id)
+                .filter(Source.name == source_name, Channel.source_channel_id == channel_id)
                 .first()
             )
             fresh_scraper.resolve(channel.stream_url if channel and channel.stream_url
@@ -3492,17 +3494,17 @@ def license_proxy(source_name: str, channel_id: str | None = None):
             body, headers = scraper_cls.prepare_license_request(
                 challenge, cfg, channel_id=channel_id, sht=sht)
             headers.setdefault('Content-Type', 'application/octet-stream')
-            logger.info('[spectrum-license] minted a fresh stream session after HTTP 401 '
+            logger.info('[%s-license] minted a fresh stream session after HTTP 401 '
                         'request_id=%s channel=%s: %s',
-                        getattr(g, 'request_id', '-'), channel_id, (r.content or b'')[:200])
+                        source_name, getattr(g, 'request_id', '-'), channel_id, (r.content or b'')[:200])
             r = _send_license()
-            logger.info('[spectrum-license] license retry completed request_id=%s channel=%s '
+            logger.info('[%s-license] license retry completed request_id=%s channel=%s '
                         'status=%d bytes=%d',
-                        getattr(g, 'request_id', '-'), channel_id, r.status_code, len(r.content or b''))
+                        source_name, getattr(g, 'request_id', '-'), channel_id, r.status_code, len(r.content or b''))
         except Exception as e:
-            logger.warning('[spectrum-license] channel refresh after HTTP 401 failed '
+            logger.warning('[%s-license] channel refresh after HTTP 401 failed '
                            'request_id=%s channel=%s: %s',
-                           getattr(g, 'request_id', '-'), channel_id, e)
+                           source_name, getattr(g, 'request_id', '-'), channel_id, e)
     logger.debug('[license-proxy] %s channel=%s -> HTTP %s (%d bytes)',
                  source_name, channel_id or '-', r.status_code, len(r.content))
     if r.status_code >= 400:
