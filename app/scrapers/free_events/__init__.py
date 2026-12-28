@@ -7,6 +7,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 
 from ..base import BaseScraper, ChannelData, ConfigField, ProgramData, StreamDeadError, EVENT_CHANNEL_TAG
+from ...network_choices import KNOWN_KEY, join_keys, new_networks, split_keys
 from ._common import (
     LAST_GOOD_CACHE_KEY, Event, EventNotUp, PartialList, event_from_dict,
 )
@@ -153,21 +154,19 @@ class FreeEventsScraper(BaseScraper):
         ConfigField(
             'disabled_networks', 'Networks', field_type='checklist',
             options=_checklist_options(),
-            help_text=('Untick a network to drop its events. New networks start out on, '
-                       'except the Hudl conferences: tick the ones you follow.'),
+            help_text=('Untick a network to drop its events. The Hudl conferences start out off: tick the '
+                       'ones you follow. Networks added in an update start unticked and are marked New.'),
         ),
     ]
 
     @staticmethod
     def disabled_networks(config: dict | None) -> set[str]:
-        """Network keys that are off: the ones the user unticked, plus every
-        opt-in network (default_on False) the user hasn't ticked. The two are
-        kept apart (disabled_networks / enabled_networks), so a network added
-        later starts the way its default_on says."""
+        """Network keys that are off: the ones the user unticked, every opt-in
+        network (default_on False) the user hasn't ticked, and any added since
+        they last saw the checklist (app/network_choices.py)."""
         cfg = config or {}
-        split = lambda raw: {k.strip() for k in str(raw or '').split(',') if k.strip()}
-        opted_in = split(cfg.get('enabled_networks'))
-        return split(cfg.get('disabled_networks')) | (OPT_IN_KEYS - opted_in)
+        opted_in = split_keys(cfg.get('enabled_networks'))
+        return split_keys(cfg.get('disabled_networks')) | (OPT_IN_KEYS - opted_in) | new_networks(cfg, _BY_KEY)
 
     @staticmethod
     def store_networks(cfg: dict, off: set[str]) -> None:
@@ -236,6 +235,8 @@ class FreeEventsScraper(BaseScraper):
 
     def fetch_channels(self) -> list[ChannelData]:
         self.hide_missing_event_channels = True
+        if KNOWN_KEY not in self.config:   # just turned on: nothing is new
+            self._update_config(KNOWN_KEY, join_keys(_BY_KEY))
         self._event_items = self._events()
         channels = []
         for net, e in self._event_items:

@@ -13,6 +13,7 @@ from urllib3.util.retry import Retry
 from ..base import BaseScraper, ChannelData, ConfigField, ProgramData, StreamDeadError
 from ...gracenote_map import resolve_gracenote
 from ...guide_cache import station_programs
+from ...network_choices import KNOWN_KEY, join_keys, new_networks, split_keys
 from ._common import UA, EmptyPlaylistError, NetChannel
 from . import (
     adultswim, aetn, aljazeera, amasian, arirang, ballysports, beond, bloomberg, cbn, cbsnews, cgtn, cineverse, cowboyplus, cw, dw, ewtn,
@@ -214,7 +215,7 @@ class FreeNetworksScraper(BaseScraper):
         ConfigField(
             'disabled_networks', 'Networks', field_type='checklist',
             options=[{'value': n.key, 'label': n.name} for n in sorted(NETWORKS, key=lambda n: n.name.lower())],
-            help_text='Untick a network to drop its channels. New networks start out on.',
+            help_text='Untick a network to drop its channels. Networks added in an update start unticked and are marked New.',
         ),
     ]
     phase_timeouts = {
@@ -306,6 +307,8 @@ class FreeNetworksScraper(BaseScraper):
 
     def fetch_channels(self) -> list[ChannelData]:
         out: list[ChannelData] = []
+        if KNOWN_KEY not in self.config:   # just turned on: every network starts on
+            self._update_config(KNOWN_KEY, join_keys(_BY_KEY))
         disabled = self.disabled_networks(self.config)
         if disabled:
             logger.debug('[%s] skipping disabled networks: %s', self.source_name, ', '.join(sorted(disabled)))
@@ -492,9 +495,9 @@ class FreeNetworksScraper(BaseScraper):
 
     @staticmethod
     def disabled_networks(config: dict | None) -> set[str]:
-        """Network keys the user unticked (the 'disabled_networks' checklist)."""
-        raw = (config or {}).get('disabled_networks') or ''
-        return {k.strip() for k in str(raw).split(',') if k.strip()}
+        """Network keys that are off: the ones the user unticked, plus any added
+        since they last saw the checklist (app/network_choices.py)."""
+        return split_keys((config or {}).get('disabled_networks')) | new_networks(config, _BY_KEY)
 
 
     def _channel_data(self, net, ch: NetChannel) -> ChannelData:

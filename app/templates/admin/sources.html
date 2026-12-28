@@ -372,6 +372,11 @@
       color: var(--success-soft);
       border-color: color-mix(in srgb, var(--success-fill) 28%, transparent);
     }
+    .config-badge.new {
+      background: color-mix(in srgb, var(--accent) 16%, transparent);
+      color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    }
+    button.config-badge.new { cursor: pointer; font-family: inherit; }
     .config-badge.anon { background: var(--surface); color: var(--text-muted); border-color: var(--border); }
     .config-badge.auto {
       background: color-mix(in srgb, var(--bg) 45%, transparent);
@@ -1309,6 +1314,12 @@
                   {% endif %}
                   {% if beta_sources.get(source.name) %}
                     <span class="config-badge beta" title="Newly built and not yet confirmed working by users">Beta</span>
+                  {% endif %}
+                  {% set _new_nets = new_network_counts.get(source.id, 0) %}
+                  {% if _new_nets %}
+                    <button type="button" class="config-badge new" id="new-networks-{{ source.id }}"
+                            title="Added in an update and off until you tick them. Open the list to pick."
+                            onclick="toggleConfigPanel({{ source.id }})">{{ _new_nets }} new network{{ '' if _new_nets == 1 else 's' }}</button>
                   {% endif %}
                   {% if under_development.get(source.name) %}
                     <span class="config-badge development" title="This source is under development and disabled by default">Under development</span>
@@ -7993,14 +8004,16 @@
           // search box and a "Ticked only" view.
           const off = new Set(String(val).split(',').map(v => v.trim()).filter(Boolean));
           const counts = (cfg && cfg.option_counts && cfg.option_counts[f.key]) || {};
+          // Networks added since the user last saved this list (off until ticked).
+          const isNew = new Set((cfg && cfg.new_options && cfg.new_options[f.key]) || []);
           const itemHtml = o => {
             const v = String(o.value);
             const n = counts[v];
             const find = `${o.label} ${o.title || ''} ${o.group || ''}`.toLowerCase();
             return `
-              <label class="config-checklist-item" data-find="${escapeHtml(find)}"${o.title ? ` title="${escapeHtml(o.title)}"` : ''}>
+              <label class="config-checklist-item" data-find="${escapeHtml(find)}"${isNew.has(v) ? ' data-new="true"' : ''}${o.title ? ` title="${escapeHtml(o.title)}"` : ''}>
                 <input type="checkbox" data-key="${f.key}" data-checklist="true" value="${escapeHtml(v)}"${off.has(v) ? '' : ' checked'}>
-                <span>${escapeHtml(o.label)}${n ? ` <span class="config-checklist-count">${n}</span>` : ''}</span>
+                <span>${escapeHtml(o.label)}${n ? ` <span class="config-checklist-count">${n}</span>` : ''}${isNew.has(v) ? ' <span class="config-badge new">New</span>' : ''}</span>
               </label>`;
           };
           let body;
@@ -8029,6 +8042,7 @@
               <div class="config-checklist-tools">
                 <input type="search" placeholder="Find…" aria-label="Find in ${escapeHtml(f.label)}" oninput="checklistRefresh(this)">
                 <label class="config-checklist-item"><input type="checkbox" class="config-checklist-ticked" onchange="checklistRefresh(this)"> Ticked only</label>
+                ${isNew.size ? `<label class="config-checklist-item"><input type="checkbox" class="config-checklist-new" onchange="checklistRefresh(this)"> New only</label>` : ''}
               </div>` : '';
           return `
             <div class="field field-full">
@@ -8169,6 +8183,7 @@
         }
         if (keyFields[0].dataset.checklist === 'true') {
           payload[key] = keyFields.filter(el => !el.checked).map(el => el.value).join(',');
+          if (key === 'disabled_networks') payload.networks_shown = keyFields.map(el => el.value);
           return;
         }
         if (keyFields[0].type === 'checkbox') {
@@ -8205,6 +8220,7 @@
           }
         });
         setTimeout(() => { status.textContent = ''; }, 2500);
+        if (payload.networks_shown) document.getElementById(`new-networks-${sourceId}`)?.remove();
         loadSourceConfig(sourceId, getSourceName(sourceId));
         if (data.auto_enabled) {
           applySourceEnabledState(sourceId, true);
@@ -8267,10 +8283,12 @@
       const ticked = wrap.querySelector('.config-checklist-ticked');
       const q = (search ? search.value : '').trim().toLowerCase();
       const onlyTicked = !!(ticked && ticked.checked);
+      const onlyNew = !!wrap.querySelector('.config-checklist-new:checked');
       let shown = 0;
       wrap.querySelectorAll('label.config-checklist-item[data-find]').forEach(item => {
         const box = item.querySelector('input');
-        const hide = (q && !item.dataset.find.includes(q)) || (onlyTicked && !box.checked);
+        const hide = (q && !item.dataset.find.includes(q)) || (onlyTicked && !box.checked)
+          || (onlyNew && !item.dataset.new);
         item.hidden = !!hide;
         if (!hide) shown++;
       });
@@ -8304,7 +8322,8 @@
         if (field.tagName === 'SELECT' && field.multiple) {
           [...field.options].forEach(opt => { opt.selected = false; });
         } else if (field.dataset.checklist === 'true') {
-          field.checked = true;  // a checklist's default is everything on
+          // A checklist's default is everything on, except what an update added.
+          field.checked = !field.closest('[data-new]');
         } else if (field.type === 'checkbox') {
           field.checked = false;
         } else {

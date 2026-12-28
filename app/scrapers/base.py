@@ -332,7 +332,8 @@ class ConfigField:
         self.field_type  = field_type   # 'text' | 'password' | 'select' | 'toggle' | 'number'
                                         # | 'checklist' (one checkbox per option, all on by default;
                                         #   the value stores the UNCHECKED options, comma-separated,
-                                        #   so options added later start out on)
+                                        #   so options added later start out on, unless the source
+                                        #   tracks new ones: app/network_choices.py)
                                         # | 'list' (one text box per entry with add/remove buttons;
                                         #   the value stores the entries comma-separated)
         self.required    = required

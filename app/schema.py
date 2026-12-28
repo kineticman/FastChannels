@@ -1137,6 +1137,9 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
         # Adult Swim, Bally Sports Live and Hallmark became Free Networks networks.
         if "channels" in tables and "sources" in tables:
             _fold_into_free_networks(conn)
+            # Networks added after 6.5.0 start out off on installs already using them.
+            from .network_choices import seed_known_networks
+            seed_known_networks(conn)
 
         # Backfill stream_type='dash' for existing Amazon Prime Free channels
         # so the Shaka player is selected in the preview panel without a re-scrape.
