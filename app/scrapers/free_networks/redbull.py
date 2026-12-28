@@ -14,8 +14,8 @@ covers all nine channels.
 from __future__ import annotations
 
 import json
-import re
 
+from ..nextjs import flight_data
 from ._common import Network, NetChannel, logger, parse_iso, program
 
 _EPG = 'https://www.redbull.tv/en/epg'
@@ -43,7 +43,6 @@ _CHANNELS = [
                category='Sports', description=desc)
     for uid, name, desc in _LINEUP
 ]
-_FLIGHT_RE = re.compile(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)', re.S)
 
 
 def _card_art(card) -> str | None:
@@ -66,7 +65,7 @@ class RedBull(Network):
         if not r:
             return None
         try:
-            flight = ''.join(json.loads(f'"{c}"') for c in _FLIGHT_RE.findall(r.text))
+            flight = flight_data(r.text)
             at = flight.index('"channelRails":') + len('"channelRails":')
             rails, _ = json.JSONDecoder().raw_decode(flight, at)
         except ValueError:

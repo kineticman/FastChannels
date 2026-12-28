@@ -44,6 +44,7 @@ from urllib.parse import quote, urlsplit
 import requests
 
 from ..tve.adobe_pass import TVEAuthError, TVENotAuthorizedError
+from .nextjs import flight_data
 
 logger = logging.getLogger(__name__)
 
@@ -250,9 +251,7 @@ def live_guide() -> dict[str, list[dict]]:
     where the schedule sits JSON-escaped in the page's script data."""
     r = requests.get(f'{SITE}/live', headers={'User-Agent': UA}, timeout=30)
     r.raise_for_status()
-    # Each push holds one JSON string; together they are the page's data.
-    chunks = re.findall(r'self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)', r.text)
-    data = ''.join(json.loads(c) for c in chunks)
+    data = flight_data(r.text)
     channels = {content: cid for cid, content in CONTENT_IDS.items()}
     guide: dict[str, list[dict]] = {}
     for m in re.finditer(r'"rows":(?=\[)', data):
