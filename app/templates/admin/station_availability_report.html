@@ -311,6 +311,9 @@
     </script>
     {% endif %}
   </div>
-  {% if not print_view %}{% include 'admin/_update_modal.html' %}{% endif %}
+  {% if not print_view %}
+  <script src="{{ url_for('static', filename='js/admin_theme.js') }}"></script>
+  {% include 'admin/_update_modal.html' %}
+  {% endif %}
 </body>
 </html>
