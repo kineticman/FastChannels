@@ -399,6 +399,17 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
         self._update_cache('disney_streams', streams)
         return streams[vid]['manifest_url']
 
+    def expire_cached_stream(self, vid: str) -> None:
+        """Drop a channel's cached stream and its brand's token, so the next resolve() mints
+        both. The license proxy calls this + resolve() on a license 401: only a tune renews
+        the token, and a player that tunes nothing (a saved recording, hours later) is sent
+        the old one."""
+        streams = dict(self.cache.get('disney_streams') or {})
+        tokens = dict(self.cache.get('disney_bam_tokens') or {})
+        tokens.pop((streams.pop(vid, None) or {}).get('key'), None)
+        self._update_cache('disney_streams', streams)
+        self._update_cache('disney_bam_tokens', tokens)
+
     def _mint(self, brand: str, channel_id: str, free: bool) -> dict:
         key_name, requestor, resource = _BRANDS[brand][:3]
         token = self._bam_token(key_name)
