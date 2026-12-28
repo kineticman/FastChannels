@@ -17,8 +17,8 @@ from ._common import UA, EmptyPlaylistError, NetChannel
 from . import (
     adultswim, aetn, aljazeera, amasian, arirang, ballysports, beond, bloomberg, cbn, cbsnews, cgtn, cineverse, cowboyplus, cw, dw, ewtn,
     freetv, fstv, fuse, gameandfish, gizmott, glewed, hallmark, heartland, hsn,
-    i24news, jtv, ksl, mansa, newsmax, newsnation, nexstar, nhk, nwsl, og_network, olympics, outside, positiv, qvc, redbull, scripps, shift, simple,
-    sinclair, shout, sotal_partners, sportstv, tastemade, tbn, triller, trt, vsin, yahoo, youtube_live,
+    i24news, jtv, ksl, mansa, newsmax, newsnation, nexstar, nhk, nwsl, og_network, olympics, outside, positiv, qvc, redbull, revry, scripps, shift, simple,
+    sinclair, shout, sotal_partners, sportstv, tastemade, tbn, triller, trt, vsin, websites, yahoo, youtube_live,
 )
 
 logger = logging.getLogger(__name__)
@@ -29,10 +29,10 @@ NETWORKS = [
     newsmax.Newsmax(), newsnation.NewsNation(), nexstar.Nexstar(), fstv.FreeSpeechTV(), ewtn.EWTN(), positiv.PosiTV(), tbn.TBN(),
     hsn.HSN(), qvc.QVC(), tastemade.Tastemade(), aetn.AETN(), ksl.KSL(), cbn.CBN(),
     gameandfish.GameAndFish(), outside.OutsideTV(), cw.CW(), cineverse.Cineverse(), og_network.OGNetwork(),
-    *sotal_partners.NETWORKS, beond.BeOND(), mansa.Mansa(), freetv.FreeTV(), freetv.KidsFlix(), nwsl.NWSL(), triller.Triller(), heartland.Heartland(), shout.Shout(),
+    *sotal_partners.NETWORKS, beond.BeOND(), mansa.Mansa(), freetv.FreeTV(), freetv.KidsFlix(), freetv.Kartoon(), freetv.ToonGoggles(), nwsl.NWSL(), triller.Triller(), heartland.Heartland(), shout.Shout(),
     yahoo.Yahoo(), cgtn.CGTN(), shift.Shift(), jtv.JTV(), vsin.VSiN(), redbull.RedBull(),
-    olympics.Olympics(), cowboyplus.CowboyPlus(), sportstv.SportsTV(), *gizmott.NETWORKS, amasian.Amasian(), fuse.Fuse(), glewed.Glewed(),
-    *youtube_live.NETWORKS,
+    olympics.Olympics(), cowboyplus.CowboyPlus(), sportstv.SportsTV(), *gizmott.NETWORKS, amasian.Amasian(), fuse.Fuse(), glewed.Glewed(), revry.Revry(),
+    *websites.NETWORKS, *youtube_live.NETWORKS,
     # Once sources of their own; key = old source name (app/folded_sources.py)
     adultswim.AdultSwim(), ballysports.BallySports(), hallmark.Hallmark(),
     *simple.NETWORKS,
@@ -184,7 +184,8 @@ class FreeNetworksScraper(BaseScraper):
     News, Global News, KSL, Yahoo Finance), sports (Yahoo Sports Network, SportsGrid, SPEED SPORT 1, VSiN,
     SHIFT TV, Red Bull TV's nine channels), faith (EWTN, PosiTV, TBN, CBN, NRB, theDove, 3ABN's ten networks), shopping
     (HSN, QVC, JTV, Shop LC), BEATMAG's music channels, Sinclair's diginets (Comet, Charge!, TheNest), Tastemade, A+E's
-    FAST channels, The CW's FAST lineup, Cineverse's channels, OG Network, TrueTVplus, Flou TV, FreeTV, BeOND, Mansa, Outside TV, Game & Fish TV, NWSL+ 24/7, Bowling TV, TrillerTV's free channels, Heartland+, Shout! TV, Christmas Plus, Documentary+, NASA's ISS streams, NASASpaceflight's pad cams, Adult Swim,
+    FAST channels, The CW's FAST lineup, Cineverse's channels, OG Network, TrueTVplus, Flou TV, FreeTV, BeOND, Mansa, Outside TV, Game & Fish TV, NWSL+ 24/7, Bowling TV, TrillerTV's free channels, Heartland+, Shout! TV, Christmas Plus, Documentary+, NASA's ISS streams, NASASpaceflight's pad cams,
+    Toon Goggles' kids' channels, Kartoon Channel!, Revry, Animation+, Creator TV, NHL, Porchlight, Adult Swim,
     Bally Sports Live, Hallmark and a few singles.
 
     Adult Swim, Bally Sports Live and Hallmark were sources of their own; their

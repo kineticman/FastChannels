@@ -1,5 +1,6 @@
 """24/7 live streams on YouTube channels: NASA's two International Space
-Station views and NASASpaceflight's pad and test-site cams.
+Station views, NASASpaceflight's pad and test-site cams, The Pet Collective
+and TYT (both sites' own "watch live" pages embed the YouTube stream).
 
 A 24/7 YouTube stream gets a new video id whenever it restarts, so a channel
 is a title rule, not a video id: at tune time the channel's Streams tab
@@ -88,4 +89,10 @@ NETWORKS = [
         ('mcgregor', 'NSF McGregor Live', r'^McGregor Live',
          "24/7 views of SpaceX engine testing at McGregor, Texas."),
     ]),
+    YouTubeLive('petcollective', 'The Pet Collective', '@petcollective', [
+        ('live', 'The Pet Collective', r'^\W*WATCH LIVE\b.*24/7', 'Funny pet videos, 24/7.'),
+    ], category='Nature'),
+    YouTubeLive('tyt', 'TYT', '@TheYoungTurks', [
+        ('live', 'The Young Turks', r'^LIVE: TYT News', "TYT's live shows and replays: news and politics."),
+    ], category='News'),
 ]

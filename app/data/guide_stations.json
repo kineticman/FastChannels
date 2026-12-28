@@ -485,6 +485,31 @@
    "station_id": "206205",
    "source": "free_networks",
    "name": "Watch AEW"
+  },
+  {
+   "station_id": "127174",
+   "source": "free_networks",
+   "name": "At Home with Family Handyman"
+  },
+  {
+   "station_id": "132607",
+   "source": "free_networks",
+   "name": "CraftsyTV"
+  },
+  {
+   "station_id": "106100",
+   "source": "free_networks",
+   "name": "Fubo Sports Network"
+  },
+  {
+   "station_id": "116338",
+   "source": "free_networks",
+   "name": "Porchlight"
+  },
+  {
+   "station_id": "140284",
+   "source": "free_networks",
+   "name": "Salem News Channel"
   }
  ]
 }
