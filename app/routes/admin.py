@@ -1,12 +1,14 @@
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
+import csv
+import io
 import os
 import math
 import re
 import unicodedata
 from urllib.parse import urlsplit
 from types import SimpleNamespace
-from flask import Blueprint, abort, current_app, jsonify, render_template, request
+from flask import Blueprint, Response, abort, current_app, jsonify, render_template, request
 from sqlalchemy import select, case, func, or_
 from sqlalchemy.orm import load_only, defer
 from ..extensions import db
@@ -2548,6 +2550,36 @@ def _station_filter_ids(args) -> set[int] | None:
     return {r[0] for r in q.filter(*clauses).all()}
 
 
+def _csv_text(value: str) -> str:
+    """Channel names come from upstream: don't let a spreadsheet run one as a formula."""
+    return "'" + value if value[:1] in ('=', '+', '-', '@', '\t', '\r') else value
+
+
+def _station_report_csv(grid, columns, source_labels) -> Response:
+    """The whole report, one row per station and one column per source."""
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(['Station', 'Also named', 'Working sources']
+                    + [_csv_text(source_labels[c]) for c in columns])
+    for row in grid:
+        line = [_csv_text(row['name']), _csv_text(', '.join(row['other_names'])), row['working']]
+        for c in columns:
+            copies = row['cells'].get(c)
+            if not copies:
+                line.append('')
+                continue
+            top = copies[0]
+            text = ', '.join(filter(None, (top['status'], top['resolution'],
+                                           '' if top['enabled'] else 'disabled')))
+            line.append(_csv_text(text + (f' (+{len(copies) - 1} more)' if len(copies) > 1 else '')))
+        writer.writerow(line)
+    # The BOM is what makes Excel read the file as UTF-8.
+    return Response('\ufeff' + out.getvalue(), mimetype='text/csv', headers={
+        'Content-Disposition': 'attachment; filename="station-availability.csv"',
+        'Cache-Control': 'no-store',
+    })
+
+
 @admin_bp.route('/reports/station-availability')
 def station_availability_report():
     from ..channel_tags import event_channel_clause
@@ -2621,11 +2653,14 @@ def station_availability_report():
                      key=lambda n: (n not in picked, -carried[n], source_labels[n].casefold()))
 
     total = len(stations)
-    pages = max(1, math.ceil(total / _STATION_REPORT_PER_PAGE))
+    # The CSV and the print view hold every matching station, not one page.
+    view = args.get('view', '')
+    per_page = max(total, 1) if view in ('csv', 'print') else _STATION_REPORT_PER_PAGE
+    pages = max(1, math.ceil(total / per_page))
     page = min(max(args.get('page', 1, type=int), 1), pages)
-    start = (page - 1) * _STATION_REPORT_PER_PAGE
+    start = (page - 1) * per_page
     grid = []
-    for name, members, _working in stations[start:start + _STATION_REPORT_PER_PAGE]:
+    for name, members, working in stations[start:start + per_page]:
         squares = [_station_square(m, show_drm, source_labels[m.source_name]) for m in members]
         # A source's square shows its best copy: working, enabled, then resolution.
         squares.sort(key=lambda c: (not c['working'], not c['enabled'], -c['height'], c['name'].casefold()))
@@ -2634,17 +2669,20 @@ def station_availability_report():
         for c in squares:
             c['best'] = bool(best and c['working'] and c['height'] == best)
             cells[c['source']].append(c)
-        grid.append({'name': name, 'cells': cells,
+        grid.append({'name': name, 'cells': cells, 'working': len(working),
                      'other_names': sorted({m.name.strip() for m in members
                                             if m.name.strip().casefold() != name.casefold()},
                                            key=str.casefold),
                      'hidden': sorted((source_labels[n] for n in set(cells) - set(columns)),
                                       key=str.casefold)})
+    if view == 'csv':
+        return _station_report_csv(grid, columns, source_labels)
 
     from urllib.parse import urlencode
-    base_qs = urlencode([(k, v) for k, v in args.items(multi=True) if k != 'page' and v])
+    base_qs = urlencode([(k, v) for k, v in args.items(multi=True)
+                         if k not in ('page', 'view') and v])
     unpicked_qs = urlencode([(k, v) for k, v in args.items(multi=True)
-                             if k not in ('page', 'cols') and v])
+                             if k not in ('page', 'cols', 'view') and v])
 
     def _facet(column):
         facet = channels_for_ui(db.session.query(column).join(Source)).filter(
@@ -2653,7 +2691,7 @@ def station_availability_report():
 
     return render_template(
         'admin/station_availability_report.html',
-        grid=grid, columns=columns, source_labels=source_labels,
+        grid=grid, columns=columns, source_labels=source_labels, print_view=view == 'print',
         summary_rows=summary_rows, total=total, page=page, pages=pages,
         scope=scope, kind=kind, picked=picked, base_qs=base_qs, unpicked_qs=unpicked_qs,
         f=args, selected_categories=args.getlist('category'),
