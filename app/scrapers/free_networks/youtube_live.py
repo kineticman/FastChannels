@@ -9,7 +9,11 @@ matches, and it plays through the same yt-dlp resolver as custom YouTube
 channels (free_events.youtube.resolve_video). A channel with no matching
 live stream is left out of the scrape, so a retired stream drops off after
 the usual missed scrapes. NASA TV's old Akamai streams are gone (ntv1 404,
-ntv2's variants empty, checked 2026-12-18). No guide: placeholder blocks.
+ntv2's variants empty, checked 2026-12-18).
+
+No guide (placeholder blocks) except TYT: its YouTube stream is the same
+broadcast as its FAST channel, so it takes TCL's listing for that (7 days).
+The Pet Collective's is its own loop, not the FAST channel's schedule.
 """
 from __future__ import annotations
 
@@ -19,7 +23,7 @@ import time
 
 from ..free_events._common import EventNotUp
 from ..free_events.youtube import list_streams, resolve_video
-from ._common import Network, NetChannel
+from ._common import Network, NetChannel, logger, parse_iso, program
 
 _LIST_TTL = 300
 _cache: dict[str, tuple[float, list[dict], str | None]] = {}
@@ -73,6 +77,42 @@ class YouTubeLive(Network):
         return resolve_video(vid, self.name)
 
 
+class TYT(YouTubeLive):
+    _TCL_ID = 'AM583553'
+
+    def programs(self, s, channels):
+        from datetime import datetime, timedelta, timezone
+
+        from ..tcl import TCLScraper, _parse_tcl_title
+        now, iso = datetime.now(timezone.utc), '%Y-%m-%dT%H:%M:%SZ'
+        rows = []
+        try:
+            tcl = TCLScraper({})
+            base = tcl._common_params('US')
+            lines = (tcl._get_json('/api/metadata/v2/livetab', params=base) or {}).get('lines') or []
+            for line in lines:
+                if 'news' not in (line.get('name') or '').lower():
+                    continue
+                data = tcl._get_json('/api/metadata/v1/epg/programlist/by/category', params={
+                    **base, 'category_id': line['id'], 'start': (now - timedelta(hours=2)).strftime(iso),
+                    'end': (now + timedelta(days=7)).strftime(iso)})
+                rows = next((c.get('programs') or [] for c in (data or {}).get('channels') or []
+                             if str(c.get('bundle_id')) == self._TCL_ID), [])
+                if rows:
+                    break
+        except Exception as e:
+            logger.warning('[free_networks] %s: TCL guide failed: %s', self.name, e)
+        if not rows:
+            logger.warning('[free_networks] %s: guide unavailable, keeping the stored one', self.name)
+            return None
+        out = []
+        for x in rows:
+            title, season, episode, ep_title = _parse_tcl_title(x.get('title'), None, None)
+            out.append(program('live', title, parse_iso(x.get('start')), parse_iso(x.get('end')),
+                               season=season, episode=episode, episode_title=ep_title))
+        return [p for p in out if p]
+
+
 NETWORKS = [
     YouTubeLive('nasa', 'NASA', '@NASA', [
         ('iss-live', 'NASA ISS Live', r'^Live Video from the International Space Station',
@@ -92,7 +132,7 @@ NETWORKS = [
     YouTubeLive('petcollective', 'The Pet Collective', '@petcollective', [
         ('live', 'The Pet Collective', r'^\W*WATCH LIVE\b.*24/7', 'Funny pet videos, 24/7.'),
     ], category='Nature'),
-    YouTubeLive('tyt', 'TYT', '@TheYoungTurks', [
+    TYT('tyt', 'TYT', '@TheYoungTurks', [
         ('live', 'The Young Turks', r'^LIVE: TYT News', "TYT's live shows and replays: news and politics."),
     ], category='News'),
 ]

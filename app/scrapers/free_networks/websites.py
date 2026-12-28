@@ -18,6 +18,10 @@ the one the site's player loads, without its ad macros.
   its Gracenote station (123515) lists the same episodes about 10 minutes
   later, so the ID is not used. The page covers less than the 6 hours between
   scrapes, so hourly "PowerNation" blocks follow its last entry.
+- SLVR (slvrsports.com/watch-live): OTTera stream; the page's schedule is an
+  8-day XMLTV from OTTera.
+- FEVA TV (fevatv.com): MuxIP stream; MuxIP's own XMLTV, 7 days. Stirr's copy
+  is the same broadcast; Plex's is not.
 """
 from __future__ import annotations
 
@@ -221,15 +225,16 @@ class RealAmericasVoice(Website):
     """Real America's Voice (americasvoice.news). The page asks
     api.americasvoice.news for the live feed's URL (it carries a token and a
     time limit) and that URL redirects to a signed Uplynk master, so it's read
-    at tune time. Clear, 540p. No guide: the site's schedule page lists a few
-    overnight hours only, and Gracenote's station (119147) had another show on
-    than the stream when checked."""
+    at tune time. Clear, 540p. The site's schedule page lists a few overnight
+    hours only, so the guide is Gracenote's station 116186, which had the show
+    on screen (American Sunrise, 2026-12-28). Not 119147: it runs 5 hours late."""
     key = 'americasvoice'
     name = "Real America's Voice"
     channel = NetChannel(
         'rav', "Real America's Voice", 'live',
         logo='https://m.media-amazon.com/images/G/01/LCXO_Station_Logos/Logo_Art_1920x1080._SL500_FMpng_.png',
-        category='News', description="Real America's Voice News: live news and opinion shows.")
+        category='News', gracenote_id='116186',
+        description="Real America's Voice News: live news and opinion shows.")
     _FEED = 'https://api.americasvoice.news/public/live/feed'
 
     def has_guide(self, channel_id):
@@ -246,4 +251,41 @@ class RealAmericasVoice(Website):
         return url
 
 
-NETWORKS = [AnimationPlus(), CreatorTV(), DailyWire(), NHL(), FieldAndStream(), PowerNation(), RealAmericasVoice()]
+class SLVR(Website):
+    key = 'slvr'
+    name = 'SLVR Sports & Entertainment'
+    channel = NetChannel(
+        'slvr', 'SLVR', 'https://bbb-samshow-wurl.otteravision.com/bbb/samshow/samshow.m3u8',
+        logo='https://framerusercontent.com/assets/ez5A1ty8KkPEIKRY9mVzG7MOWE0.png', category='Sports',
+        description='Arena soccer, German hockey, golf, blackjack and more.')
+
+    def _rows(self, s):
+        r = self._fetch(s, 'https://api-ott.tripleb.tv/getrawvideosegments', params={
+            'version': '12.5', 'rss_format': 'xmltv', 'days': '8', 'linear_channel_id': '7260',
+            'language': 'en', 'partner': 'wurl'})
+        if r is None:
+            return None
+        rows = xmltv_programs(self.channel.id, r.content)
+        for p in rows:   # "The Swing Clinic: Putting" -> "Putting"
+            p.episode_title = (p.episode_title or '').removeprefix(f'{p.title}: ') or None
+        return rows
+
+
+class FevaTV(Website):
+    key = 'feva'
+    name = 'FEVA TV'
+    channel = NetChannel(
+        'fevatv', 'FEVA TV',
+        'https://d102ljt5xubhdl.cloudfront.net/v1/master/9d062541f2ff39b5c0f48b743c6411d25f62fc25/'
+        'Website-MuxIP-FEVATV/416.m3u8',
+        logo='https://framerusercontent.com/assets/yH7LWfcF0yGRnRkNU8xCKsH2BA.png', category='Entertainment',
+        description='African, Black and Caribbean film, music and culture.')
+
+    def _rows(self, s):
+        r = self._fetch(s, 'https://streaming002.muxip.com/xmltv/19647932', params={
+            'scheduleId': '358', 'daysInPast': '0', 'daysInFuture': '7'})
+        return xmltv_programs(self.channel.id, r.content) if r is not None else None
+
+
+NETWORKS = [AnimationPlus(), CreatorTV(), DailyWire(), NHL(), FieldAndStream(), PowerNation(), RealAmericasVoice(),
+            SLVR(), FevaTV()]

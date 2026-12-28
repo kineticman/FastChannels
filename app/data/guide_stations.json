@@ -510,6 +510,11 @@
    "station_id": "140284",
    "source": "free_networks",
    "name": "Salem News Channel"
+  },
+  {
+   "station_id": "116186",
+   "source": "free_networks",
+   "name": "Real America's Voice"
   }
  ]
 }

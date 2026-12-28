@@ -278,17 +278,4 @@ NETWORKS = [
                    logo=_TMS_LOGO.format('140284'), category='News', gracenote_id='140284',
                    description='Conservative news and talk: Hugh Hewitt, Mike Gallagher and more.'),
     ]),
-    StaticNetwork('slvr', 'SLVR Sports & Entertainment', [
-        NetChannel('slvr', 'SLVR', 'https://bbb-samshow-wurl.otteravision.com/bbb/samshow/samshow.m3u8',
-                   logo='https://framerusercontent.com/assets/ez5A1ty8KkPEIKRY9mVzG7MOWE0.png', category='Sports',
-                   description='Sports and entertainment, 24/7.'),
-    ]),
-    StaticNetwork('feva', 'FEVA TV', [
-        NetChannel('fevatv', 'FEVA TV',
-                   'https://d102ljt5xubhdl.cloudfront.net/v1/master/9d062541f2ff39b5c0f48b743c6411d25f62fc25/'
-                   'Website-MuxIP-FEVATV/416.m3u8',
-                   logo='https://framerusercontent.com/assets/yH7LWfcF0yGRnRkNU8xCKsH2BA.png',
-                   category='Entertainment',
-                   description='African, Black and Caribbean film, music and culture.'),
-    ]),
 ]
