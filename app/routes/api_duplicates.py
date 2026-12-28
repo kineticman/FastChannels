@@ -155,6 +155,17 @@ def channel_feed_membership(channel_id):
     return jsonify(result)
 
 
+def _is_cross_region_only(channels) -> bool:
+    """True when every channel is from one source and they differ by region.
+
+    Those are regional versions of a channel, not true duplicates. Pass the
+    enabled channels only, so the summary and the resolver agree on a group.
+    """
+    if len({ch.source_id for ch in channels}) > 1:
+        return False
+    return len({ch.country for ch in channels}) > 1
+
+
 @duplicates_bp.route('/channels/duplicate-summary', methods=['GET'])
 def duplicate_summary():
     """Return strict duplicate stats plus reviewable soft-match groups."""
@@ -180,25 +191,11 @@ def duplicate_summary():
         if soft_key:
             soft_groups[soft_key].append(ch)
 
-    # Exclude groups where all channels share the same source but differ only by
-    # region — those are cross-region duplicates, not true duplicates.
-    def _is_cross_region_only(channels):
-        source_ids = {ch.source_id for ch in channels}
-        if len(source_ids) > 1:
-            return False
-        countries = {ch.country for ch in channels}
-        return len(countries) > 1
-
-    dup_channels = [
-        ch for channels in strict_groups.values()
+    strict_groups_found = [
+        channels for channels in strict_groups.values()
         if len(channels) > 1 and not _is_cross_region_only(channels)
-        for ch in channels
     ]
-
-    if not dup_channels:
-        strict_groups_found = set()
-    else:
-        strict_groups_found = {key for key, channels in strict_groups.items() if len(channels) > 1}
+    dup_channels = [ch for channels in strict_groups_found for ch in channels]
 
     soft_group_payload = []
     for key, channels in soft_groups.items():
@@ -352,6 +349,9 @@ def resolve_duplicates():
                 continue
         enabled_in_group = [ch for ch in channels if ch.is_enabled]
         if len(enabled_in_group) < 2:
+            continue
+        # Soft groups are hand-picked by the user, so only exact matches skip these.
+        if mode == 'strict' and _is_cross_region_only(enabled_in_group):
             continue
         channels.sort(key=priority_key)
         winner = channels[0]
