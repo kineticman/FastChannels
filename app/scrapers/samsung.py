@@ -29,16 +29,18 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
+from functools import lru_cache
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from .base import BaseScraper, ChannelData, ConfigField, ProgramData, infer_language_from_metadata
+from .category_utils import infer_category_from_name
 
 logger = logging.getLogger(__name__)
 
 _CHANNELS_URL = 'https://i.mjh.nz/SamsungTVPlus/.channels.json.gz'
 _EPG_URL      = 'https://i.mjh.nz/SamsungTVPlus/{region}.xml.gz'
 _STREAM_URL   = 'https://jmp2.uk/stvp-{id}'
-ALLOWED_REGIONS = ('us', 'ca', 'gb', 'de', 'fr', 'es', 'it', 'kr', 'in', 'at', 'ch')
 REGION_LABELS = {
     'us': 'United States',
     'ca': 'Canada',
@@ -51,11 +53,110 @@ REGION_LABELS = {
     'in': 'India',
     'at': 'Austria',
     'ch': 'Switzerland',
+    'au': 'Australia',
+    'nz': 'New Zealand',
+    'ie': 'Ireland',
+    'be': 'Belgium',
+    'nl': 'Netherlands',
+    'lu': 'Luxembourg',
+    'dk': 'Denmark',
+    'fi': 'Finland',
+    'no': 'Norway',
+    'se': 'Sweden',
+    'pt': 'Portugal',
+    'br': 'Brazil',
+    'mx': 'Mexico',
+    'ph': 'Philippines',
+    'sg': 'Singapore',
+    'th': 'Thailand',
+    'ae': 'United Arab Emirates',
+    'eg': 'Egypt',
+    'sa': 'Saudi Arabia',
+}
+ALLOWED_REGIONS = tuple(REGION_LABELS)
+
+# Regions whose lineup is almost all one non-English language. Elsewhere the
+# language comes from the channel's name and group.
+_REGION_LANGUAGE = {
+    'mx': 'es',
+    'br': 'pt',
+}
+
+# Upstream sends this number for a channel it has no real number for.
+_NO_NUMBER = 99999
+
+# Genre each channel had before the mirror moved to Samsung's TV API
+# (2026-12-28, #138). The new genres are broader and drop "Latino", "Ambiance"
+# and others, so channels known from before keep their old one: it decides both
+# category and Spanish detection.
+_GROUPS_PATH = Path(__file__).resolve().parent.parent / 'data' / 'samsung_groups.json'
+
+# Upstream genre (lowercased) -> our category, for the ones category_utils does
+# not know. Kept here because several are too vague to apply to every source.
+_GROUP_CATEGORIES = {
+    alias: category
+    for category, aliases in {
+        'Action & Adventure': ('adventure', 'acción'),
+        'Ambiance':      ('relax',),
+        'Anime':         ('animación', 'animação'),
+        'Automotive':    ('auto',),
+        'Comedy':        ('comédia', 'comédies', 'commedia', 'komedi', 'komedia', 'komedie', 'komödien',
+                          'sitcom'),
+        'Documentary':   ('biography', 'docudrama', 'documental', 'documentário', 'documentários',
+                          'dokumentarer', 'dokumentarfilm', 'dokumentteja', 'dokumentärer', 'dokus',
+                          'education', 'educational', '다큐멘터리'),
+        'Drama':         ('draama', 'historical drama', 'medical', 'romance', 'romantico', 'romantik',
+                          'soap', 'séries tv/ drames'),
+        'Entertainment': ('anthology', 'art', 'community', 'dance', 'entretenimento', 'interview', 'lgbt',
+                          'talk', 'underholdning', 'underhållning', 'variety', 'viihde'),
+        'Food':          ('cocina', 'gastronomie', 'koch-shows', 'madlaving', 'matlaging', 'matlagning',
+                          'ruoanlaitto'),
+        'Gaming':        ('esports', 'game'),
+        'History':       ('geschichte',),
+        'Home & DIY':    ('hobbies',),
+        'Kids':          ('animated', 'barneprogram', 'barnprogram', 'børneprogram', 'cartoni animati',
+                          'cartoons/puppets', 'infantil', 'kinder', 'kinderen', 'lapset', 'tegnefilm'),
+        'Lifestyle':     ('fashion', 'health'),
+        'Movies':        ('filmer',),
+        'Music':         ('concert', 'music & ambient', 'musica e ambient', 'musiikki', 'musik & ambient',
+                          'musikk', 'musique et ambiance', 'muziek', 'música & ambiente'),
+        'Nature':        ('animals',),
+        'News':          ('debate', 'financial', 'nachrichten', 'nieuws', 'notizie', 'notícias', 'nyheder',
+                          'nyheter', 'politics', 'uutiset', '시사'),
+        'Reality TV':    ('law', 'reality show', 'reality-tv', 'tosi-tv', 'téléréalité'),
+        'Sci-Fi':        ('fantaisie/fantastique', 'fantascienza', 'fantasy', 'fantasía',
+                          'science fiction (sy-fy)'),
+        'Sports':        ('baseball', 'basketball', 'billiards', 'boxing', 'cricket', 'deportes', 'desporto',
+                          'esportes', 'football', 'golf', 'hockey', 'motorsports', 'rugby', 'soccer',
+                          'surfing', 'tennis', 'urheilu'),
+        'Travel':        ('sur le voyage', 'viaggi', 'viajar'),
+        'True Crime':    ('giallo', 'krim', 'krimi', 'kriminal', 'misdaad', 'policier', 'suspense'),
+    }.items()
+    for alias in aliases
 }
 
 # XMLTV datetime format used by this EPG source
 _XMLTV_TS_FMT = '%Y%m%d%H%M%S %z'
 _ONSCREEN_EPISODE_RE = re.compile(r'^S(?P<season>\d+)E(?P<episode>\d+)$', re.IGNORECASE)
+
+
+@lru_cache(maxsize=1)
+def _known_groups() -> dict[str, str]:
+    """channel id -> the genre it had before the TV API change."""
+    try:
+        by_group = json.loads(_GROUPS_PATH.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        logger.warning('[samsung] could not read %s: %s', _GROUPS_PATH.name, exc)
+        return {}
+    return {ch_id: group for group, ids in by_group.items() for ch_id in ids}
+
+
+def _channel_group(ch_id: str, name: str, upstream: str | None) -> str:
+    group = _known_groups().get(ch_id) or (upstream or '').strip()
+    # "TV Plus" is Samsung's own placeholder, not a genre: go by the name.
+    if not group or group.lower() == 'tv plus':
+        return infer_category_from_name(name) or 'Entertainment'
+    return _GROUP_CATEGORIES.get(group.lower(), group)
 
 
 def _parse_xmltv_ts(ts: str) -> datetime | None:
@@ -185,10 +286,11 @@ class SamsungScraper(BaseScraper):
 
                 seen_ids.add(ch_id)
                 name     = ch.get('name') or ch_id
-                logo     = ch.get('logo')
-                group    = ch.get('group') or 'Live TV'
+                logo     = ch.get('logo') or None
+                group    = _channel_group(ch_id, name, ch.get('group'))
                 chno     = ch.get('chno')
-                language = infer_language_from_metadata(name, group)
+                language = infer_language_from_metadata(
+                    name, group, default=_REGION_LANGUAGE.get(region, 'en'))
 
                 description = (ch.get('description') or '').strip() or None
 
@@ -201,7 +303,7 @@ class SamsungScraper(BaseScraper):
                     language          = language,
                     country           = region.upper(),
                     stream_type       = 'hls',
-                    number            = int(chno) if chno else None,
+                    number            = int(chno) if chno and int(chno) != _NO_NUMBER else None,
                     description       = description,
                 ))
                 region_count += 1
