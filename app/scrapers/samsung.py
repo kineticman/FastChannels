@@ -85,11 +85,14 @@ _REGION_LANGUAGE = {
 # Upstream sends this number for a channel it has no real number for.
 _NO_NUMBER = 99999
 
-# Genre each channel had before the mirror moved to Samsung's TV API
-# (2026-12-28, #138). The new genres are broader and drop "Latino", "Ambiance"
-# and others, so channels known from before keep their old one: it decides both
-# category and Spanish detection.
-_GROUPS_PATH = Path(__file__).resolve().parent.parent / 'data' / 'samsung_groups.json'
+# What each channel had before the mirror moved to Samsung's TV API (2026-12-28,
+# #138):
+#   groups        old genre -> channel ids. Always used for these channels: the
+#                 new genres are broader and drop "Latino", "Ambiance" and
+#                 others, which decide category and Spanish detection.
+#   descriptions  } channel id -> value, used only where upstream has none. The
+#   logos         } new data has no descriptions and lacks many logos.
+_KNOWN_PATH = Path(__file__).resolve().parent.parent / 'data' / 'samsung_channels.json'
 
 # Upstream genre (lowercased) -> our category, for the ones category_utils does
 # not know. Kept here because several are too vague to apply to every source.
@@ -141,18 +144,22 @@ _ONSCREEN_EPISODE_RE = re.compile(r'^S(?P<season>\d+)E(?P<episode>\d+)$', re.IGN
 
 
 @lru_cache(maxsize=1)
-def _known_groups() -> dict[str, str]:
-    """channel id -> the genre it had before the TV API change."""
+def _known() -> dict[str, dict[str, str]]:
+    """Channel id -> value maps from before the TV API change."""
     try:
-        by_group = json.loads(_GROUPS_PATH.read_text(encoding='utf-8'))
+        data = json.loads(_KNOWN_PATH.read_text(encoding='utf-8'))
     except (OSError, ValueError) as exc:
-        logger.warning('[samsung] could not read %s: %s', _GROUPS_PATH.name, exc)
-        return {}
-    return {ch_id: group for group, ids in by_group.items() for ch_id in ids}
+        logger.warning('[samsung] could not read %s: %s', _KNOWN_PATH.name, exc)
+        data = {}
+    return {
+        'groups': {ch_id: group for group, ids in data.get('groups', {}).items() for ch_id in ids},
+        'descriptions': data.get('descriptions', {}),
+        'logos': data.get('logos', {}),
+    }
 
 
 def _channel_group(ch_id: str, name: str, upstream: str | None) -> str:
-    group = _known_groups().get(ch_id) or (upstream or '').strip()
+    group = _known()['groups'].get(ch_id) or (upstream or '').strip()
     # "TV Plus" is Samsung's own placeholder, not a genre: go by the name.
     if not group or group.lower() == 'tv plus':
         return infer_category_from_name(name) or 'Entertainment'
@@ -286,13 +293,13 @@ class SamsungScraper(BaseScraper):
 
                 seen_ids.add(ch_id)
                 name     = ch.get('name') or ch_id
-                logo     = ch.get('logo') or None
+                logo     = ch.get('logo') or _known()['logos'].get(ch_id)
                 group    = _channel_group(ch_id, name, ch.get('group'))
                 chno     = ch.get('chno')
                 language = infer_language_from_metadata(
                     name, group, default=_REGION_LANGUAGE.get(region, 'en'))
 
-                description = (ch.get('description') or '').strip() or None
+                description = (ch.get('description') or '').strip() or _known()['descriptions'].get(ch_id)
 
                 channels.append(ChannelData(
                     source_channel_id = ch_id,
