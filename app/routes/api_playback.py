@@ -519,7 +519,7 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
         else:
             try:
                 from ..scrapers.stream_detector import StreamDetector
-                from .play import _redetect_custom_stream
+                from .custom_proxy import _redetect_custom_stream
 
                 resolved_url = None
                 if ch.page_url:
@@ -535,7 +535,12 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
                     preview_url = f'/play/custom/{ch.source_channel_id}/proxy.m3u8'
                 elif stream_type in {'mp4', 'webm', 'mov', 'mkv', 'direct'} and ch.stream_url:
                     preview_url = ch.stream_url
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    '[playback] custom stream preview resolution failed for channel %s: %s',
+                    getattr(ch, 'id', None),
+                    exc,
+                )
                 preview_url = None
 
     if not preview_url and ch.source and ch.source.name == 'custom' and stream_type == 'hls':

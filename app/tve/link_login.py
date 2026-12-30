@@ -1482,50 +1482,18 @@ class _FoxOne:
 
 
 class _Discovery:
-    """Discovery (HGTV and siblings) — not an Adobe link but Discovery's own TV
-    pairing, the one its Android TV / Roku apps use (found in the HGTV
-    Android TV app, 2026-09-30): an anonymous device asks
-    /authentication/linkDevice/initiate for a 6-digit code tied to the brand
-    and the user's TV provider (gauthPayload), the user enters it at
-    watch.hgtv.com/link and signs in with the provider there, and
-    /authentication/linkDevice/login answers 204 until it lands, then returns
-    the signed-in token. That token only comes back in the body — the
-    session's `st` cookie is still the expired short-lived anonymous one — so
-    it has to be set as `st`, after which the scraper's normal path works.
-    Worked through Spectrum, which the browser sign-in struggles with.
+    """Discovery (HGTV and siblings) phone-link sign-in placeholder.
 
-    Hulu is different: a Discovery pairing made through Hulu can't be renewed
-    without the user, and Discovery drops it within hours (#97). So for Hulu
-    the code shown is Hulu's own device code (hulu.com/activate), which links
-    a Hulu device to the account (app/tve/mvpd/hulu.py). Discovery is then
-    signed in through that link, and so is every later renewal, unattended.
-    An account that's already linked signs in straight away, no code."""
+    The legacy watch.hgtv.com device-link API was retired in the Bolt/Max
+    migration, so phone-link sign-in is disabled until rebuilt on the new
+    device flow; browser sign-in handles Discovery TVE in the meantime."""
     error_key = 'discovery'
 
     def __init__(self, account, mso_id: str, requestor_id: str | None):
-        from ..models import Source
-        from ..scrapers.discovery_tve import DiscoveryTVEScraper
         self.account, self.mso_id = account, mso_id
-        self.mso_name = ((account.config or {}).get('selected_mso_name') or mso_id).strip()
-        self.source = Source.query.filter_by(name='discovery_tve').first()
-        if not self.source:
-            raise TVEAuthError('Discovery TVE source not found.')
-        self.scraper = DiscoveryTVEScraper(config=dict(self.source.config or {}))
 
     def targets(self):
         return ['Discovery']
-
-    def _hulu_start(self):
-        from .mvpd import hulu
-        link = hulu.hulu_link(self.account)
-        if link:
-            try:
-                hulu.user_token(self.account, force_refresh=True)  # is the link still good?
-                return '', {'hulu_linked': True}
-            except hulu.HuluNotLinked:
-                logger.info('[link-login] Discovery: saved Hulu link was refused; linking again')
-        serial = hulu.new_link_serial(self.account)
-        return hulu.ACTIVATE_URL, {'hulu_serial': serial, 'code': hulu.register_device_code(serial)}
 
     def start(self, label):
         # Phone-link sign-in is being rebuilt on the Bolt/Max platform: the old
@@ -1536,71 +1504,6 @@ class _Discovery:
         raise TVEAuthError(
             'Discovery TVE phone-link sign-in is being rebuilt on the new platform — '
             'use the browser "Sign in" for Discovery TVE under Settings for now.')
-
-    def poll(self, ctx):
-        if ctx.get('hulu_linked'):
-            return {'hulu': None}
-        if ctx.get('hulu_serial'):
-            from .mvpd.hulu import poll_device_code
-            link = poll_device_code(ctx['code'], ctx['hulu_serial'])
-            return {'hulu': link} if link else None
-        from ..scrapers.discovery_tve import API_BASE
-        r = ctx['session'].post(f'{API_BASE}/authentication/linkDevice/login', json={},
-                                headers=ctx['headers'], timeout=20)
-        if r.status_code != 200:
-            return None  # 204 until the code is entered and the sign-in lands
-        return ((r.json().get('data') or {}).get('attributes') or {}).get('token') or None
-
-    def _hulu_save(self, link):
-        from ..config_store import persist_source_cache_updates, persist_source_config_updates
-        from ..scrapers.discovery_tve import API_BASE, _browser_headers
-        from .mvpd.hulu import hulu_link, save_hulu_link
-        previous = hulu_link(self.account)
-        if link:
-            save_hulu_link(self.account, link)
-        # The scraper's own sign-in, which now goes through the Hulu link.
-        try:
-            session = self.scraper._authenticate()
-        except Exception:
-            # e.g. the code was entered in a Hulu account without Live TV:
-            # don't let it replace a link that worked.
-            if link and previous:
-                save_hulu_link(self.account, previous)
-            raise
-        persist_source_cache_updates(self.source.id, self.scraper._pending_cache_updates)
-        self.scraper._pending_cache_updates = {}
-        if self.scraper._pending_config_updates:
-            persist_source_config_updates(self.source.id, self.scraper._pending_config_updates)
-            self.scraper._pending_config_updates = {}
-        me = session.get(f'{API_BASE}/users/me', headers=_browser_headers(), timeout=15)
-        attrs = ((me.json().get('data') or {}).get('attributes') or {}) if me.ok else {}
-        if not me.ok or attrs.get('anonymous', True):
-            raise TVEAuthError(f'Discovery didn\'t accept the Hulu sign-in (HTTP {me.status_code}).')
-        return 'authorized'
-
-    def save(self, ctx, token):
-        if isinstance(token, dict) and 'hulu' in token:
-            return self._hulu_save(token['hulu'])
-        from ..config_store import persist_source_cache_updates
-        from ..scrapers.discovery_tve import (API_BASE, SESSION_CACHE_KEY, _browser_headers, _cookie_dict,
-                                              _jwt_exp, _restore_cookies)
-        session = ctx['session']
-        for c in list(session.cookies):
-            if c.name == 'st':
-                session.cookies.clear(c.domain, c.path, c.name)
-        _restore_cookies(session, {'st': token})
-        me = session.get(f'{API_BASE}/users/me', headers=_browser_headers(), timeout=15)
-        attrs = ((me.json().get('data') or {}).get('attributes') or {}) if me.ok else {}
-        if not me.ok or attrs.get('anonymous', True):
-            raise TVEAuthError(f'Discovery didn\'t accept the new sign-in (HTTP {me.status_code}).')
-        self.scraper._update_cache(SESSION_CACHE_KEY, {
-            'cookies': _cookie_dict(session),
-            'jwt_expires_at': _jwt_exp(token) or 0,
-            'cached_at': int(time.time()),
-        })
-        persist_source_cache_updates(self.source.id, self.scraper._pending_cache_updates)
-        self.scraper._pending_cache_updates = {}
-        return 'authorized'
 
 
 _ADAPTERS = {'legacy': _Legacy, 'nbc': _Nbc, 'tcm': _Tcm, 'fox': _Fox, 'amcn': _Amcn, 'foxone': _FoxOne,
