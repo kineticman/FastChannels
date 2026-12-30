@@ -70,6 +70,7 @@ CHROME_BIN = '/usr/bin/google-chrome-stable'
 # vmp_platform_not_verified. fc_player.js now trims the key list on desktop Linux, so capture
 # works, at SD (576p): that is all a software CDM is allowed. cnn_tve (same Warner license
 # stack, same six key ids) had the identical failure and the identical fix, verified 2026-11-21.
+# discovery_tve joined that stack in 6.5.5 and needed it too (verified 2026-12-30).
 # Also verified working that day: philo, roku, versant_tve, vix, tennis_tve.
 INCOMPATIBLE_SOURCES = frozenset({'peacock'})
 
