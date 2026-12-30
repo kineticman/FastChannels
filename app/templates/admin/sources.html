@@ -7875,16 +7875,17 @@
           <a href="/admin/bridge">DRM bridge</a> (FastChannels Player or PrismCast).</div>
         <div class="dz-choice">
           ${choice('tve', 'My TV provider', 'Discovery networks through cable, satellite or a streaming TV package.')}
-          ${choice('subscription', 'Direct with Discovery+', 'A Discovery+ account you pay for. No TV provider needed.')}
+          ${choice('subscription', 'Direct with Discovery+', 'A Discovery+ account. Note: Discovery+ is on-demand, not these live networks.')}
         </div>
         <input type="hidden" id="cfg-${sourceId}-sign_in_method" data-key="sign_in_method" value="${direct ? 'subscription' : 'tve'}">
 
         <div id="discovery-direct-${sourceId}" style="${direct ? '' : 'display:none'}">
           <div class="signin-box" style="margin-top:0">
             <div class="dz-status warn" role="status"><span class="dz-dot"></span><div>
-              <b>Discovery+ direct sign-in is being added</b>
-              <div class="dz-sub">Signing in with a Discovery+ account instead of a TV provider isn't wired up yet.
-                For now, choose "My TV provider" above.</div>
+              <b>Discovery+ doesn't carry these networks live</b>
+              <div class="dz-sub">A Discovery+ subscription is on-demand plus Discovery+'s own single-show channels
+                (Gold Rush, House Hunters, Ghost Adventures…) — it doesn't provide Food Network, HGTV, Discovery, TLC
+                and the rest as live channels. Choose "My TV provider" above for the live networks.</div>
             </div></div>
           </div>
         </div>
