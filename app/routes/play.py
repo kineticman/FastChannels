@@ -2405,6 +2405,17 @@ def cnn_tve_dash(channel_id: str):
     return play('cnn_tve', _unquote(channel_id))
 
 
+@play_bp.route('/play/discovery_tve/<channel_id>/dash.mpd')
+def discovery_tve_dash(channel_id: str):
+    """Discovery under a .mpd name for FastChannels Player, like tennis_tve_dash.
+    Bolt/Max DASH; on the .m3u8 URL the Player parsed the manifest as HLS and
+    failed (Fire TV 2026-12-30). The manifest carries relative segment URLs and
+    no <BaseURL>, so they resolve against the post-302 CDN URL — the ordinary
+    resolve + 302 is enough (no serve/rewrite needed, unlike hbomax)."""
+    from urllib.parse import unquote as _unquote
+    return play('discovery_tve', _unquote(channel_id))
+
+
 @play_bp.route('/play/dash-text/init/<int:timescale>.mp4')
 def dash_text_init(timescale: int):
     """The init segment of the fragmented MP4 WebVTT track that

@@ -571,7 +571,7 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
     # These sources use AES-128 encrypted TS; Shaka 4.x cannot decrypt via MSE
     # (error 4042). Force native mode so the watch page sets video.src directly
     # and lets the browser's native HLS stack handle decryption.
-    if ch.source and ch.source.name in ('pluto', 'fubo', 'roku', 'discovery_tve', 'warner_tve') and not roku_drm and not fubo_drm:
+    if ch.source and ch.source.name in ('pluto', 'fubo', 'roku', 'warner_tve') and not roku_drm and not fubo_drm:
         playback_mode = 'native'
     if roku_drm or fubo_drm:
         playback_mode = 'dash'
@@ -767,6 +767,13 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
     if ch.source and ch.source.name == 'hbomax' and ch.source_channel_id:
         from urllib.parse import quote as _quote
         preview_url = f'/play/hbomax/{_quote(ch.source_channel_id, safe="")}/dash.mpd'
+    if ch.source and ch.source.name == 'discovery_tve' and ch.source_channel_id:
+        # Discovery is the same Bolt/Max platform as hbomax: DASH+Widevine. On the
+        # generic .../id.m3u8 URL FastChannels Player inferred HLS from the extension
+        # and died parsing the DASH manifest as M3U8 (ParserException "Input does not
+        # start with the #EXTM3U header", Fire TV 2026-12-30). The .mpd name fixes it.
+        from urllib.parse import quote as _quote
+        preview_url = f'/play/discovery_tve/{_quote(ch.source_channel_id, safe="")}/dash.mpd'
     if ch.source and ch.source.name == 'dazn_tve' and ch.source_channel_id:
         from urllib.parse import quote as _quote
         preview_url = f'/play/dazn_tve/{_quote(ch.source_channel_id, safe="")}/dash.mpd'
