@@ -432,9 +432,7 @@ class Feed(db.Model):
     description = db.Column(db.Text, default='')
     filters     = db.Column(db.JSON, default=dict)
     chnum_start = db.Column(db.Integer, nullable=True)   # starting tvg-chno for this feed's M3U output
-    # Always 'mixed' since 6.6.0 (schema.py moves 'split' feeds over at boot).
-    # Kept for a downgrade: 6.5.x builds a feed's playlists by it.
-    guide_mode  = db.Column(db.String(16), nullable=False, default='mixed', server_default='mixed')
+    guide_mode  = db.Column(db.String(16), nullable=False, default='mixed', server_default='mixed')  # 'split' = separate XMLTV + Gracenote playlists; 'mixed' = one playlist (Channels DVR 2026.08.25+)
     source_order = db.Column(db.JSON, nullable=True)   # Source.name list numbered first, in this order (app.chnum); applies to new numbers, so to all on Renumber
     is_enabled  = db.Column(db.Boolean, default=True)
     created_at  = db.Column(db.DateTime(timezone=True),
@@ -452,6 +450,7 @@ class Feed(db.Model):
 
     def to_dict(self, base_url: str = '') -> dict:
         base_url = (base_url or '').rstrip('/')
+        native_enabled = bool(AppSettings.get().native_output_enabled)
         return {
             'id':          self.id,
             'slug':        self.slug,
@@ -459,7 +458,7 @@ class Feed(db.Model):
             'description': self.description,
             'filters':     self.filters or {},
             'chnum_start': self.chnum_start,
-            'guide_mode':  'mixed',
+            'guide_mode':  self.guide_mode or 'split',
             'source_order': list(self.source_order or []),
             'is_enabled':  self.is_enabled,
             'created_at':  self.created_at.isoformat() if self.created_at else None,
@@ -467,6 +466,12 @@ class Feed(db.Model):
             # Convenience URLs for the client / admin UI
             'm3u_url':        f'{base_url}/feeds/{self.slug}/m3u',
             'epg_url':        f'{base_url}/feeds/{self.slug}/epg.xml',
+            # Split guide mode only: a mixed feed has no separate Gracenote playlist.
+            'gracenote_url':  (f'{base_url}/feeds/{self.slug}/m3u/gracenote'
+                               if (self.guide_mode or 'split') != 'mixed' else None),
+            'mixed_url':      f'{base_url}/feeds/{self.slug}/m3u/mixed',
+            'native_m3u_url': f'{base_url}/feeds/{self.slug}/native/m3u' if native_enabled else None,
+            'native_epg_url': f'{base_url}/feeds/{self.slug}/native/epg.xml' if native_enabled else None,
         }
 
 
@@ -527,7 +532,7 @@ class AppSettings(db.Model):
     event_channels_skip_review = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # new fc:event channels enter enabled even when the source policy is review (#83)
     gracenote_auto_fill  = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # scrapers auto-assign Gracenote IDs
     dvr_epg_auto_refresh = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # hourly PUT to Channels DVR lineups
-    native_output_enabled = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # unused since 6.6.0; kept for a downgrade
+    native_output_enabled = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # publish native scraped-only feed M3U and XML outputs
     image_proxy_enabled  = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # proxy/cache logos and posters in output
     epg_program_posters  = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # XMLTV: per-programme <icon> poster
     event_guide_filler   = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))  # XMLTV: "Event Not Started"/"Event Ended" blocks around event channels' programmes

@@ -40,7 +40,8 @@ def _is_member(feed, channel_id: int) -> bool:
     until the next settle)."""
     from .generators.m3u import _selected_channel_stubs, feed_to_query_filters
     filters = feed_to_query_filters(feed.filters or {})
-    return any(ch.id == channel_id for ch in _selected_channel_stubs(filters))
+    return any(ch.id == channel_id for gracenote in (False, True)
+               for ch in _selected_channel_stubs(filters, gracenote=gracenote))
 
 
 def shown_number(channel: Channel, app_number, scope: int):

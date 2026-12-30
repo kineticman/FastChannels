@@ -338,21 +338,14 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
         if "feeds" not in tables:
             return
 
-        # feeds.guide_mode: 'mixed' since 6.6.0, when every feed got one playlist.
-        # A feed still on 'split' (separate standard and Gracenote playlists)
-        # moves here; only a downgrade reads the value. Added first so nothing
-        # below, or after boot, can touch the Feed model before the column exists.
+        # feeds.guide_mode: 'split' (separate XMLTV + Gracenote playlists) or
+        # 'mixed' (one playlist). Added first so nothing below, or after boot,
+        # can touch the Feed model before the column exists.
         feed_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(feeds)"))}
         if "guide_mode" not in feed_cols:
             conn.execute(text(
-                "ALTER TABLE feeds ADD COLUMN guide_mode VARCHAR(16) NOT NULL DEFAULT 'mixed'"
+                "ALTER TABLE feeds ADD COLUMN guide_mode VARCHAR(16) NOT NULL DEFAULT 'split'"
             ))
-        else:
-            moved = conn.execute(text(
-                "UPDATE feeds SET guide_mode = 'mixed' WHERE guide_mode IS NOT 'mixed'"
-            )).rowcount
-            if moved:
-                logger.info('[schema] moved %d feed(s) to one playlist', moved)
         # feeds.source_order: sources numbered first, in order (app/chnum.py).
         if "source_order" not in feed_cols:
             conn.execute(text("ALTER TABLE feeds ADD COLUMN source_order JSON"))

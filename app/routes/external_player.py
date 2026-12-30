@@ -150,6 +150,7 @@ def xmltv():
     if not ids:
         return Response('<?xml version="1.0" encoding="UTF-8"?>\n<tv/>\n', mimetype='application/xml')
     return Response(
-        stream_with_context(generate_xmltv_stream({'channel_ids': ids}, base_url=request.host_url)),
+        stream_with_context(generate_xmltv_stream({'channel_ids': ids}, base_url=request.host_url,
+                                                  native=True)),
         mimetype='application/xml',
     )

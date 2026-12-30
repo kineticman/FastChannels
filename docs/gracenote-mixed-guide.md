@@ -1,118 +1,106 @@
-# One playlist per feed
+# Separate Gracenote playlists are going away
 
-Since **FastChannels 6.6.0**, each feed has one playlist and one guide, and
-they hold every channel. The separate Gracenote playlists and the native
-outputs are gone.
+FastChannels used to give Channels DVR two playlists per feed: a standard one
+guided by FastChannels' XMLTV, and a separate Gracenote one. That pair is
+being retired. **FastChannels 6.6.0 removes it**: from then on every feed
+uses **one mixed playlist**, which carries both kinds of channel in a single
+Channels DVR source.
 
-| Use | For |
-| --- | --- |
-| `/feeds/<name>/m3u` + `/feeds/<name>/epg.xml` | every app: Channels DVR, Jellyfin, Emby, TiviMate, Plex bridges |
-| `/m3u` + `/epg.xml` | the same for all your enabled channels |
-| `/feeds/<name>/m3u/capture`, `/m3u/prismcast`, `/m3u/charon`, `/m3u/fc-player/...` | DRM channels through a [bridge](bridge-methods.md), added alongside the regular playlist |
+Existing setups keep working, but new feeds are always mixed and a mixed feed
+can't be switched to separate playlists. If a feed still uses **Separate
+standard + Gracenote playlists**, it keeps working as before. The dashboard and that
+feed's card on the Feeds page show a notice. The dashboard also shows one if
+Channels DVR has fetched `/m3u/gracenote` or another main `/gracenote`
+playlist in the last week, and **Settings → Gracenote** lists every
+`/gracenote` playlist a client fetched in the last 30 days. Switching now
+means nothing breaks when 6.6.0 removes the old option.
 
 Tracking issue: [#122](https://github.com/kineticman/FastChannels/issues/122).
 
-## How does the guide work now?
+## Why is this changing?
 
-- `epg.xml` has programmes for every channel.
-- A channel with a Gracenote ID also carries that ID in the playlist.
-- **Channels DVR** (2026.08.25 or newer) uses Gracenote for the channels that
-  have an ID and `epg.xml` for the rest, all in one source. This is the
-  **Use Gracenote IDs from M3U** setting on the source. The **Add to Channels
-  DVR** button turns it on.
-- **Every other app** uses `epg.xml` and ignores the IDs.
+Before version 2026.08.25, Channels DVR could only guide a Custom Source from
+one place: all of its channels from XMLTV, or all of them from Gracenote. So
+FastChannels had to split every feed into two playlists, and you had to add
+two sources to Channels DVR.
 
-## What happens when I update?
+Channels DVR 2026.08.25 and newer can mix the two in one source. Each
+channel uses Gracenote when it has a Gracenote ID and XMLTV when it doesn't.
+FastChannels has supported this since October 2026, and new feeds have used
+it by default since then.
 
-FastChannels switches every feed to one playlist by itself. Channel numbers
-stay the same. Old URLs keep working:
+Keeping both ways doubles the playlists every feed and every bridge method
+(PrismCast, FastChannels Player, ah4c, ADBTuner, Built-in Capture, Charon)
+has to build and serve. Dropping the old way makes FastChannels simpler and
+its rebuilds lighter.
 
-| Old URL | Now |
+## Am I affected?
+
+Only if you use FastChannels with **Channels DVR** and one of these is true:
+
+- A feed on the **Feeds** page still uses separate standard + Gracenote
+  playlists. That feed shows a notice.
+- You added any URL ending in `/gracenote` to Channels DVR by hand, for
+  example `/m3u/gracenote`, `/feeds/<name>/m3u/gracenote`, or a bridge
+  playlist such as `/m3u/fc-player/ah4c/gracenote`.
+
+You are **not** affected if:
+
+- no feed on the **Feeds** page shows that notice and you haven't added a
+  `/gracenote` URL by hand, or
+- you use Plex, Jellyfin, Emby, an IPTV player, or the native playlists.
+  Those don't use the Gracenote playlists.
+
+## What should I do?
+
+1. **Update Channels DVR** to 2026.08.25 or newer. You can see your version
+   in the Channels DVR web UI under Settings. FastChannels checks the version
+   when you push a mixed source and warns you if it is too old.
+2. On the FastChannels **Feeds** page, click **Switch to one mixed playlist**
+   on the feed. Channel numbers stay the same. The switch is one-way, and
+   the feed's old `/gracenote` playlists stop working right away, so do
+   steps 3 and 4 straight after. The feed's card then lists the sections
+   to push again.
+3. Click **Add to Channels DVR** on that feed again. FastChannels replaces the
+   feed's source with the mixed one. It then offers to remove the old
+   "... Gracenote" source from Channels DVR. Say yes, or those channels will
+   appear twice.
+4. If the feed has a bridge playlist (Android Bridge, Built-in Capture,
+   Charon, PrismCast), push that one again too, the same way.
+
+If you added playlists to Channels DVR by hand instead of using the button:
+
+| You have now | Replace with |
 | --- | --- |
-| `.../m3u/mixed` | the same playlist as `.../m3u` |
-| `.../m3u/gracenote` | empty once the same app has read the playlist without `/gracenote`; see below |
-| `/feeds/<name>/native/epg.xml` | the feed's `epg.xml` |
-| `/feeds/<name>/native/m3u` | the feed's playlist without Gracenote IDs and channel descriptions |
+| `/m3u` and `/m3u/gracenote` | `/m3u/mixed` |
+| `/feeds/<name>/m3u` and `/feeds/<name>/m3u/gracenote` | `/feeds/<name>/m3u/mixed` |
+| the same pair with filters, e.g. `/m3u?source=pluto` and `/m3u/gracenote?source=pluto` | `/m3u/mixed` with the same filters, e.g. `/m3u/mixed?source=pluto` |
+| a feed bridge playlist and its `/gracenote` partner, e.g. `/feeds/<name>/m3u/fc-player/ah4c` | the same path ending in `/mixed`, e.g. `/feeds/<name>/m3u/fc-player/ah4c/mixed` |
+| a main bridge playlist and its `/gracenote` partner, e.g. `/m3u/fc-player/ah4c` | the Default feed's version, e.g. `/feeds/default/m3u/fc-player/ah4c/mixed` |
+| a main bridge pair with filters, e.g. `/m3u/capture?source=pbs` | a feed with those channels, and that feed's `/mixed` bridge playlist |
 
-The first request for each playlist and guide after the update can take up to
-a minute, because FastChannels builds it fresh.
+Keep the same XMLTV guide URL (`/epg.xml` or `/feeds/<name>/epg.xml`). In the
+Channels DVR source settings, turn on **Use Gracenote IDs from M3U**. The
+FastChannels button sets this for you.
 
-## I already used one mixed playlist. Do I need to do anything?
+## Will my channel numbers or recordings change?
 
-No.
+No. Channel numbers are the same in the mixed playlist as in the old pair.
+Channels DVR may treat the moved channels as new channels in a new source.
+Check any recording passes tied to specific channels after you switch.
 
-## I had separate standard and Gracenote sources in Channels DVR
+## My Channels DVR is too old and I can't update it
 
-What happens if you do nothing:
+The separate playlists keep working until FastChannels 6.6.0, which removes
+them. If you're stuck on
+an older Channels DVR, please comment on
+[#122](https://github.com/kineticman/FastChannels/issues/122) so the timing
+can take it into account.
 
-1. Channels DVR re-reads its sources about once a day. The standard source
-   then gets every channel of the feed, the Gracenote ones included.
-2. After that, the old Gracenote source reads as empty, so its channels aren't
-   listed twice.
+## What happens if I do nothing?
 
-What to do:
-
-1. Update Channels DVR to 2026.08.25 or newer if it's older.
-2. On the **Feeds** page, click **Add to Channels DVR** in each section you
-   use. This turns on **Use Gracenote IDs from M3U** for the source. Without
-   it, the Gracenote channels use the `epg.xml` guide.
-3. FastChannels offers to remove the old "... Gracenote" source. Say yes.
-
-If you added the playlists by hand, turn on **Use Gracenote IDs from M3U** in
-the standard source's settings and delete the Gracenote source in Channels DVR.
-
-The dashboard shows a notice while a client still reads an old `/gracenote`
-playlist. **Settings → Gracenote** lists the ones fetched in the last 30 days.
-
-Channels DVR may treat channels that moved to another source as new. Check any
-recording passes tied to specific channels.
-
-### I only added the /gracenote playlist
-
-If an app reads a `/gracenote` URL and not the regular playlist, FastChannels
-serves it the full playlist, so you don't lose channels. For the first three
-days after the update it gets an error instead ("503"), because FastChannels
-can't yet tell whether the other playlist is in use. Channels DVR keeps the
-channels it has during that time. Changing the URL to the one without
-`/gracenote` skips the wait.
-
-### ADBTuner
-
-There's no Add button for ADBTuner. In Channels DVR, keep the source for
-`/feeds/<name>/m3u/fc-player/adbtuner`, turn on **Use Gracenote IDs from
-M3U**, and delete the one ending in `/gracenote`. Nothing changes in ADBTuner.
-
-## I used the native playlist
-
-It keeps working. New setups should use the regular pair, which now has every
-channel.
-
-If you used **Add Native to Channels DVR** because you prefer FastChannels'
-guide over Gracenote, that source keeps working too. You can do the same with
-the regular source: turn off **Use Gracenote IDs from M3U** in its Channels DVR
-settings. Adding the feed again later keeps your choice.
-
-## I use /m3u in another app. What changes?
-
-It used to leave out every channel with a Gracenote ID. Those channels now
-appear, with their guide in `/epg.xml`. The guide file is bigger for the same
-reason.
-
-## My source has more than 750 channels now
-
-Channels DVR works best with 750 or fewer channels per source. A standard and
-Gracenote pair could each be under that and go over it as one. If so, split
-the channels over two feeds, or set the feed's filters to fewer sources.
-
-## My Channels DVR is older than 2026.08.25
-
-It ignores the Gracenote IDs, so channels that have one use `epg.xml` like the
-rest. FastChannels warns you when you add a feed to a version that's too old.
-Update Channels DVR to get Gracenote guide data back.
-
-## Why was this changed?
-
-Before version 2026.08.25, Channels DVR could only guide a custom source from
-one place: all of its channels from XMLTV or all from Gracenote. FastChannels
-had to split every feed into two playlists, and later kept two more forms next
-to them (mixed and native). One playlist now does all four jobs.
+In FastChannels 6.6.0, split feeds will be switched to mixed automatically, and the old `/gracenote` URLs will stop working.
+Channels DVR doesn't remove a source when that happens. The old Gracenote
+source can stay behind with an out-of-date channel list, or its channels can
+show up twice, until you push the feed again and remove that source (step 3
+above).

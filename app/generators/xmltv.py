@@ -17,7 +17,6 @@ from datetime import datetime, timedelta, timezone
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 from ..channel_tags import is_event_channel
-from ..drm_bridge import DRM_BRIDGE_TRUSTED_SOURCES
 from ..extensions import db
 from ..models import Program, AppSettings
 from ..scrapers.playlist import is_playlist_source
@@ -25,7 +24,7 @@ from ..timezone_utils import current_zoneinfo
 from ..url import proxy_logo_url
 from .m3u import (_selected_channels, _tvg_id, _channel_display_name, _source_multi_country_map,
                   _sanitize, _build_channel_query, _prismcast_capturable, _drm_bridge_query_filters,
-                  feed_to_query_filters, ENDED_EVENT_GUIDE_HOLD)
+                  feed_to_query_filters, _apply_guide_partition, ENDED_EVENT_GUIDE_HOLD)
 
 log = logging.getLogger(__name__)
 
@@ -77,9 +76,10 @@ def generate_xmltv(filters: dict = None, base_url: str = None, feed_name: str = 
     return ''.join(generate_xmltv_stream(filters, base_url, feed_name=feed_name))
 
 
-def write_xmltv(fp, filters: dict = None, base_url: str = None, feed_name: str = None) -> None:
+def write_xmltv(fp, filters: dict = None, base_url: str = None, feed_name: str = None,
+                native: bool = False) -> None:
     """Write XMLTV directly to a text file-like object."""
-    for chunk in generate_xmltv_stream(filters, base_url, feed_name=feed_name):
+    for chunk in generate_xmltv_stream(filters, base_url, feed_name=feed_name, native=native):
         fp.write(chunk)
 
 
@@ -92,17 +92,14 @@ def generate_xmltv_gz(filters: dict = None, base_url: str = None, feed_name: str
     return buf.getvalue()
 
 
-def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name: str = None):
+def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name: str = None,
+                          native: bool = False):
     """
     Generator — yields UTF-8 text chunks of the XMLTV document.
 
-    One guide covers every channel of the regular playlist and of the bridge
-    playlists, with or without a Gracenote ID: a client that uses Gracenote for
-    a channel ignores our programmes for it, and every other client needs them.
-
     Programs are fetched one channel at a time (channel_id equality uses the
     composite (channel_id, end_time, start_time) index), bounded to the same
-    channel set as tvg_map.  Programmes are therefore emitted
+    non-gracenote channel set as tvg_map.  Programmes are therefore emitted
     grouped by channel — XMLTV does not require any particular order.
     """
     filters  = filters or {}
@@ -113,14 +110,18 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
     _program_posters = _s.epg_program_posters if _s.epg_program_posters is not None else True
     _event_filler_on = _s.event_guide_filler if _s.event_guide_filler is not None else True
 
-    channels = _selected_channels(filters)
+    # Standard XMLTV excludes Gracenote-backed channels (those belong to the
+    # Gracenote M3U source and must not be mixed with XMLTV-backed channels).
+    # Native mode includes all channels and uses scraped EPG for everything.
+    gracenote_filter = None if native else False
+    channels = _selected_channels(filters, gracenote=gracenote_filter)
 
-    # The bridge playlists (any method) share this guide, so their channels are in
-    # it too. The regular playlist just doesn't reference them.
+    # Include DRM channels the audit disabled but which the PrismCast feed bridges —
+    # they share this XMLTV, so emit their guide too (a superset is harmless for the
+    # standard feed, which simply doesn't reference them).
     _seen = {ch.id for ch in channels}
     for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
-        trusted = ch.source is not None and ch.source.name in DRM_BRIDGE_TRUSTED_SOURCES
-        if ch.id not in _seen and (trusted or _prismcast_capturable(ch)):
+        if ch.id not in _seen and _prismcast_capturable(ch):
             channels.append(ch)
             _seen.add(ch.id)
 
@@ -129,7 +130,8 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
     ended = []
     if _event_filler_on:
         ended_query = _build_channel_query(filters, activity='ended_events')
-        ended = [ch for ch in ended_query.all() if ch.id not in _seen]
+        ended = _apply_guide_partition(
+            [ch for ch in ended_query.all() if ch.id not in _seen], gracenote_filter, None)
         channels.extend(ended)
     ended_ids = {ch.id for ch in ended}
 
@@ -154,7 +156,8 @@ def generate_xmltv_stream(filters: dict = None, base_url: str = None, feed_name:
                        if is_playlist_source(ch.source.name) and is_event_channel(ch)
                        and ch.guide_extra is None}
     channel_ids = set(tvg_map.keys())
-    # Pre-sorted: programmes are fetched for the channels above only.
+    # Pre-sorted list for use in SQL IN() — matches exactly the non-gracenote
+    # channel set so program fetching is bounded to XMLTV-visible channels only.
     # Ended events get filler only, never whatever programmes they still hold.
     channel_id_list = sorted(channel_ids - ended_ids)
 

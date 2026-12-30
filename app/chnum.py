@@ -4,9 +4,9 @@ channel_numbers is the only record of a channel's number. Each row belongs to
 a scope:
 
   MASTER_SCOPE (0)   the main numbers: the Default feed and every master
-                     playlist (/m3u and the master bridge playlists), one
-                     number per channel
-  a feed id          that feed's playlists
+                     playlist (/m3u, /m3u/gracenote, /m3u/mixed and the
+                     master bridge playlists), one number per channel
+  a feed id          that feed's standard, Gracenote and mixed playlists
 
 Until 5.9.5 the Default feed and the master playlists were numbered apart
 (and /m3u/gracenote and the master Gracenote bridge playlists apart again,
@@ -344,9 +344,9 @@ def settle() -> None:
     common = dict(locks=locks, provider=provider, holdable=holdable)
 
     # The main numbers: the Default feed and every master playlist. One
-    # number per channel, so playlists a DVR takes together (the
-    # main one and a bridge one) never repeat one.
-    live = _selected_channel_stubs({})
+    # number per channel, so playlists a DVR takes together (standard,
+    # Gracenote, bridge) never repeat one.
+    live = _selected_channel_stubs({}, gracenote=None)
     start = main_start(settings)
     existing = _existing(MASTER_SCOPE)
     default = _default_feed()
@@ -367,7 +367,8 @@ def settle() -> None:
             logger.warning('[chnum] feed %s has no channel number start; not numbered', feed.slug)
             continue
         filters = feed_to_query_filters(feed.filters or {})
-        members = _selected_channel_stubs(filters)
+        members = (_selected_channel_stubs(filters, gracenote=False)
+                   + _selected_channel_stubs(filters, gracenote=True))
         existing = _existing(feed.id)
         fixed = scope_locks(feed.id)
         rows = allocate(
@@ -571,7 +572,7 @@ def seed_channel_numbers() -> bool:
             nums, _ = legacy._resolve_app_chnum_map(legacy._selected_channels({}, gracenote=gracenote))
             for cid, n in nums.items():
                 put(MASTER_SCOPE, cid, n)
-        for m in _selected_channel_stubs({}):
+        for m in _selected_channel_stubs({}, gracenote=None):
             put(MASTER_SCOPE, m.id, numbers.get(m.id))
         for cid in held:
             put(MASTER_SCOPE, cid, numbers.get(cid), went.get(cid) or _now())
@@ -611,7 +612,7 @@ def seed_channel_numbers() -> bool:
                     for cid, n in nums.items():
                         put(feed.id, cid, n)
                 members = {m.id for g in (False, True)
-                           for m in legacy._selected_channel_stubs(filters, gracenote=g)}
+                           for m in _selected_channel_stubs(filters, gracenote=g)}
                 for cid, n in stored.items():
                     if cid in members:
                         put(feed.id, cid, n)

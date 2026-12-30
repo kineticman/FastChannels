@@ -224,12 +224,6 @@ def create_app(config_class=Config):
             # ORM-mapped column and raises "no such column" on upgrades where the
             # newest ones haven't been added yet.
             ensure_runtime_schema(fresh_install=fresh_install)
-            from .models import Feed
-            from .xml_cache import migrate_to_single_playlists
-            try:
-                migrate_to_single_playlists(slug for (slug,) in db.session.query(Feed.slug).all())
-            except OSError:
-                app.logger.exception('[artifacts] could not move the playlist cache to one playlist per feed')
         write_timezone_cache(AppSettings.get().timezone_name)
 
     from . import admin_auth

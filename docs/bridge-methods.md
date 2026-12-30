@@ -60,7 +60,8 @@ shows which sources each method covers on your server.
 - **Bridge mode on, then audit.** A method does nothing until **Bridge mode**
   is on (top of the Bridge page) and a **Stream Audit** has found the DRM
   channels (Sources page).
-- **Use one source per feed.** The **Add whole feed as one source** button on Feeds puts standard and DRM channels in one Channels
+- **Use one source per feed.** On a feed with one mixed playlist, the **Add whole feed as
+  one source** button on Feeds puts standard and DRM channels in one Channels
   DVR source. Built-in Capture, ah4c and Charon turn a tune away themselves
   when they're full, so that source needs no stream limit.
 - **Set stream limits for Single-port.** It has one device, so give its

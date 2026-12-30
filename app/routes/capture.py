@@ -1,8 +1,9 @@
 """Built-in capture add-on (beta) — FastChannels side. See app/capture/__init__.py.
 
-Playlists: app/routes/output.py.
-
 Public (DVR clients can't sign in):
+    /m3u/capture[/gracenote]             bridge-only playlists: DRM channels via capture
+    /feeds/<slug>/m3u/capture[/gracenote|/mixed]   the same per feed
+    /feeds/<slug>/m3u/combined/capture   whole feed in one playlist (auto routing)
     /play/capture/<id>.m3u8              start/keep alive a capture, return its HLS playlist
     /play/capture/s/<session>/<segment>  HLS segments, read straight from disk
     /play/capture/<id>.ts                the same capture as one MPEG-TS stream (experimental)
@@ -78,6 +79,119 @@ def _warn_limited(channel_id: int, fmt: str, *args) -> None:
 def _text(msg: str, status: int, retry_after: int | None = None) -> Response:
     headers = {'Retry-After': str(retry_after)} if retry_after else {}
     return Response(msg.rstrip() + '\n', status=status, mimetype='text/plain', headers=headers)
+
+
+# ── playlist output ───────────────────────────────────────────────────────────
+
+def _not_ready() -> Response | None:
+    """Capture playlists exist while the add-on is installed and on and Bridge mode
+    is on (the same rule as every bridge method's playlists)."""
+    if not capture.is_active():
+        return _text('Built-in Capture is not installed or is turned off (Bridge page).', 503)
+    if not AppSettings.get().bridge_enabled:
+        return _text('Bridge mode is off (Bridge page), so no DRM channels are marked for capture.', 503)
+    return None
+
+
+def _serve_artifact(key: str, download_name: str, what: str) -> Response:
+    from .output import _artifact, _send_feed_artifact
+    path = _artifact(key, ext='m3u')
+    if path is None:
+        return _text(f'{what} is being built. Retry shortly.', 503, retry_after=15)
+    return _send_feed_artifact(path, mimetype='application/x-mpegurl', download_name=download_name)
+
+
+@capture_bp.route('/m3u/capture')
+def m3u_capture():
+    """DRM channels through the built-in capture add-on, standard-guide half (pair
+    with /epg.xml). Import alongside the regular M3U: it carries only the channels
+    that one leaves out. Filters (?source= etc.) build it live."""
+    if (blocked := _not_ready()):
+        return blocked
+    from ..generators.m3u import generate_capture_m3u
+    from .output import _filters
+    if (filters := _filters()):
+        return Response(generate_capture_m3u(filters, base_url=public_base_url()),
+                        mimetype='application/x-mpegurl',
+                        headers={'Content-Disposition': 'attachment; filename="fastchannels-capture.m3u"'})
+    return _serve_artifact('master-capture-m3u', 'fastchannels-capture.m3u', 'The capture playlist')
+
+
+@capture_bp.route('/m3u/capture/gracenote')
+def m3u_capture_gracenote():
+    """Gracenote-guide half of /m3u/capture (tvc-guide-stationid, no XMLTV)."""
+    if (blocked := _not_ready()):
+        return blocked
+    from ..generators.m3u import generate_capture_m3u, _MASTER_GRACENOTE_START
+    from .output import _filters
+    if (filters := _filters()):
+        from ..xml_cache import note_filtered_gracenote_request
+        note_filtered_gracenote_request('master-capture-gracenote-m3u')
+        return Response(generate_capture_m3u(filters, base_url=public_base_url(), gracenote=True,
+                                             namespace_start=_MASTER_GRACENOTE_START),
+                        mimetype='application/x-mpegurl',
+                        headers={'Content-Disposition': 'attachment; filename="fastchannels-capture-gracenote.m3u"'})
+    return _serve_artifact('master-capture-gracenote-m3u', 'fastchannels-capture-gracenote.m3u',
+                           'The capture Gracenote playlist')
+
+
+def _feed(slug: str):
+    from ..models import Feed
+    return Feed.query.filter_by(slug=slug, is_enabled=True).first_or_404()
+
+
+def _mixed_only(feed) -> Response | None:
+    if (feed.guide_mode or 'split') != 'mixed':
+        return _text(f'Feed {feed.slug} is not in mixed guide mode. Turn it on from the Feeds page.', 404)
+    return None
+
+
+@capture_bp.route('/feeds/<slug>/m3u/capture')
+def feed_m3u_capture(slug):
+    """A feed's capture playlist, standard-guide half. Pair with /feeds/<slug>/epg.xml."""
+    if (blocked := _not_ready()):
+        return blocked
+    feed = _feed(slug)
+    return _serve_artifact(f'feed-{feed.slug}-capture-m3u', f'{feed.slug}-capture.m3u',
+                           f'The capture playlist for {feed.slug}')
+
+
+@capture_bp.route('/feeds/<slug>/m3u/capture/gracenote')
+def feed_m3u_capture_gracenote(slug):
+    if (blocked := _not_ready()):
+        return blocked
+    feed = _feed(slug)
+    from .output import _split_guide_only
+    if (blocked := _split_guide_only(feed)):
+        return blocked
+    return _serve_artifact(f'feed-{feed.slug}-capture-gracenote-m3u', f'{feed.slug}-capture-gracenote.m3u',
+                           f'The capture Gracenote playlist for {feed.slug}')
+
+
+@capture_bp.route('/feeds/<slug>/m3u/capture/mixed')
+def feed_m3u_capture_mixed(slug):
+    """A mixed-guide feed's capture playlist: one Channels DVR source for both guides."""
+    if (blocked := _not_ready()):
+        return blocked
+    feed = _feed(slug)
+    if (blocked := _mixed_only(feed)):
+        return blocked
+    return _serve_artifact(f'feed-{feed.slug}-capture-mixed-m3u', f'{feed.slug}-capture-mixed.m3u',
+                           f'The capture playlist for {feed.slug}')
+
+
+@capture_bp.route('/feeds/<slug>/m3u/combined/capture')
+def feed_m3u_combined_capture(slug):
+    """The whole feed in one playlist: standard channels direct, DRM channels through
+    Built-in Capture, decided at tune time (/play/auto-capture/...). Mixed guide mode
+    only; pair with /feeds/<slug>/epg.xml."""
+    if (blocked := _not_ready()):
+        return blocked
+    feed = _feed(slug)
+    if (blocked := _mixed_only(feed)):
+        return blocked
+    return _serve_artifact(f'feed-{feed.slug}-combined-capture-m3u', f'{feed.slug}-combined-capture.m3u',
+                           f'The single playlist for {feed.slug}')
 
 
 # ── live HLS ──────────────────────────────────────────────────────────────────

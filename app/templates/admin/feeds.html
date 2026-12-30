@@ -179,6 +179,17 @@
       .lane-empty .arrow-side { display: none; }
       .lane-empty .arrow-down { display: inline; }
     }
+    .native-endpoints { margin-top: 0.6rem; }
+    .native-endpoints summary {
+      font-size: 0.88rem; font-weight: 500; color: var(--text-soft); cursor: pointer; list-style: none;
+      display: flex; align-items: center; gap: 0.4rem; user-select: none;
+    }
+    .native-endpoints summary::-webkit-details-marker { display: none; }
+    .native-endpoints summary::before { content: '▶'; font-size: 0.65rem; transition: transform 0.15s; display: inline-block; }
+    .native-endpoints[open] summary::before { transform: rotate(90deg); }
+    .native-endpoints summary:hover { color: var(--text); }
+    .native-endpoints .summary-note { color: var(--text-muted); font-weight: 400; font-size: 0.82rem; }
+    .native-endpoints .help { font-size: 0.82rem; color: var(--text-muted); line-height: 1.5; }
     .badge-pill {
       display: inline-block; padding: 0.15rem 0.55rem; border-radius: 9999px;
       font-size: 0.7rem; font-weight: 600;
@@ -216,7 +227,7 @@
       font-size: 0.9rem; outline: none; font-family: inherit;
     }
     .field input:focus, .field textarea:focus, .field select:focus { border-color: var(--focus-accent); }
-    /* Unscoped (not .field .help) — several .help elements (the
+    /* Unscoped (not .field .help) — several .help elements (e.g. the native-endpoints
        <details> blocks below) sit outside any .field ancestor and were silently falling
        back to unstyled browser <p> defaults; same bug fixed in settings.css. */
     .help { font-size: 0.75rem; color: var(--text-dim); margin-top: 0.3rem; }
@@ -292,6 +303,7 @@
       background: color-mix(in srgb, var(--warning-bg) 40%, transparent);
     }
     .ch-src-hint a { color: inherit; text-decoration: underline; }
+    .split-retire-notice { margin: 0 0 0.6rem; }
 
     /* Sticky at the viewport bottom so Save/Cancel stay reachable while
        scrolling the tall two-pane modal. Background matches the modal, so
@@ -608,7 +620,7 @@
     <div class="summary-stat">
       <span class="num">{{ '{:,}'.format(feed_summary.gracenote) }}</span>
       <span class="lbl">Gracenote-mapped</span>
-      <span class="sub">with a Gracenote ID</span>
+      <span class="sub">routed to Gracenote EPG</span>
     </div>
     <div class="summary-stat">
       <span class="num">{{ feed_summary.sources }}</span>
@@ -752,7 +764,7 @@
               <button class="btn btn-ghost" type="button" onclick="saveFeedChnum({{ feed.id }})">Save</button>
               <button class="btn btn-ghost" type="button" onclick="resetFeedChnums({{ feed.id }}, '{{ feed.name|e }}', true, this)" title="Numbers the Default feed and the /m3u playlists again from the starting number. Locked channels keep their numbers.">Renumber</button>
             </div>
-            <div class="help">The Default feed and the main playlists (<code>/m3u</code> and the main bridge playlists) share one set of numbers, starting here. These are the numbers on the Channels page.{% if default_chnum_from_env %} Currently inherited from env var <code>MASTER_CHANNEL_NUMBER_START</code> — saving here overrides it.{% endif %}</div>
+            <div class="help">The Default feed and the main playlists (<code>/m3u</code>, <code>/m3u/gracenote</code>, <code>/m3u/mixed</code> and the main bridge playlists) share one set of numbers, starting here. These are the numbers on the Channels page.{% if default_chnum_from_env %} Currently inherited from env var <code>MASTER_CHANNEL_NUMBER_START</code> — saving here overrides it.{% endif %}</div>
             <div id="chnum-conflict-{{ feed.id }}" style="margin-top:4px;font-size:0.78rem;line-height:1.6"></div>
           </div>
           <span class="save-status" id="chnum-status-{{ feed.id }}"></span>
@@ -779,14 +791,27 @@
       </div>
       {% endif %}
 
+      {% set mixed_guide = (feed.guide_mode or 'split') == 'mixed' %}
+      {% if not mixed_guide %}
+      <div class="ch-src-hint split-retire-notice">
+        This feed uses separate standard + Gracenote playlists, which stop working in FastChannels 6.6.0. Switch it to one mixed playlist (Channels DVR 2026.08.25 or newer), then click Add to Channels DVR in each section you use.
+        <a href="https://github.com/kineticman/FastChannels/blob/main/docs/gracenote-mixed-guide.md" target="_blank" rel="noopener noreferrer">Why, and how to prepare</a>
+        <div>
+          <button type="button" class="btn btn-sm btn-primary" onclick="switchFeedToMixed({{ feed.id }}, {{ feed.name|tojson|forceescape }}, this)">Switch to one mixed playlist</button>
+          <span class="save-status" id="guide-mode-status-{{ feed.id }}"></span>
+        </div>
+      </div>
+      {% endif %}
+
       {% set feed_epg_path = '/epg.xml' if feed.slug == 'default' else '/feeds/' ~ feed.slug ~ '/epg.xml' %}
       {% set split = feed_split_counts.get(feed.id, {}) %}
       {% set standard_total = split.get('total_count', feed.channel_count()) %}
+      {% set std_count = split.get('standard_count', 1) %}
+      {% set gn_count  = split.get('gracenote_count', 0) %}
       {% set bridged_total = split.get('bridged_count', 0) %}
-      {% set android_bridge_total = split.get('drm_bridge_count', 0) %}
-      {% set capture_total = split.get('capture_count', 0) %}
-      {% set charon_total = split.get('charon_count', 0) %}
-      {% set prismcast_total = split.get('prismcast_count', 0) %}
+      {% set android_bridge_total = split.get('drm_bridge_count', 0) + split.get('drm_bridge_gracenote_count', 0) %}
+      {% set capture_total = split.get('capture_count', 0) + split.get('capture_gracenote_count', 0) %}
+      {% set charon_total = split.get('charon_count', 0) + split.get('charon_gracenote_count', 0) %}
       {% set any_bridge = prismcast_enabled or fc_player_enabled or fc_player_ah4c_configured or adbtuner_configured or capture_enabled or charon_enabled %}
       {% set bridge_only_feed = standard_total == 0 and bridged_total > 0 %}
       {# The bridge lane shows whenever the feed has bridge channels, and on an empty
@@ -815,16 +840,22 @@
             <p class="lane-empty">Nothing to add here: every channel in this feed is bridge-only (DRM). Use the bridge playlist <span class="arrow-side">→</span><span class="arrow-down">↓</span></p>
             {% else %}
             <div class="feed-urls">
-              {{ url_chip('Playlist (' ~ standard_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u') }}
+              {% if mixed_guide %}
+              {{ url_chip('Mixed (' ~ standard_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/mixed') }}
               {{ url_chip('EPG', base_url ~ feed_epg_path) }}
+              {% else %}
+              {% if std_count > 0 or gn_count == 0 %}{{ url_chip('Standard (' ~ std_count ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u') }}{% endif %}
+              {% if gn_count > 0 %}{{ url_chip('Gracenote (' ~ gn_count ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/gracenote') }}{% endif %}
+              {{ url_chip('EPG', base_url ~ feed_epg_path) }}
+              {% endif %}
             </div>
             <div class="lane-actions">
               <button class="btn btn-dvr"
                       title="{% if standard_total == 0 %}No standard channels in this feed{% else %}Register this feed's M3U in Channels DVR{% endif %}"
-                      onclick='pushToDvr("push-to-dvr", "", {{ feed.id }}, {{ feed.name|tojson }}, {{ standard_total }}, this)'
+                      onclick='pushToDvr({{ feed.id }}, {{ feed.name|tojson }}, {{ standard_total }}, {{ standard_total if mixed_guide else split.get("standard_count", standard_total) }}, this)'
                       {% if standard_total == 0 %}disabled{% endif %}>📺 Add to Channels DVR</button>
             </div>
-            <p class="help">Clear, unencrypted streams any client plays directly{% if show_bridge_lane %}; DRM channels are only in the bridge playlist{% endif %}. Every channel is in this one guide. Channels DVR uses Gracenote instead for the channels that have a Gracenote ID.</p>
+            <p class="help">Clear, unencrypted streams any client plays directly{% if show_bridge_lane %}; DRM channels are only in the bridge playlist{% endif %}. {% if mixed_guide %}One Channels DVR source, guided by this EPG and Gracenote together.{% elif gn_count > 0 %}Standard channels use this EPG; Gracenote channels get their guide from Channels DVR, so the button adds two sources.{% else %}Guided by this EPG.{% endif %}</p>
             {% endif %}
           </section>
 
@@ -843,23 +874,28 @@
               {% if adbtuner_configured %}<button type="button" role="tab" class="bridge-tab" data-bridge="adbtuner" onclick="selectBridgeTab(this)">ADBTuner <span class="tab-n">{{ android_bridge_total }}</span></button>{% endif %}
               {% if fc_player_enabled %}<button type="button" role="tab" class="bridge-tab" data-bridge="hdmi" onclick="selectBridgeTab(this)">Single-port <span class="tab-n">{{ android_bridge_total }}</span></button>{% endif %}
               {% if capture_enabled %}<button type="button" role="tab" class="bridge-tab" data-bridge="capture" onclick="selectBridgeTab(this)">Built-in <span class="tab-n">{{ capture_total }}</span></button>{% endif %}
-              {% if prismcast_enabled %}<button type="button" role="tab" class="bridge-tab" data-bridge="prismcast" onclick="selectBridgeTab(this)">PrismCast <span class="tab-n">{{ prismcast_total }}</span></button>{% endif %}
+              {% if prismcast_enabled %}<button type="button" role="tab" class="bridge-tab" data-bridge="prismcast" onclick="selectBridgeTab(this)">PrismCast <span class="tab-n">{{ bridged_total }}</span></button>{% endif %}
               {% if charon_enabled %}<button type="button" role="tab" class="bridge-tab" data-bridge="charon" onclick="selectBridgeTab(this)">Charon <span class="tab-n">{{ charon_total }}</span></button>{% endif %}
             </div>
 
             {% if fc_player_ah4c_configured %}
             <div class="bridge-panel" data-bridge="ah4c" role="tabpanel">
               <div class="feed-urls">
-                {{ url_chip('ah4c (' ~ android_bridge_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player/ah4c') }}
+                {% if mixed_guide %}
+                {{ url_chip('ah4c Mixed (' ~ android_bridge_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player/ah4c/mixed') }}
+                {% else %}
+                {{ url_chip('ah4c (' ~ split.get('drm_bridge_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player/ah4c') }}
+                {% if split.get('drm_bridge_gracenote_count', 0) %}{{ url_chip('ah4c Gracenote (' ~ split.get('drm_bridge_gracenote_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player/ah4c/gracenote') }}{% endif %}
+                {% endif %}
                 {{ url_chip('EPG', base_url ~ feed_epg_path) }}
               </div>
               <div class="lane-actions">
                 <button class="btn btn-dvr" title="Register this feed's ah4c-routed FastChannels Player output as a custom M3U source in Channels DVR"
-                        onclick='pushToDvr("push-fc-player-ah4c-to-dvr", "ah4c", {{ feed.id }}, {{ feed.name|tojson }}, {{ android_bridge_total }}, this)'
+                        onclick='pushFcPlayerAh4cToDvr({{ feed.id }}, {{ feed.name|tojson }}, {{ split.get("drm_bridge_count", 0) + (split.get("drm_bridge_gracenote_count", 0) if mixed_guide else 0) }}, {{ 0 if mixed_guide else split.get("drm_bridge_gracenote_count", 0) }}, this)'
                         {% if not android_bridge_total %}disabled{% endif %}>📺 Add ah4c to Channels DVR</button>
               </div>
               <p class="help">FastChannels Player across ah4c's tuners, several streams at once, through <a href="https://github.com/sullrich/ah4c" target="_blank" rel="noopener">ah4c</a>'s <code>/play/tuner/&lt;channel&gt;</code>. Same channels as single-port: if you use both, import only one.</p>
-              {% if not bridge_only_feed %}
+              {% if mixed_guide and not bridge_only_feed %}
               {% set single_total = standard_total + android_bridge_total %}
               <div class="alt-option">
                 <div class="alt-head">Or skip the standard playlist and use one source for the whole feed</div>
@@ -868,7 +904,7 @@
                 </div>
                 <div class="lane-actions">
                   <button class="btn btn-dvr" title="Register this whole feed (standard channels + ah4c bridge channels) as one custom M3U source in Channels DVR"
-                          onclick='pushToDvr("push-combined-ah4c-to-dvr", "", {{ feed.id }}, {{ feed.name|tojson }}, {{ single_total }}, this)'
+                          onclick='pushCombinedAh4cToDvr({{ feed.id }}, {{ feed.name|tojson }}, {{ single_total }}, this)'
                           {% if single_total == 0 %}disabled{% endif %}>📺 Add whole feed as one source</button>
                 </div>
                 <p class="help">Replaces the standard source plus the ah4c one. ah4c turns a tune away when all its tuners are busy, so no stream limit is needed. Registered as MPEG-TS.</p>
@@ -880,7 +916,12 @@
             {% if adbtuner_configured %}
             <div class="bridge-panel" data-bridge="adbtuner" role="tabpanel">
               <div class="feed-urls">
-                {{ url_chip('ADBTuner (' ~ android_bridge_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player/adbtuner') }}
+                {% if mixed_guide %}
+                {{ url_chip('ADBTuner Mixed (' ~ android_bridge_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player/adbtuner/mixed') }}
+                {% else %}
+                {{ url_chip('ADBTuner (' ~ split.get('drm_bridge_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player/adbtuner') }}
+                {% if split.get('drm_bridge_gracenote_count', 0) %}{{ url_chip('ADBTuner Gracenote (' ~ split.get('drm_bridge_gracenote_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player/adbtuner/gracenote') }}{% endif %}
+                {% endif %}
                 {{ url_chip('EPG', base_url ~ feed_epg_path) }}
               </div>
               <p class="help">FastChannels Player across ADBTuner's tuners, several streams at once. Each channel points at ADBTuner's <code>/stream/passthrough/...</code>. Add it to Channels DVR as an MPEG-TS custom source with the EPG above. Same channels as ah4c and single-port: if you use more than one, import only one.</p>
@@ -890,12 +931,17 @@
             {% if fc_player_enabled %}
             <div class="bridge-panel" data-bridge="hdmi" role="tabpanel">
               <div class="feed-urls">
-                {{ url_chip('Single-port (' ~ android_bridge_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player') }}
+                {% if mixed_guide %}
+                {{ url_chip('Single-port Mixed (' ~ android_bridge_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player/mixed') }}
+                {% else %}
+                {{ url_chip('Single-port (' ~ split.get('drm_bridge_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player') }}
+                {% if split.get('drm_bridge_gracenote_count', 0) %}{{ url_chip('Single-port Gracenote (' ~ split.get('drm_bridge_gracenote_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/fc-player/gracenote') }}{% endif %}
+                {% endif %}
                 {{ url_chip('EPG', base_url ~ feed_epg_path) }}
               </div>
               <div class="lane-actions">
                 <button class="btn btn-dvr" title="Register this feed's single-port HDMI Capture output as a custom M3U source in Channels DVR"
-                        onclick='pushToDvr("push-fc-player-to-dvr", "single-port", {{ feed.id }}, {{ feed.name|tojson }}, {{ android_bridge_total }}, this)'
+                        onclick='pushFcPlayerToDvr({{ feed.id }}, {{ feed.name|tojson }}, {{ split.get("drm_bridge_count", 0) + (split.get("drm_bridge_gracenote_count", 0) if mixed_guide else 0) }}, {{ 0 if mixed_guide else split.get("drm_bridge_gracenote_count", 0) }}, this)'
                         {% if not android_bridge_total %}disabled{% endif %}>📺 Add single-port to Channels DVR</button>
               </div>
               <p class="help">One device on one capture port, such as a USB HDMI dongle on Channels DVR's <code>capture://</code> source, so one stream at a time. Set up on the <a href="/admin/bridge">Bridge</a> page.</p>
@@ -905,16 +951,21 @@
             {% if capture_enabled %}
             <div class="bridge-panel" data-bridge="capture" role="tabpanel">
               <div class="feed-urls">
-                {{ url_chip('Built-in (' ~ capture_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/capture') }}
+                {% if mixed_guide %}
+                {{ url_chip('Built-in Mixed (' ~ capture_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/capture/mixed') }}
+                {% else %}
+                {{ url_chip('Built-in (' ~ split.get('capture_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/capture') }}
+                {% if split.get('capture_gracenote_count', 0) %}{{ url_chip('Built-in Gracenote (' ~ split.get('capture_gracenote_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/capture/gracenote') }}{% endif %}
+                {% endif %}
                 {{ url_chip('EPG', base_url ~ feed_epg_path) }}
               </div>
               <div class="lane-actions">
                 <button class="btn btn-dvr" title="Register this feed's Built-in Capture output in Channels DVR"
-                        onclick='pushToDvr("push-capture-to-dvr", "Built-in Capture", {{ feed.id }}, {{ feed.name|tojson }}, {{ capture_total }}, this)'
+                        onclick='pushCaptureToDvr({{ feed.id }}, {{ feed.name|tojson }}, {{ split.get("capture_count", 0) + (split.get("capture_gracenote_count", 0) if mixed_guide else 0) }}, {{ 0 if mixed_guide else split.get("capture_gracenote_count", 0) }}, this)'
                         {% if not capture_total %}disabled{% endif %}>📺 Add Built-in to Channels DVR</button>
               </div>
               <p class="help">Chrome inside FastChannels plays and records these. When every tuner is busy, a new DRM channel is turned away.{% if bridged_total > capture_total %} {{ bridged_total - capture_total }} channel{{ '' if bridged_total - capture_total == 1 else 's' }} it can't play (hardware-only channels) {{ 'is' if bridged_total - capture_total == 1 else 'are' }} left out.{% endif %}</p>
-              {% if not bridge_only_feed %}
+              {% if mixed_guide and not bridge_only_feed %}
               {% set capture_single_total = standard_total + capture_total %}
               <div class="alt-option">
                 <div class="alt-head">Or skip the standard playlist and use one source for the whole feed</div>
@@ -923,7 +974,7 @@
                 </div>
                 <div class="lane-actions">
                   <button class="btn btn-dvr" title="Register this whole feed (standard channels + Built-in Capture channels) as one custom source in Channels DVR"
-                          onclick='pushToDvr("push-combined-capture-to-dvr", "", {{ feed.id }}, {{ feed.name|tojson }}, {{ capture_single_total }}, this)'
+                          onclick='pushCombinedCaptureToDvr({{ feed.id }}, {{ feed.name|tojson }}, {{ capture_single_total }}, this)'
                           {% if capture_single_total == 0 %}disabled{% endif %}>📺 Add whole feed as one source</button>
                 </div>
                 <p class="help">Replaces the standard source plus the Built-in one. No stream limit needed: when every capture tuner is busy, a DRM channel is turned away and the free channels keep playing.</p>
@@ -935,13 +986,18 @@
             {% if prismcast_enabled %}
             <div class="bridge-panel" data-bridge="prismcast" role="tabpanel">
               <div class="feed-urls">
-                {{ url_chip('PrismCast (' ~ prismcast_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/prismcast') }}
+                {% if mixed_guide %}
+                {{ url_chip('PrismCast Mixed (' ~ bridged_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/prismcast/mixed') }}
+                {% else %}
+                {{ url_chip('PrismCast (' ~ split.get('prismcast_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/prismcast') }}
+                {% if split.get('prismcast_gracenote_count', 0) %}{{ url_chip('PrismCast Gracenote (' ~ split.get('prismcast_gracenote_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/prismcast/gracenote') }}{% endif %}
+                {% endif %}
                 {{ url_chip('EPG', base_url ~ feed_epg_path) }}
               </div>
               <div class="lane-actions">
                 <button class="btn btn-dvr" title="Register this feed's PrismCast output as a custom M3U source in Channels DVR"
-                        onclick='pushToDvr("push-prismcast-to-dvr", "PrismCast", {{ feed.id }}, {{ feed.name|tojson }}, {{ prismcast_total }}, this)'
-                        {% if not prismcast_total %}disabled{% endif %}>📺 Add PrismCast to Channels DVR</button>
+                        onclick='pushPrismcastToDvr({{ feed.id }}, {{ feed.name|tojson }}, {{ split.get("prismcast_count", 0) + (split.get("prismcast_gracenote_count", 0) if mixed_guide else 0) }}, {{ 0 if mixed_guide else split.get("prismcast_gracenote_count", 0) }}, this)'
+                        {% if not bridged_total %}disabled{% endif %}>📺 Add PrismCast to Channels DVR</button>
               </div>
               <p class="help">Browser capture through your PrismCast server, no extra hardware.</p>
             </div>
@@ -950,16 +1006,21 @@
             {% if charon_enabled %}
             <div class="bridge-panel" data-bridge="charon" role="tabpanel">
               <div class="feed-urls">
-                {{ url_chip('Charon (' ~ charon_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/charon') }}
+                {% if mixed_guide %}
+                {{ url_chip('Charon Mixed (' ~ charon_total ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/charon/mixed') }}
+                {% else %}
+                {{ url_chip('Charon (' ~ split.get('charon_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/charon') }}
+                {% if split.get('charon_gracenote_count', 0) %}{{ url_chip('Charon Gracenote (' ~ split.get('charon_gracenote_count', 0) ~ ')', base_url ~ '/feeds/' ~ feed.slug ~ '/m3u/charon/gracenote') }}{% endif %}
+                {% endif %}
                 {{ url_chip('EPG', base_url ~ feed_epg_path) }}
               </div>
               <div class="lane-actions">
                 <button class="btn btn-dvr" title="Register this feed's Charon output in Channels DVR"
-                        onclick='pushToDvr("push-charon-to-dvr", "Charon", {{ feed.id }}, {{ feed.name|tojson }}, {{ charon_total }}, this)'
+                        onclick='pushCharonToDvr({{ feed.id }}, {{ feed.name|tojson }}, {{ split.get("charon_count", 0) + (split.get("charon_gracenote_count", 0) if mixed_guide else 0) }}, {{ 0 if mixed_guide else split.get("charon_gracenote_count", 0) }}, this)'
                         {% if not charon_total %}disabled{% endif %}>📺 Add Charon to Channels DVR</button>
               </div>
               <p class="help">Chrome on your Charon PC plays and records these. Add it as an MPEG-TS source. When all of Charon's tuners are busy, a new DRM channel is turned away.</p>
-              {% if not bridge_only_feed %}
+              {% if mixed_guide and not bridge_only_feed %}
               {% set charon_single_total = standard_total + charon_total %}
               <div class="alt-option">
                 <div class="alt-head">Or skip the standard playlist and use one source for the whole feed</div>
@@ -968,7 +1029,7 @@
                 </div>
                 <div class="lane-actions">
                   <button class="btn btn-dvr" title="Register this whole feed (standard channels + Charon channels) as one custom source in Channels DVR"
-                          onclick='pushToDvr("push-combined-charon-to-dvr", "", {{ feed.id }}, {{ feed.name|tojson }}, {{ charon_single_total }}, this)'
+                          onclick='pushCombinedCharonToDvr({{ feed.id }}, {{ feed.name|tojson }}, {{ charon_single_total }}, this)'
                           {% if charon_single_total == 0 %}disabled{% endif %}>📺 Add whole feed as one source</button>
                 </div>
                 <p class="help">Replaces the standard source plus the Charon one, as one MPEG-TS source. No stream limit needed: when all of Charon's tuners are busy, a DRM channel is turned away and the free channels keep playing.</p>
@@ -982,6 +1043,31 @@
         </div>
       </div>
 
+      {% if ui.show_native and native_output_enabled %}
+      <details class="native-endpoints">
+        <summary>Native (scraped-only) endpoints — advanced</summary>
+        <div class="feed-urls" style="margin-top:0.5rem">
+          <div class="url-chip" onclick="copyChip(event, this, '{{ base_url }}/feeds/{{ feed.slug }}/native/m3u')">
+            <span class="url-chip-label">Native M3U ({{ standard_total }})</span>
+            <span class="url-chip-text">{{ base_url }}/feeds/{{ feed.slug }}/native/m3u</span>
+            <a href="{{ base_url }}/feeds/{{ feed.slug }}/native/m3u" target="_blank" onclick="event.stopPropagation()" class="url-chip-open" title="Open">↗</a>
+            <button class="copy-btn" onclick="copyChip(event, this.closest('.url-chip'), '{{ base_url }}/feeds/{{ feed.slug }}/native/m3u')">Copy</button>
+          </div>
+          <div class="url-chip" onclick="copyChip(event, this, '{{ base_url }}/feeds/{{ feed.slug }}/native/epg.xml')">
+            <span class="url-chip-label">Native EPG</span>
+            <span class="url-chip-text">{{ base_url }}/feeds/{{ feed.slug }}/native/epg.xml</span>
+            <a href="{{ base_url }}/feeds/{{ feed.slug }}/native/epg.xml" target="_blank" onclick="event.stopPropagation()" class="url-chip-open" title="Open">↗</a>
+            <button class="copy-btn" onclick="copyChip(event, this.closest('.url-chip'), '{{ base_url }}/feeds/{{ feed.slug }}/native/epg.xml')">Copy</button>
+          </div>
+        </div>
+        <div style="margin-top:0.6rem">
+          <button class="btn btn-dvr" title="Register this feed's native (scraped-only) output as a custom M3U source in Channels DVR"
+                  onclick='pushNativeToDvr({{ feed.id }}, {{ feed.name|tojson }}, {{ standard_total }}, this)'
+                  {% if standard_total == 0 %}disabled{% endif %}>📺 Add Native to Channels DVR</button>
+        </div>
+        <p class="help" style="margin-top:0.5rem">The feed's {{ standard_total }} standard channel{{ 's' if standard_total != 1 else '' }} with scraped EPG data only — Gracenote assignments and bridge-only DRM channels are ignored. Use these together as a single source for clients that prefer one EPG backend.</p>
+      </details>
+      {% endif %}
     </div>
     {% endfor %}
   </div>
@@ -1682,7 +1768,7 @@ async function checkInlineChnumConflict(feedId) {
   try {
     const allRanges = await _fetchAllRanges();
     const mine = allRanges.find(r => r.feed_id === feedId);
-    if (mine) myCount = mine.count || 0;
+    if (mine) myCount = (mine.count || 0) + (mine.gn_count || 0);
   } catch { /* keep fallback */ }
   const myEnd = val + Math.max(myCount, 1) - 1;
 
@@ -2146,6 +2232,7 @@ async function saveFeed() {
     }
 
     // Fire prewarm requests before reload so cache is warm when page returns
+    // (not the /gracenote ones: a fetch from here would count as a client still using them)
     const prewarmUrls = [saved.m3u_url, saved.epg_url].filter(Boolean);
     if (saved.slug === 'default') prewarmUrls.push('/m3u', '/epg.xml');
     await Promise.allSettled(prewarmUrls.map(u => fetch(u)));
@@ -2160,53 +2247,235 @@ async function saveFeed() {
 
 
 // ── Push to Channels DVR ──────────────────────────────────────────────────
-// Every "Add ... to Channels DVR" button: registers one source for one of the
-// feed's playlists. label names a bridge playlist ('' for the regular and the
-// whole-feed ones).
-async function pushToDvr(endpoint, label, id, name, count, btn, force = false) {
-  const what = label ? `${name}'s ${label} playlist` : name;
+async function pushToDvr(id, name, count, standardCount, btn, force = false) {
+  // Warn if the standard M3U (non-gracenote) exceeds the DVR recommended limit.
+  // If standardCount is 0 the standard M3U won't be registered, so skip the warning.
+  if (standardCount > 750 && !force) {
+    const ok = confirm(
+      `${name} has ${count} channels.\n\nChannels DVR usually works best at 750 or fewer.\n\nAdd it anyway?`
+    );
+    if (!ok) return;
+  }
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Adding…';
+  try {
+    const r = await fetch(`/api/feeds/${id}/push-to-dvr`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(dvrPushBody(id, force || count > 750)),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      if (r.status === 400 && data.error?.includes('not configured')) {
+        alert('Channels DVR URL is not configured.\n\nGo to Settings and enter your Channels DVR server URL (e.g. http://192.168.1.x:8089).');
+      } else if (r.status === 504 || (r.status === 502 && /could not connect|timed out/i.test(data.error || ''))) {
+        alert('Could not reach Channels DVR.\n\nGo to Settings → Channels DVR and use the Test Connection button to verify your server URL is correct and reachable.\n\nNote: if FastChannels and Channels DVR are on the same machine, use its LAN IP address — not localhost or 127.0.0.1.');
+      } else if (r.status === 502 && data.error) {
+        // Channels DVR was reachable but rejected the request — show its actual message.
+        alert('Channels DVR rejected the request:\n\n' + data.error);
+      } else if (r.status === 409 && data.requires_mixed_confirm) {
+        // Channels DVR may not support mixed guide sources; the user can override.
+        btn.disabled = false;
+        btn.textContent = orig;
+        if (!confirm(data.error + '\n\nAdd it anyway?')) return;
+        _mixedGuideConfirmed.add(id);
+        return pushToDvr(id, name, count, standardCount, btn, true);
+      } else if (r.status === 409 && data.requires_confirm && !force) {
+        btn.disabled = false;
+        btn.textContent = orig;
+        return pushToDvr(id, name, count, standardCount, btn, true);
+      } else {
+        alert('Failed: ' + (data.error || `HTTP ${r.status}`));
+      }
+      btn.disabled = false;
+      btn.textContent = orig;
+      return;
+    }
+    btn.textContent = '✓ Added!';
+    offerStaleSourceRemoval(id, data);
+    btn.style.background = 'var(--success-bg-2)';
+    btn.style.color = 'var(--success-soft)';
+    setTimeout(() => {
+      btn.textContent = orig;
+      btn.style.background = '';
+      btn.style.color = '';
+      btn.disabled = false;
+    }, 3000);
+  } catch(e) {
+    alert('Error: ' + e.message);
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+
+// ── Push native (scraped-only) output to Channels DVR ──────────────────────
+async function pushNativeToDvr(id, name, count, btn, force = false) {
   if (count > 750 && !force) {
-    if (!confirm(`${what} has ${count} channels in one source.\n\nChannels DVR usually works best at 750 or fewer.\n\nAdd it anyway?`)) return;
-    force = true;
+    const ok = confirm(
+      `${name} has ${count} channels.\n\nChannels DVR usually works best at 750 or fewer.\n\nAdd it anyway?`
+    );
+    if (!ok) return;
+  }
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Adding…';
+  try {
+    const r = await fetch(`/api/feeds/${id}/push-native-to-dvr`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(dvrPushBody(id, force || count > 750)),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      if (r.status === 400 && data.error?.includes('not configured')) {
+        alert('Channels DVR URL is not configured.\n\nGo to Settings and enter your Channels DVR server URL (e.g. http://192.168.1.x:8089).');
+      } else if (r.status === 504 || (r.status === 502 && /could not connect|timed out/i.test(data.error || ''))) {
+        alert('Could not reach Channels DVR.\n\nGo to Settings → Channels DVR and use the Test Connection button to verify your server URL is correct and reachable.');
+      } else if (r.status === 502 && data.error) {
+        alert('Channels DVR rejected the request:\n\n' + data.error);
+      } else if (r.status === 409 && data.requires_mixed_confirm) {
+        // Channels DVR may not support mixed guide sources; the user can override.
+        btn.disabled = false;
+        btn.textContent = orig;
+        if (!confirm(data.error + '\n\nAdd it anyway?')) return;
+        _mixedGuideConfirmed.add(id);
+        return pushNativeToDvr(id, name, count, btn, true);
+      } else if (r.status === 409 && data.requires_confirm && !force) {
+        btn.disabled = false;
+        btn.textContent = orig;
+        return pushNativeToDvr(id, name, count, btn, true);
+      } else {
+        alert('Failed: ' + (data.error || `HTTP ${r.status}`));
+      }
+      btn.disabled = false;
+      btn.textContent = orig;
+      return;
+    }
+    btn.textContent = '✓ Added!';
+    btn.style.background = 'var(--success-bg-2)';
+    btn.style.color = 'var(--success-soft)';
+    setTimeout(() => {
+      btn.textContent = orig;
+      btn.style.background = '';
+      btn.style.color = '';
+      btn.disabled = false;
+    }, 3000);
+  } catch(e) {
+    alert('Error: ' + e.message);
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+
+// ── Push the whole feed (standard + bridge) as one Channels DVR source ──────
+// endpoint: push-combined-ah4c-to-dvr or push-combined-capture-to-dvr.
+async function pushCombinedAh4cToDvr(id, name, count, btn, force = false) {
+  return pushCombinedToDvr(id, name, count, btn, force, 'push-combined-ah4c-to-dvr');
+}
+async function pushCombinedCaptureToDvr(id, name, count, btn, force = false) {
+  return pushCombinedToDvr(id, name, count, btn, force, 'push-combined-capture-to-dvr');
+}
+async function pushCombinedCharonToDvr(id, name, count, btn, force = false) {
+  return pushCombinedToDvr(id, name, count, btn, force, 'push-combined-charon-to-dvr');
+}
+async function pushCombinedToDvr(id, name, count, btn, force, endpoint) {
+  if (count > 750 && !force) {
+    const ok = confirm(
+      `${name} has ${count} channels in one source.\n\nChannels DVR usually works best at 750 or fewer.\n\nAdd it anyway?`
+    );
+    if (!ok) return;
   }
   const orig = btn.innerHTML;
-  const restore = () => {
-    btn.disabled = false;
-    btn.innerHTML = orig;
-    btn.style.background = '';
-    btn.style.color = '';
-  };
+  btn.disabled = true;
+  btn.textContent = '⏳ Adding…';
+  const restore = () => { btn.disabled = false; btn.innerHTML = orig; };
+  try {
+    const r = await fetch(`/api/feeds/${id}/${endpoint}`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(dvrPushBody(id, force || count > 750)),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      restore();
+      if (r.status === 409 && data.requires_mixed_confirm) {
+        if (!confirm(data.error + '\n\nAdd it anyway?')) return;
+        _mixedGuideConfirmed.add(id);
+        return pushCombinedToDvr(id, name, count, btn, true, endpoint);
+      }
+      if (r.status === 409 && data.requires_confirm && !force) {
+        return pushCombinedToDvr(id, name, count, btn, true, endpoint);
+      }
+      if (r.status === 504 || (r.status === 502 && /could not connect|timed out/i.test(data.error || ''))) {
+        alert('Could not reach Channels DVR.\n\nGo to Settings → Channels DVR and use the Test Connection button to verify your server URL is correct and reachable.');
+      } else if (r.status === 502 && data.error) {
+        alert('Channels DVR rejected the request:\n\n' + data.error);
+      } else {
+        alert('Failed: ' + (data.error || `HTTP ${r.status}`));
+      }
+      return;
+    }
+    btn.textContent = '✓ Added!';
+    btn.style.background = 'var(--success-bg-2)';
+    btn.style.color = 'var(--success-soft)';
+    offerStaleSourceRemoval(id, data);
+    setTimeout(() => {
+      btn.style.background = '';
+      btn.style.color = '';
+      restore();
+    }, 3000);
+  } catch(e) {
+    alert('Error: ' + e.message);
+    restore();
+  }
+}
+
+// ── Push Built-in Capture output to Channels DVR ───────────────────────────
+async function pushCaptureToDvr(id, name, stdCount, gnCount, btn, force = false) {
+  return pushBridgeOutputToDvr('push-capture-to-dvr', 'Built-in Capture', id, name, stdCount, gnCount, btn, force);
+}
+
+// ── Push Charon output to Channels DVR ─────────────────────────────────────
+async function pushCharonToDvr(id, name, stdCount, gnCount, btn, force = false) {
+  return pushBridgeOutputToDvr('push-charon-to-dvr', 'Charon', id, name, stdCount, gnCount, btn, force);
+}
+
+// Shared by bridge outputs that register one source (mixed) or a standard +
+// Gracenote pair (split): warns past 750 channels, handles the mixed-guide and
+// size confirmations, and offers to remove sources the push made redundant.
+async function pushBridgeOutputToDvr(endpoint, label, id, name, stdCount, gnCount, btn, force = false) {
+  const largest = Math.max(stdCount || 0, gnCount || 0);
+  if (largest > 750 && !force) {
+    if (!confirm(`${name}'s ${label} output has ${largest} channels in one source.\n\nChannels DVR usually works best at 750 or fewer.\n\nAdd it anyway?`)) return;
+  }
+  const orig = btn.innerHTML;
+  const restore = () => { btn.disabled = false; btn.innerHTML = orig; btn.style.background = ''; btn.style.color = ''; };
   btn.disabled = true;
   btn.textContent = '⏳ Adding…';
   try {
     const r = await fetch(`/api/feeds/${id}/${endpoint}`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(dvrPushBody(id, force)),
+      body: JSON.stringify(dvrPushBody(id, force || largest > 750)),
     });
     const data = await r.json();
     if (!r.ok) {
       restore();
-      const error = data.error || `HTTP ${r.status}`;
       if (r.status === 409 && data.requires_mixed_confirm) {
-        // This Channels DVR may be too old; the user can add it anyway.
-        if (!confirm(error + '\n\nAdd it anyway?')) return;
-        _oldDvrConfirmed.add(id);
-        return pushToDvr(endpoint, label, id, name, count, btn, force);
+        if (!confirm(data.error + '\n\nAdd it anyway?')) return;
+        _mixedGuideConfirmed.add(id);
+        return pushBridgeOutputToDvr(endpoint, label, id, name, stdCount, gnCount, btn, true);
       }
       if (r.status === 409 && data.requires_confirm && !force) {
-        // The count on the page was out of date.
-        if (!confirm(error + '\n\nAdd it anyway?')) return;
-        return pushToDvr(endpoint, label, id, name, count, btn, true);
+        return pushBridgeOutputToDvr(endpoint, label, id, name, stdCount, gnCount, btn, true);
       }
-      if (r.status === 400 && error.includes('not configured')) {
-        alert(error + '\n\nGo to Settings to configure it.');
-      } else if (r.status === 504 || (r.status === 502 && /could not connect|timed out/i.test(error))) {
-        alert('Could not reach Channels DVR.\n\nGo to Settings → Channels DVR and use the Test Connection button to verify your server URL is correct and reachable.\n\nNote: if FastChannels and Channels DVR are on the same machine, use its LAN IP address — not localhost or 127.0.0.1.');
-      } else if (r.status === 502) {
-        alert('Channels DVR rejected the request:\n\n' + error);
+      if (r.status === 504 || (r.status === 502 && /could not connect|timed out/i.test(data.error || ''))) {
+        alert('Could not reach Channels DVR.\n\nGo to Settings → Channels DVR and use the Test Connection button to verify your server URL is correct and reachable.');
+      } else if (r.status === 502 && data.error) {
+        alert('Channels DVR rejected the request:\n\n' + data.error);
       } else {
-        alert('Failed: ' + error);
+        alert('Failed: ' + (data.error || `HTTP ${r.status}`));
       }
       return;
     }
@@ -2215,9 +2484,194 @@ async function pushToDvr(endpoint, label, id, name, count, btn, force = false) {
     btn.style.color = 'var(--success-soft)';
     offerStaleSourceRemoval(id, data);
     setTimeout(restore, 3000);
-  } catch(e) {
+  } catch (e) {
     alert('Error: ' + e.message);
     restore();
+  }
+}
+
+// ── Push PrismCast output to Channels DVR ──────────────────────────────────
+async function pushPrismcastToDvr(id, name, stdCount, gnCount, btn, force = false) {
+  // Each partition registers as its own DVR source; warn on the larger one.
+  const largest = Math.max(stdCount || 0, gnCount || 0);
+  if (largest > 750 && !force) {
+    const ok = confirm(
+      `${name}'s PrismCast output has ${largest} channels in one source.\n\nChannels DVR usually works best at 750 or fewer.\n\nAdd it anyway?`
+    );
+    if (!ok) return;
+  }
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Adding…';
+  try {
+    const r = await fetch(`/api/feeds/${id}/push-prismcast-to-dvr`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(dvrPushBody(id, force || largest > 750)),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      if (r.status === 400 && data.error?.includes('not configured')) {
+        alert(data.error + '\n\nGo to Settings to configure it.');
+      } else if (r.status === 504 || (r.status === 502 && /could not connect|timed out/i.test(data.error || ''))) {
+        alert('Could not reach Channels DVR.\n\nGo to Settings → Channels DVR and use the Test Connection button to verify your server URL is correct and reachable.\n\nNote: if FastChannels and Channels DVR are on the same machine, use its LAN IP address — not localhost or 127.0.0.1.');
+      } else if (r.status === 502 && data.error) {
+        alert('Channels DVR rejected the request:\n\n' + data.error);
+      } else if (r.status === 409 && data.requires_mixed_confirm) {
+        // Channels DVR may not support mixed guide sources; the user can override.
+        btn.disabled = false;
+        btn.textContent = orig;
+        if (!confirm(data.error + '\n\nAdd it anyway?')) return;
+        _mixedGuideConfirmed.add(id);
+        return pushPrismcastToDvr(id, name, stdCount, gnCount, btn, true);
+      } else if (r.status === 409 && data.requires_confirm && !force) {
+        btn.disabled = false;
+        btn.textContent = orig;
+        return pushPrismcastToDvr(id, name, stdCount, gnCount, btn, true);
+      } else {
+        alert('Failed: ' + (data.error || `HTTP ${r.status}`));
+      }
+      btn.disabled = false;
+      btn.textContent = orig;
+      return;
+    }
+    btn.textContent = '✓ Added!';
+    offerStaleSourceRemoval(id, data);
+    btn.style.background = 'var(--success-bg-2)';
+    btn.style.color = 'var(--success-soft)';
+    setTimeout(() => {
+      btn.textContent = orig;
+      btn.style.background = '';
+      btn.style.color = '';
+      btn.disabled = false;
+    }, 3000);
+  } catch(e) {
+    alert('Error: ' + e.message);
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+
+// ── Push ah4c-routed FastChannels Android Bridge output to Channels DVR ────
+async function pushFcPlayerAh4cToDvr(id, name, stdCount, gnCount, btn, force = false) {
+  const largest = Math.max(stdCount || 0, gnCount || 0);
+  if (largest > 750 && !force) {
+    const ok = confirm(
+      `${name}'s FastChannels Android Bridge output has ${largest} channels in one source.\n\nChannels DVR usually works best at 750 or fewer.\n\nAdd it anyway?`
+    );
+    if (!ok) return;
+  }
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Adding…';
+  try {
+    const r = await fetch(`/api/feeds/${id}/push-fc-player-ah4c-to-dvr`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(dvrPushBody(id, force || largest > 750)),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      if (r.status === 400 && data.error?.includes('not configured')) {
+        alert(data.error + '\n\nGo to Settings to configure it.');
+      } else if (r.status === 504 || (r.status === 502 && /could not connect|timed out/i.test(data.error || ''))) {
+        alert('Could not reach Channels DVR.\n\nGo to Settings → Channels DVR and use the Test Connection button to verify your server URL is correct and reachable.\n\nNote: if FastChannels and Channels DVR are on the same machine, use its LAN IP address — not localhost or 127.0.0.1.');
+      } else if (r.status === 502 && data.error) {
+        alert('Channels DVR rejected the request:\n\n' + data.error);
+      } else if (r.status === 409 && data.requires_mixed_confirm) {
+        // Channels DVR may not support mixed guide sources; the user can override.
+        btn.disabled = false;
+        btn.textContent = orig;
+        if (!confirm(data.error + '\n\nAdd it anyway?')) return;
+        _mixedGuideConfirmed.add(id);
+        return pushFcPlayerAh4cToDvr(id, name, stdCount, gnCount, btn, true);
+      } else if (r.status === 409 && data.requires_confirm && !force) {
+        btn.disabled = false;
+        btn.textContent = orig;
+        return pushFcPlayerAh4cToDvr(id, name, stdCount, gnCount, btn, true);
+      } else {
+        alert('Failed: ' + (data.error || `HTTP ${r.status}`));
+      }
+      btn.disabled = false;
+      btn.textContent = orig;
+      return;
+    }
+    btn.textContent = '✓ Added!';
+    offerStaleSourceRemoval(id, data);
+    btn.style.background = 'var(--success-bg-2)';
+    btn.style.color = 'var(--success-soft)';
+    setTimeout(() => {
+      btn.textContent = orig;
+      btn.style.background = '';
+      btn.style.color = '';
+      btn.disabled = false;
+    }, 3000);
+  } catch(e) {
+    alert('Error: ' + e.message);
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+
+// ── Push FastChannels Android Bridge output to Channels DVR ────────────────
+async function pushFcPlayerToDvr(id, name, stdCount, gnCount, btn, force = false) {
+  // Each partition registers as its own DVR source; warn on the larger one.
+  const largest = Math.max(stdCount || 0, gnCount || 0);
+  if (largest > 750 && !force) {
+    const ok = confirm(
+      `${name}'s FastChannels Android Bridge output has ${largest} channels in one source.\n\nChannels DVR usually works best at 750 or fewer.\n\nAdd it anyway?`
+    );
+    if (!ok) return;
+  }
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ Adding…';
+  try {
+    const r = await fetch(`/api/feeds/${id}/push-fc-player-to-dvr`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(dvrPushBody(id, force || largest > 750)),
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      if (r.status === 400 && data.error?.includes('not configured')) {
+        alert(data.error + '\n\nGo to Settings to configure it.');
+      } else if (r.status === 504 || (r.status === 502 && /could not connect|timed out/i.test(data.error || ''))) {
+        alert('Could not reach Channels DVR.\n\nGo to Settings → Channels DVR and use the Test Connection button to verify your server URL is correct and reachable.\n\nNote: if FastChannels and Channels DVR are on the same machine, use its LAN IP address — not localhost or 127.0.0.1.');
+      } else if (r.status === 502 && data.error) {
+        alert('Channels DVR rejected the request:\n\n' + data.error);
+      } else if (r.status === 409 && data.requires_mixed_confirm) {
+        // Channels DVR may not support mixed guide sources; the user can override.
+        btn.disabled = false;
+        btn.textContent = orig;
+        if (!confirm(data.error + '\n\nAdd it anyway?')) return;
+        _mixedGuideConfirmed.add(id);
+        return pushFcPlayerToDvr(id, name, stdCount, gnCount, btn, true);
+      } else if (r.status === 409 && data.requires_confirm && !force) {
+        btn.disabled = false;
+        btn.textContent = orig;
+        return pushFcPlayerToDvr(id, name, stdCount, gnCount, btn, true);
+      } else {
+        alert('Failed: ' + (data.error || `HTTP ${r.status}`));
+      }
+      btn.disabled = false;
+      btn.textContent = orig;
+      return;
+    }
+    btn.textContent = '✓ Added!';
+    offerStaleSourceRemoval(id, data);
+    btn.style.background = 'var(--success-bg-2)';
+    btn.style.color = 'var(--success-soft)';
+    setTimeout(() => {
+      btn.textContent = orig;
+      btn.style.background = '';
+      btn.style.color = '';
+      btn.disabled = false;
+    }, 3000);
+  } catch(e) {
+    alert('Error: ' + e.message);
+    btn.disabled = false;
+    btn.textContent = orig;
   }
 }
 
@@ -2320,17 +2774,17 @@ function _prewarmFeed(feedData, statusEl) {
   }
 }
 
-// Feeds the user chose to add despite a warning that this Channels DVR is too
-// old (this page load only).
-const _oldDvrConfirmed = new Set();
+// Feeds whose mixed-guide push the user chose to send despite a Channels DVR
+// version/track warning (this page load only).
+const _mixedGuideConfirmed = new Set();
 function dvrPushBody(feedId, force) {
   return {
     ...(force ? {force: true} : {}),
-    ...(_oldDvrConfirmed.has(feedId) ? {confirm_mixed: true} : {}),
+    ...(_mixedGuideConfirmed.has(feedId) ? {confirm_mixed: true} : {}),
   };
 }
 
-// ── After a push: offer to remove the sources it made redundant ──
+// ── After a mixed-mode push: offer to remove the now-redundant Gracenote source ──
 async function offerStaleSourceRemoval(feedId, data) {
   for (const name of (data.stale_sources || [])) {
     const ok = confirm(
@@ -2350,6 +2804,97 @@ async function offerStaleSourceRemoval(feedId, data) {
     }
   }
 }
+
+// ── Switch a split feed to one mixed playlist (one-way) ───────────────────
+async function switchFeedToMixed(feedId, feedName, button) {
+  const status = document.getElementById(`guide-mode-status-${feedId}`);
+  if (!confirm(
+    `Switch "${feedName}" to one mixed playlist?\n\nRequires Channels DVR 2026.08.25 or newer. Channel numbers stay the same. You can't switch back to separate playlists.\n\nThe old Gracenote playlists stop working right away. Afterwards, click Add to Channels DVR in each section you use; the page lists them for you.`
+  )) return;
+  button.disabled    = true;
+  status.textContent = 'Saving…';
+  status.className   = 'save-status';
+  try {
+    const r = await fetch(`/api/feeds/${feedId}`, {
+      method: 'PATCH',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ guide_mode: 'mixed' }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    // The card's URLs and counts are rendered server-side. After the reload,
+    // showSwitchedFeedChecklist lists the DVR pushes still to do.
+    try { sessionStorage.setItem('fcSwitchedToMixed', String(feedId)); } catch {}
+    window.location.reload();
+  } catch(e) {
+    button.disabled    = false;
+    status.textContent = '✗ ' + e.message;
+    status.className   = 'save-status error';
+  }
+}
+
+// ── After a switch: list the Add to Channels DVR buttons still to click ─────
+// Only the pushes that had a split pair; the single-playlist and native pushes
+// never had a Gracenote half.
+const _SWITCH_PUSHES = [
+  ['pushToDvr(', 'Standard'],
+  ['pushPrismcastToDvr(', 'PrismCast'],
+  ['pushFcPlayerToDvr(', 'Android Bridge'],
+  ['pushFcPlayerAh4cToDvr(', 'Android Bridge (ah4c)'],
+  ['pushCaptureToDvr(', 'Built-in Capture'],
+  ['pushCharonToDvr(', 'Charon'],
+];
+function showSwitchedFeedChecklist() {
+  let feedId = null;
+  try {
+    feedId = sessionStorage.getItem('fcSwitchedToMixed');
+    sessionStorage.removeItem('fcSwitchedToMixed');
+  } catch {}
+  const card = feedId && document.getElementById(`card-${feedId}`);
+  if (!card) return;
+  const buttons = [];
+  for (const [call, label] of _SWITCH_PUSHES) {
+    for (const btn of card.querySelectorAll('button[onclick]')) {
+      if (btn.getAttribute('onclick').trim().startsWith(call)) buttons.push([label, btn]);
+    }
+  }
+  const notice = document.createElement('div');
+  notice.className = 'ch-src-hint split-retire-notice';
+  notice.append('This feed now uses one mixed playlist. Its old Gracenote playlists no longer work, so update Channels DVR now: ');
+  if (buttons.length) {
+    notice.append('click Add to Channels DVR in each section you added there: ');
+    buttons.forEach(([label, btn], i) => {
+      btn.classList.add('btn-primary');
+      const link = document.createElement('a');
+      link.href = '#';
+      link.textContent = label;
+      link.onclick = (e) => {
+        e.preventDefault();
+        const panel = btn.closest('.bridge-panel');
+        const lane = btn.closest('.lane-bridge');
+        if (panel && lane) _activateBridgeTab(lane, panel.dataset.bridge);
+        btn.scrollIntoView({behavior: 'smooth', block: 'center'});
+        btn.focus({preventScroll: true});
+      };
+      if (i) notice.append(i === buttons.length - 1 ? ' and ' : ', ');
+      notice.append(link);
+    });
+    notice.append('. Each push offers to remove the old Gracenote source. ');
+  } else {
+    notice.append('add this feed again from its Add to Channels DVR button. ');
+  }
+  notice.append('If you added the playlists by hand, replace them with the mixed playlist URL. ');
+  const faq = document.createElement('a');
+  faq.href = 'https://github.com/kineticman/FastChannels/blob/main/docs/gracenote-mixed-guide.md';
+  faq.target = '_blank';
+  faq.rel = 'noopener noreferrer';
+  faq.textContent = 'How to switch';
+  notice.append(faq);
+  const playlists = card.querySelector('.playlists');
+  (playlists?.parentNode || card).insertBefore(notice, playlists || null);
+  card.scrollIntoView({block: 'start'});
+}
+document.addEventListener('DOMContentLoaded', showSwitchedFeedChecklist);
 
 // ── Save feed channel number start (inline on card) ──────────────────────
 async function saveFeedChnum(feedId) {
@@ -2500,7 +3045,7 @@ function updateOrderNote() {
   const gn = _orderRows.filter(r => r.gracenote).length;
   const fl = _orderRows.filter(r => r.feed_locked).length;
   let text = `${n} channel${n === 1 ? '' : 's'} · numbering from ${(_orderStart ?? 0).toLocaleString()}`;
-  if (gn) text += ` · ${gn} with a Gracenote ID`;
+  if (gn) text += ` · ${gn} in Gracenote M3U`;
   if (fl) text += ` · ${fl} locked in this feed`;
   if (_orderDirty) text += ' · reordered — Save Feed to apply';
   document.getElementById('ord-note').textContent = text;
@@ -2583,7 +3128,7 @@ function renderOrderList() {
       `<span class="ord-name"></span>` +
       (r.feed_locked ? `<span class="ord-flock" title="Locked in this feed only">${r.absent ? 'FEED LOCK · OUT OF FEED' : 'FEED LOCK'}</span>` : '') +
       (r.feed_pinned ? `<span class="ord-fpin" title="Manually pinned into this feed — included regardless of filters">PIN</span>` : '') +
-      (r.gracenote ? `<span class="ord-gn" title="Has a Gracenote ID">GN</span>` : '') +
+      (r.gracenote ? `<span class="ord-gn" title="Served from this feed's Gracenote M3U">GN</span>` : '') +
       `<span class="ord-src"></span>` +
       (r.feed_locked
         ? `<span class="ord-actions">${r.absent ? '' : `<button type="button" data-act="edit" title="Change this feed's number">✎</button>`}<button type="button" data-act="funlock" title="Unlock in this feed — back to automatic numbering">✕</button></span>`
