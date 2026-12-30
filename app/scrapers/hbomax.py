@@ -456,13 +456,15 @@ class HBOMaxScraper(BaseScraper):
             # may return codes we don't classify yet.
             logger.warning('[hbomax] playbackInfo refused for %s: HTTP %s code=%r body=%.300s',
                            edit_id, r.status_code, _err(r), (r.text or '').replace('\n', ' '))
+        # Cookie session rejected: flag sign-in needed. The stored jar is kept
+        # (a passing 401 must not sign the user out); signing in again replaces
+        # it. A stale token comes back as 400 invalid.access.token, not just
+        # 401/anonymous, so classify it here too (see _invalid_token).
+        if _invalid_token(r) or 'anonymous' in _err(r):
+            logger.warning('[hbomax] session rejected (HTTP %s code=%r); re-auth needed',
+                           r.status_code, _err(r))
+            raise self._sign_in_needed()
         if r.status_code in (401, 403):
-            # Cookie session rejected: flag sign-in needed. The stored jar is
-            # kept (a passing 401 must not sign the user out); signing in again
-            # replaces it.
-            if 'anonymous' in _err(r) or r.status_code == 401:
-                logger.warning('[hbomax] session rejected (HTTP %s); re-auth needed', r.status_code)
-                raise self._sign_in_needed()
             if 'before.playable' in _err(r):
                 # Not an entitlement problem: the event's playback window hasn't
                 # opened yet. It plays once the window opens.
@@ -674,3 +676,14 @@ def _err(r) -> str:
     if errors and isinstance(errors[0], dict):
         return errors[0].get('code') or errors[0].get('detail') or ''
     return ''
+
+
+def _invalid_token(r) -> bool:
+    """Whether a response means the WBD session token is no longer usable: a
+    401, or a well-formed-but-stale token (expired or revoked), which Bolt
+    reports as 400 invalid.access.token / invalid.token. HBO Max's token is
+    long-lived, so this is a rare revocation/password-change case rather than
+    the ~4h expiry Discovery TVE sees -- but it should read as 'sign in again',
+    not a generic failure."""
+    return r.status_code == 401 or (
+        r.status_code == 400 and _err(r) in ('invalid.access.token', 'invalid.token'))
