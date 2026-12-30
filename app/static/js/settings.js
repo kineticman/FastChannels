@@ -1716,10 +1716,12 @@ const MVPD_LOGIN_FAMILIES = {
 };
 // Phone-link sign-in (app/tve/link_login.py): the families whose provider
 // login can happen on the user's own device instead of in our browser.
-// Discovery uses a typed code on its own page (the status carries it); the
-// Google step isn't a network sign-in, so it stays browser-only.
+// Discovery is NOT here: its phone-link was retired when it moved to the
+// Bolt/Max backend (link_login.py guards the old path), so Discovery signs
+// in only through its own browser flow. The Google step isn't a network
+// sign-in, so it stays browser-only too.
 MVPD_LOGIN_FAMILIES.link = { base: '/api/settings/tve/link-login', needsRequestor: false };
-const TVE_LINK_FAMILIES = new Set(['legacy', 'nbc', 'tcm', 'fox', 'amcn', 'discovery', 'versant', 'univision', 'disney', 'tennis', 'dazn', 'cspan', 'sundance', 'cnn', 'nesn', 'monumental', 'altitude', 'motv', 'snp', 'newsmax', 'bein']);
+const TVE_LINK_FAMILIES = new Set(['legacy', 'nbc', 'tcm', 'fox', 'amcn', 'versant', 'univision', 'disney', 'tennis', 'dazn', 'cspan', 'sundance', 'cnn', 'nesn', 'monumental', 'altitude', 'motv', 'snp', 'newsmax', 'bein']);
 // Families with no browser sign-in at all: always the phone link.
 const TVE_LINK_ONLY_FAMILIES = new Set(['tcm', 'versant', 'univision', 'disney', 'tennis', 'dazn', 'cspan', 'sundance', 'cnn', 'nesn', 'monumental', 'altitude', 'motv', 'snp', 'newsmax', 'bein']);
 let _mvpdLoginActive = false;
