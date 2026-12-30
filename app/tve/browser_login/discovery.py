@@ -212,7 +212,12 @@ def _run_discovery_browser_assisted_login(r, set_status, source, account, mso_id
                 mso_id, len(session['cookies']))
     try:
         from app.routes.tasks import trigger_scrape
-        trigger_scrape('discovery_tve', force_full=True)
+        # This runs on the Camoufox relay thread, which has no app context of
+        # its own (the one pushed in run_discovery_browser_login is on another
+        # thread), so wrap the enqueue — otherwise it falls back to a context-
+        # less thread that can't persist the new channels.
+        with flask_app.app_context():
+            trigger_scrape('discovery_tve', force_full=True)
     except Exception as exc:  # noqa: BLE001
         logger.debug('[discovery-mvpd-login] post-login rescrape not triggered: %s', exc)
 

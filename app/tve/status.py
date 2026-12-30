@@ -384,11 +384,16 @@ def tve_network_status(account) -> list[dict]:
         'needs_signin': _needs_signin('amcn', amcn_cached_at, _errors('amcn_tve')),
     })
 
+    # Discovery TVE (Bolt platform) keeps its session as a cookie jar on the
+    # source config, not the old SonicAPI session cache, so read when that jar
+    # was captured. A fresh capture is newer than any earlier phone-link error,
+    # so _last_error()/_needs_signin() supersede the stale failure on their own.
     disco_cached_at = None
     try:
-        from ..config_store import load_source_cache_by_name
-        disco_cache = load_source_cache_by_name('discovery_tve', keys=['discovery_tve_session'])
-        disco_cached_at = (disco_cache.get('discovery_tve_session') or {}).get('cached_at')
+        from ..models import Source as _DiscoSrc
+        _ds = _DiscoSrc.query.filter_by(name='discovery_tve').first()
+        _dcfg = (_ds.config or {}) if _ds else {}
+        disco_cached_at = _dcfg.get('cookie_jar_captured_at') or (_dcfg.get('cookie_jar') or {}).get('captured_at')
     except Exception:  # noqa: BLE001
         pass
     disco_error_message, disco_error_at = _last_error('discovery', disco_cached_at, _errors('discovery_tve'))
