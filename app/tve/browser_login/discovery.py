@@ -29,6 +29,9 @@ from app.tve.accounts import tve_account_for
 from app.config_store import persist_source_config_updates
 from app.tve.adobe_pass import TVEAuthError
 from app.tve.browser_login.common import (
+    SpectrumWantsCoxProvider,
+    _watch_spectrum_auth_results,
+    _spectrum_signin_error_message,
     MVPD_BROWSER_LOGIN_STATUS_KEY,
     MVPD_BROWSER_LOGIN_INPUT_KEY,
     MVPD_BROWSER_LOGIN_STOP_KEY,
@@ -148,6 +151,7 @@ def _run_discovery_browser_assisted_login(r, set_status, source, account, mso_id
         with Camoufox(headless='virtual', os='windows', humanize=True, window=(1280, 800),
                       persistent_context=True, user_data_dir=_PROFILE_DIR) as ctx:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            _watch_spectrum_auth_results(page, 'discovery-mvpd-login')
             page.on('crash', lambda p: logger.warning('[discovery-mvpd-login] page CRASH (%s)', _safe_page_url(p)))
             page.on('pageerror', lambda exc: logger.debug('[discovery-mvpd-login] page JS error: %s', str(exc)[:300]))
 
@@ -203,6 +207,7 @@ def _run_discovery_browser_assisted_login(r, set_status, source, account, mso_id
 
             say(f'Choose {mso_name} below, then sign in…')
             submitted = rejected = False
+            spectrum_error = None
             form_since = None
             started = time.monotonic()
             deadline = started + _LOGIN_TIMEOUT_SECONDS
@@ -226,13 +231,18 @@ def _run_discovery_browser_assisted_login(r, set_status, source, account, mso_id
                     session = None
                 if session:
                     break
+                # Spectrum pages that no waiting will fix (bot check, outage).
+                # A plain wrong password isn't one: the user can retype it.
+                spectrum_error = _spectrum_signin_error_message(page, 'Discovery TVE', mso_id)
+                if spectrum_error:
+                    break
                 if autofill_tries:
                     try:
                         if _provider_form_ready(page, username):
                             autofill_tries -= 1
                             say('Filling in your saved login…')
                             if _try_autofill_credentials(
-                                page, username, password, wait_seconds=3.0, r=r,
+                                page, username, password, r=r,
                                 stop_key=MVPD_BROWSER_LOGIN_STOP_KEY, input_key=MVPD_BROWSER_LOGIN_INPUT_KEY,
                                 navigation_already_settled=True,
                                 log_tag='discovery-mvpd-login', source_name=_SOURCE_NAME,
@@ -265,6 +275,10 @@ def _run_discovery_browser_assisted_login(r, set_status, source, account, mso_id
             if cancelled:
                 set_status('stopped', 'Cancelled')
                 return
+            if spectrum_error:
+                _record_tve_login_error('discovery', spectrum_error)
+                set_status('error', spectrum_error)
+                return
             if not session:
                 _log_signin_timeout_snapshot(page, 'discovery-mvpd-login')
                 set_status('error', 'Discovery TVE: timed out waiting for sign-in to complete.')
@@ -272,6 +286,13 @@ def _run_discovery_browser_assisted_login(r, set_status, source, account, mso_id
     except BaseException as exc:  # noqa: BLE001
         if r.exists(MVPD_BROWSER_LOGIN_STOP_KEY):
             set_status('stopped', 'Cancelled')
+            return
+        if isinstance(exc, SpectrumWantsCoxProvider):
+            # IDLI-4213, "choose Cox Spectrum": an answer for the user, not a
+            # crash. The user picks the provider on Discovery's page, so the
+            # saved one isn't switched for them.
+            _record_tve_login_error('discovery', str(exc))
+            set_status('error', str(exc))
             return
         logger.exception('[discovery-mvpd-login] browser-assisted session failed')
         set_status('error', f'Browser session failed: {exc}')
