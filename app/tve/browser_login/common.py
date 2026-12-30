@@ -565,7 +565,7 @@ def _try_autofill_credentials(
     stop_key: str | None = None, input_key: str | None = None,
     shot_key: str | None = None, hint_key: str | None = None,
     navigation_already_settled: bool = False, log_tag: str = 'mvpd-login',
-    *, source_name: str | None,
+    *, source_name: str | None, on_filled=None,
 ) -> bool:
     """Best-effort, short-timeout sibling of _autofill_sling_credentials for
     run_mvpd_browser_login's single-network browser-assisted flow.
@@ -595,6 +595,9 @@ def _try_autofill_credentials(
     raises — returns False (and the caller falls through to its normal
     poll-and-give-up path) if no matching form shows up in time, e.g.
     because SSO actually DID carry over this time, or a captcha blocks it.
+
+    on_filled, if given, is called after each field is typed, before anything
+    is submitted, so a caller can show the user the page being filled in.
 
     Mechanics proven by a live dry-run against Sling (2026-08-05): the Adobe
     authenticate URL first lands on a BLANK F5 "bookend" interstitial
@@ -723,7 +726,11 @@ def _try_autofill_credentials(
                 return False
 
             _focus_and_type(user_field, username)
+            if on_filled:
+                on_filled()
             _focus_and_type(pw_field, password)
+            if on_filled:
+                on_filled()
             page.wait_for_timeout(300)
 
             got_user = user_field.input_value(timeout=2000)

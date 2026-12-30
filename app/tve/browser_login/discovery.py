@@ -32,6 +32,7 @@ from app.tve.browser_login.common import (
     MVPD_BROWSER_LOGIN_STATUS_KEY,
     MVPD_BROWSER_LOGIN_INPUT_KEY,
     MVPD_BROWSER_LOGIN_STOP_KEY,
+    MVPD_BROWSER_LOGIN_SHOT_KEY,
     _safe_page_url,
     _set_expected_spectrum_username,
     _settle_after_mvpd_navigation,
@@ -57,6 +58,10 @@ _LOGIN_TIMEOUT_SECONDS = 240
 # WBD's own sites. The saved login is the TV provider's, so it is never typed there.
 _WBD_DOMAINS = ('discovery.com', 'discoveryplus.com', 'hbomax.com', 'max.com', 'discomax.com')
 _AUTOFILL_MAX_TRIES = 2
+# An empty login form still on screen this long after we submitted it means the
+# provider turned the login down.
+_REJECTED_AFTER_SECONDS = 2.5
+_STATUS_REFRESH_SECONDS = 30  # the status expires after 120
 
 
 def _claims(token: str) -> dict:
@@ -178,7 +183,27 @@ def _run_discovery_browser_assisted_login(r, set_status, source, account, mso_id
             autofill_tries = _AUTOFILL_MAX_TRIES if username and password else 0
             _set_expected_spectrum_username(page, username)
 
-            set_status('running', f'Choose {mso_name} below, then sign in…', _safe_page_url(page))
+            shown = {'message': '', 'at': 0.0}
+
+            def say(message: str) -> None:
+                now = time.monotonic()
+                if message != shown['message'] or now - shown['at'] > _STATUS_REFRESH_SECONDS:
+                    shown.update(message=message, at=now)
+                    set_status('running', message, _safe_page_url(page))
+
+            def show_filled() -> None:
+                """Publish the half-filled form: the loop below, which sends
+                the screenshots, stands still while the login is typed."""
+                try:
+                    r.setex(MVPD_BROWSER_LOGIN_SHOT_KEY, 30, page.screenshot(type='jpeg', quality=60))
+                    page.wait_for_timeout(700)  # longer than the window's 400 ms refresh
+                except Exception as exc:  # noqa: BLE001
+                    if _is_browser_death(exc):
+                        raise
+
+            say(f'Choose {mso_name} below, then sign in…')
+            submitted = rejected = False
+            form_since = None
             started = time.monotonic()
             deadline = started + _LOGIN_TIMEOUT_SECONDS
             last_shot = 0.0
@@ -205,16 +230,36 @@ def _run_discovery_browser_assisted_login(r, set_status, source, account, mso_id
                     try:
                         if _provider_form_ready(page, username):
                             autofill_tries -= 1
+                            say('Filling in your saved login…')
                             if _try_autofill_credentials(
                                 page, username, password, wait_seconds=3.0, r=r,
                                 stop_key=MVPD_BROWSER_LOGIN_STOP_KEY, input_key=MVPD_BROWSER_LOGIN_INPUT_KEY,
                                 navigation_already_settled=True,
                                 log_tag='discovery-mvpd-login', source_name=_SOURCE_NAME,
+                                on_filled=show_filled,
                             ):
                                 autofill_tries = 0  # once: a wrong password must not be resent
+                                submitted = True
+                                say(f'Filled in your saved login, waiting for {mso_name}…')
+                            else:
+                                say(f'Couldn\'t fill in your saved login. Sign in to {mso_name} below.')
                     except Exception as exc:  # noqa: BLE001
                         if _is_browser_death(exc):
                             raise
+                elif submitted and not rejected:
+                    try:
+                        empty_form = _provider_form_ready(page, username)
+                    except Exception as exc:  # noqa: BLE001
+                        if _is_browser_death(exc):
+                            raise
+                        empty_form = False  # mid-navigation
+                    form_since = (form_since or now) if empty_form else None
+                    if form_since and now - form_since > _REJECTED_AFTER_SECONDS:
+                        rejected = True
+                        logger.info('[discovery-mvpd-login] %s did not accept the saved login', mso_name)
+                        say(f'{mso_name} didn\'t accept your saved login. Type it below, '
+                            'or fix it in Settings → TV Everywhere and try again.')
+                say(shown['message'])
                 page.wait_for_timeout(120)
 
             if cancelled:
