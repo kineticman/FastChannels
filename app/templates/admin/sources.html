@@ -1662,8 +1662,8 @@
     <div class="modal" onclick="event.stopPropagation()" style="max-width:1340px;">
       <h2>Sign in to your TV provider</h2>
       <p style="margin:0 0 0.6rem;color:var(--muted);font-size:0.92em;">
-        Click your TV provider in the window below, then sign in. If you saved its username and password,
-        FastChannels fills them in where it can; otherwise type them yourself. It's a live browser you
+        Click your TV provider in the window below, then sign in. If its username and password are saved under
+        Settings → TV Everywhere, FastChannels fills them in where it can; otherwise type them yourself. It's a live browser you
         control: clicks and typing go straight to it.
       </p>
       <p id="tve-browser-login-status" style="margin-bottom:0.75rem;">Launching browser…</p>
@@ -7428,7 +7428,9 @@
         })).join('');
       const settingsLink = '<a href="/admin/settings#settings-card-tve">Settings → TV Everywhere</a>';
       const sharedNote = info.shared_provider
-        ? `Uses the TV provider saved under ${settingsLink} (${escapeHtml(info.shared_provider)}), and signs in there.`
+        ? (browserFamily
+          ? `Uses the TV provider and login saved under ${settingsLink} (${escapeHtml(info.shared_provider)}). A browser opens right here to sign in.`
+          : `Uses the TV provider saved under ${settingsLink} (${escapeHtml(info.shared_provider)}), and signs in there.`)
         : `No TV provider is saved under ${settingsLink} yet. Add one there, or use a different sign-in here.`;
       return `
         <div class="config-title">TV Provider Sign-In</div>
@@ -7442,7 +7444,10 @@
               <option value="shared" ${separate ? '' : 'selected'}>Shared TV provider (Settings → TV Everywhere)</option>
               <option value="separate" ${separate ? 'selected' : ''}>A different sign-in, just for this source</option>
             </select>
-            <div class="help" id="tve-signin-${sourceId}-shared-note" ${separate ? 'style="display:none"' : ''}>${sharedNote}</div>
+            <div class="help" id="tve-signin-${sourceId}-shared-note" ${separate ? 'style="display:none"' : ''}>${sharedNote}
+              ${browserFamily && info.shared_provider
+                ? `<div style="margin-top:0.5rem"><button class="btn btn-run" type="button" onclick="tveSigninByBrowser(${sourceId}, '${escapeHtml(browserFamily)}')"
+                    title="Open a browser here to sign in to your TV provider">Sign in with a browser</button></div>` : ''}</div>
           </div>
         </div>
         <div class="subfields" id="tve-signin-${sourceId}-separate" ${separate ? '' : 'style="display:none"'}>
@@ -7529,6 +7534,7 @@
         document.getElementById(`tve-signin-${sourceId}`).innerHTML = renderTveSigninConfig(sourceId, data);
         const after = document.getElementById(`tve-signin-${sourceId}-status`);
         after.textContent = !data.signin_changed ? '✓ Saved'
+          : data.browser_login ? '✓ Saved — now sign in with a browser'
           : (data.mode === 'separate' ? '✓ Saved — now sign in on your phone'
             : '✓ Saved — now using the shared TV provider; sign in again under Settings → TV Everywhere if it doesn\'t play');
         after.className = 'config-status ok';
