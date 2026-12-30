@@ -88,11 +88,36 @@
     .pager a { color: var(--accent); }
     @media (max-width: 700px) { nav { padding: 0.5rem 1rem; gap: 0.75rem; } nav .version { margin-left: 0; width: 100%; order: 99; } .page { padding: 1.25rem 1rem 2rem; }
       .map th.who { min-width: 110px; max-width: 120px; } }
+    /* Print view: every matching station, sized so all the sources fit across the page. */
+    @page { size: landscape; margin: 8mm; }
+    html:has(.print) { background: #fff; color-scheme: light; }
+    .print { background: #fff; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .print .page { padding: 1rem; }
+    .print h1.title { font-size: 1.2rem; }
+    .print .legend, .print .pager { color: #000; }
+    .print .legend, .print .pager { font-size: 0.7rem; }
+    .print .wrap { overflow: visible; max-height: none; border: 0; }
+    .print .map { table-layout: fixed; width: 100%; }
+    .print .map th.who { position: static; width: 150px; min-width: 0; max-width: none; font-size: 0.55rem; padding: 0 0.3rem 0 0; }
+    .print .map thead th { position: static; }
+    .print .map th, .print .map td { background: #fff; color: #000; }
+    .print .map th.src { width: auto; height: 150px; }
+    .print .map th.src span { max-height: 145px; font-size: 0.55rem; }
+    /* Flat colors: shadows and transparency make the printed file enormous. */
+    .print .sq { border-radius: 0; }
+    .print .sq.best { box-shadow: none; border: 1px solid #a16207; }
+    .print .sq.off { opacity: 1; color: #777; }
+    .print .sq.ok.off { background: #c3f3d3; } .print .sq.info.off { background: #bde7fd; }
+    .print .sq.warn.off { background: #fdeabd; } .print .sq.bad.off { background: #fcd4d4; }
+    .print .map tr { break-inside: avoid; }
+    .print .map td { border-bottom: 1px solid #ddd; }
+    .print .map tbody .sq { display: block; width: 100%; min-width: 0; max-width: none; height: 12px; font-size: 5px; letter-spacing: -0.2px; line-height: 11px; overflow: hidden; }
+    @media print { .noprint { display: none; } .print .page { padding: 0; } }
   </style>
   {% include 'admin/_theme_head.html' %}
 </head>
-<body>
-  {% include 'admin/_nav.html' %}
+<body{% if print_view %} class="print"{% endif %}>
+  {% if not print_view %}{% include 'admin/_nav.html' %}{% endif %}
   {% macro select(name, label, options) -%}
   <label>{{ label }}
     <select name="{{ name }}">
@@ -102,7 +127,10 @@
   {%- endmacro %}
 
   <div class="page">
-    <h1 class="title">Station Availability <span class="beta">Beta</span></h1>
+    <h1 class="title">Station Availability{% if not print_view %} <span class="beta">Beta</span>{% endif %}</h1>
+    {% if print_view %}
+    <p class="legend noprint"><button type="button" onclick="window.print()">Print</button> <a href="?{{ base_qs }}">Back to the report</a></p>
+    {% else %}
     <p class="subtitle">Which sources carry each station, from data already stored.</p>
     <details>
       <summary>How to read this</summary>
@@ -185,12 +213,18 @@
       </table>
     </details>
 
+    {% endif %}
+
     {% macro pager() %}
     <div class="pager">
       <span>{{ total }} station{{ '' if total == 1 else 's' }}</span>
+      {% if not print_view %}
       {% if page > 1 %}<a href="?{{ base_qs }}&page={{ page - 1 }}">Previous</a>{% endif %}
       <span>Page {{ page }} of {{ pages }}</span>
       {% if page < pages %}<a href="?{{ base_qs }}&page={{ page + 1 }}">Next</a>{% endif %}
+      {% if total %}<a href="?{{ base_qs }}&view=csv" title="Every station that matches your filters, for Excel or any spreadsheet">Download CSV</a>
+      <a href="?{{ base_qs }}&view=print" target="_blank" title="Every station that matches your filters, on one page">Print</a>{% endif %}
+      {% endif %}
     </div>
     {% endmacro %}
     {% macro square(tone, working, enabled=true, best=false, mark='') -%}
@@ -204,19 +238,28 @@
       <span>{{ square('ok', true, false) }} Disabled by you</span>
       <span>{{ square('ok', true, true, true, '1080') }} Best known resolution</span>
     </div>
-    {% if picked %}<p class="muted legend">{% if picked|length == 1 %}Showing stations on one source, listed first.{% else %}Comparing your chosen sources.{% endif %} <a href="?{{ unpicked_qs }}">Show all sources</a></p>{% endif %}
+    {% if picked and not print_view %}<p class="muted legend">{% if picked|length == 1 %}Showing stations on one source, listed first.{% else %}Comparing your chosen sources.{% endif %} <a href="?{{ unpicked_qs }}">Show all sources</a></p>{% endif %}
     {{ pager() }}
 
     {% if grid %}
     <div class="wrap">
-      <table class="map">
+      <table class="map"{% if print_view %} style="max-width: {{ 150 + 60 * columns|length }}px"{% endif %}>
         <thead>
-          <tr><th class="who">Station</th>{% for c in columns %}<th class="src"><a href="?{{ unpicked_qs }}&cols={{ c|urlencode }}" title="Show stations on {{ source_labels[c] }}"{% if c in picked %} class="picked"{% endif %}><span>{{ source_labels[c] }}</span></a></th>{% endfor %}</tr>
+          <tr><th class="who">Station</th>{% for c in columns %}<th class="src">{% if print_view %}<span>{{ source_labels[c] }}</span>{% else %}<a href="?{{ unpicked_qs }}&cols={{ c|urlencode }}" title="Show stations on {{ source_labels[c] }}"{% if c in picked %} class="picked"{% endif %}><span>{{ source_labels[c] }}</span></a>{% endif %}</th>{% endfor %}</tr>
         </thead>
         <tbody>
           {% for row in grid %}
           <tr>
             <th scope="row" class="who" title="{{ row.name }}{% if row.other_names %} - also named {{ row.other_names|join(', ') }}{% endif %}">{{ row.name }}{% if row.hidden %} <span class="muted" title="Also on {{ row.hidden|join(', ') }}">+{{ row.hidden|length }}</span>{% endif %}</th>
+            {% if print_view %}
+            {#- Runs of empty cells become one: tens of thousands of them make printing crawl. #}
+            {%- set gap = namespace(n=0) %}
+            {%- for c in columns %}{% set copies = row.cells.get(c) %}
+            {%- if copies %}{% set top = copies[0] %}
+            {%- if gap.n %}<td colspan="{{ gap.n }}"></td>{% set gap.n = 0 %}{% endif %}<td>{{ square(top.tone, top.working, top.enabled, top.best, top.mark) }}</td>
+            {%- else %}{% set gap.n = gap.n + 1 %}{% endif %}
+            {%- endfor %}{% if gap.n %}<td colspan="{{ gap.n }}"></td>{% endif %}
+            {% else %}
             {% for c in columns %}
             <td>
               {%- set copies = row.cells.get(c) %}
@@ -228,15 +271,19 @@
               {%- else %}<span class="sq none"></span>{% endif -%}
             </td>
             {% endfor %}
+            {% endif %}
           </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
-    {{ pager() }}
+    {% if not print_view %}{{ pager() }}{% endif %}
     {% else %}
     <p class="muted">No stations match.</p>
     {% endif %}
+    {% if print_view %}
+    <script>window.addEventListener('load', function () { window.print(); });</script>
+    {% else %}
     <div id="detail" hidden></div>
     <script>
       (function () {
@@ -262,7 +309,11 @@
         document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') box.hidden = true; });
       })();
     </script>
+    {% endif %}
   </div>
+  {% if not print_view %}
+  <script src="{{ url_for('static', filename='js/admin_theme.js') }}"></script>
   {% include 'admin/_update_modal.html' %}
+  {% endif %}
 </body>
 </html>

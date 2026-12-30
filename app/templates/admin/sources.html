@@ -230,6 +230,8 @@
     /* Source cell content */
     .source-name-wrap { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; margin-bottom: 0.2rem; }
     .source-name { font-size: 0.95rem; font-weight: 600; }
+    .source-networks { font-size: 0.72rem; color: var(--text-muted); margin: 0.05rem 0 0.15rem; line-height: 1.3; }
+    .dash-row.disabled .source-networks { font-size: 0.68rem; }
     .err-pip { color: var(--danger); font-size: 0.82rem; cursor: default; }
     .source-meta {
       font-size: 0.76rem; color: var(--text-muted);
@@ -372,6 +374,11 @@
       color: var(--success-soft);
       border-color: color-mix(in srgb, var(--success-fill) 28%, transparent);
     }
+    .config-badge.new {
+      background: color-mix(in srgb, var(--accent) 16%, transparent);
+      color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    }
+    button.config-badge.new { cursor: pointer; font-family: inherit; }
     .config-badge.anon { background: var(--surface); color: var(--text-muted); border-color: var(--border); }
     .config-badge.auto {
       background: color-mix(in srgb, var(--bg) 45%, transparent);
@@ -1310,6 +1317,12 @@
                   {% if beta_sources.get(source.name) %}
                     <span class="config-badge beta" title="Newly built and not yet confirmed working by users">Beta</span>
                   {% endif %}
+                  {% set _new_nets = new_network_counts.get(source.id, 0) %}
+                  {% if _new_nets %}
+                    <button type="button" class="config-badge new" id="new-networks-{{ source.id }}"
+                            title="Added in an update and off until you tick them. Open the list to pick."
+                            onclick="toggleConfigPanel({{ source.id }})">{{ _new_nets }} new network{{ '' if _new_nets == 1 else 's' }}</button>
+                  {% endif %}
                   {% if under_development.get(source.name) %}
                     <span class="config-badge development" title="This source is under development and disabled by default">Under development</span>
                   {% endif %}
@@ -1333,6 +1346,8 @@
                 {# Off rows collapse to this one quiet note (CSS, so the toggle can flip it live). #}
                 <span class="off-note"{% if source.last_scraped_at and not is_custom %} title="Last scraped {{ source.last_scraped_at | localtime }}"{% endif %}>Off{% if source.last_scraped_at and not is_custom %} · last on {{ source.last_scraped_at.strftime('%b ') ~ source.last_scraped_at.day }}{% endif %}</span>
               </div>
+              {% set _net_hint = network_hints.get(source.name) %}
+              {% if _net_hint %}<div class="source-networks" title="Channels this source provides">{{ _net_hint }}</div>{% endif %}
               <div class="row-health">
                 {% if status %}
                 <span class="health-line health-{{ status.state }}" title="{{ status.title }}">
@@ -1634,6 +1649,25 @@
            style="max-width:100%;width:1280px;border:1px solid var(--border);border-radius:4px;cursor:text;outline-offset:2px;background:#111;user-select:none;">
       <div class="modal-actions">
         <button class="btn btn-cancel" type="button" onclick="_closeSlingLoginModal(true)">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TVE source interactive browser sign-in (Discovery, …) -->
+  <div class="modal-overlay" id="tve-browser-login-modal" onclick="closeTveBrowserLogin(event)">
+    <div class="modal" onclick="event.stopPropagation()" style="max-width:1340px;">
+      <h2>Sign in to your TV provider</h2>
+      <p style="margin:0 0 0.6rem;color:var(--muted);font-size:0.92em;">
+        Sign in right in the window below — click your TV provider, then type your login and submit.
+        It's a live browser you control; clicks and typing go straight to it. We can't sign in for you.
+      </p>
+      <p id="tve-browser-login-status" style="margin-bottom:0.75rem;">Launching browser…</p>
+      <img id="tve-browser-login-frame" alt="TV provider sign-in" tabindex="0" draggable="false"
+           onmousedown="tblFrameMousedown(event)" onkeydown="tblFrameKeydown(event)"
+           onmousemove="tblFrameMousemove(event)" ondragstart="return false;"
+           style="max-width:100%;width:1280px;border:1px solid var(--border);border-radius:4px;cursor:text;outline-offset:2px;background:#111;user-select:none;">
+      <div class="modal-actions">
+        <button class="btn btn-cancel" type="button" onclick="_closeTveBrowserLogin(true)">Cancel</button>
       </div>
     </div>
   </div>
@@ -3169,6 +3203,25 @@
       { code: 'in', label: 'India' },
       { code: 'at', label: 'Austria' },
       { code: 'ch', label: 'Switzerland' },
+      { code: 'au', label: 'Australia' },
+      { code: 'nz', label: 'New Zealand' },
+      { code: 'ie', label: 'Ireland' },
+      { code: 'be', label: 'Belgium' },
+      { code: 'nl', label: 'Netherlands' },
+      { code: 'lu', label: 'Luxembourg' },
+      { code: 'dk', label: 'Denmark' },
+      { code: 'fi', label: 'Finland' },
+      { code: 'no', label: 'Norway' },
+      { code: 'se', label: 'Sweden' },
+      { code: 'pt', label: 'Portugal' },
+      { code: 'br', label: 'Brazil' },
+      { code: 'mx', label: 'Mexico' },
+      { code: 'ph', label: 'Philippines' },
+      { code: 'sg', label: 'Singapore' },
+      { code: 'th', label: 'Thailand' },
+      { code: 'ae', label: 'United Arab Emirates' },
+      { code: 'eg', label: 'Egypt' },
+      { code: 'sa', label: 'Saudi Arabia' },
     ];
 
     // sourceId -> Set of "station_id:profile" keys already added, so search results
@@ -4294,16 +4347,12 @@
       // subscription and skip the TV provider step.
       const methodField = (schema || []).find(f => f.key === 'sign_in_method');
       const subscriber = !!methodField && values.sign_in_method === 'subscription';
-      const methodSelect = methodField ? `
-        <div class="field field-full" style="margin:.75rem 0">
-          <label for="cfg-${sourceId}-sign_in_method">${escapeHtml(methodField.label)}</label>
-          <select id="cfg-${sourceId}-sign_in_method" data-key="sign_in_method"
-                  onchange="viewliftSetMethod(${sourceId}, this.value)">
-            ${methodField.options.map(o => `<option value="${escapeHtml(String(o.value))}"${(values.sign_in_method || 'tve') === o.value ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
-          </select>
-          <div class="help">${escapeHtml(methodField.help_text || '')}</div>
-          <span class="config-status" id="config-status-${sourceId}"></span>
-        </div>` : '';
+      const methodSelect = methodField
+        ? `<div style="margin:.75rem 0">
+             ${signInMethodCards(sourceId, methodField, values.sign_in_method, 'viewliftSetMethod')}
+             <span class="config-status" id="config-status-${sourceId}"></span>
+           </div>`
+        : '';
       const intro = subscriber
         ? `Sign in to the ${brand} account your subscription is under. ${brand} emails you a code. There is no password.`
         : byCode
@@ -4344,7 +4393,7 @@
     }
 
     function viewliftSetMethod(sourceId, method) {
-      toggleTveSigninForMethod(sourceId, method);
+      pickSignInMethod(sourceId, method);
       saveSourceConfig(sourceId);
     }
 
@@ -7126,6 +7175,127 @@
       _slingLoginSendInput({ type: 'key', key: event.key });
     }
 
+    // ── TVE source browser sign-in (Discovery, …) ───────────────────────────
+    // A separate per-source TV-provider sign-in that opens a browser right here
+    // (relay), used where there's no phone link. Endpoints are the shared MVPD
+    // relay under /settings/tve/<family>/browser-login/*; the login job saves
+    // the session on the source. Mirrors the Sling relay.
+    let _tblSourceId = null, _tblFamily = null, _tblName = '', _tblTimer = null,
+        _tblDone = false, _tblDragging = false, _tblLastMove = 0;
+
+    async function tveSigninByBrowser(sourceId, family) {
+      // Save the provider choice first, so the login knows which provider to use.
+      const saved = await saveTveSignin(sourceId);
+      if (!saved) return;
+      openTveBrowserLogin(sourceId, family, getSourceName(sourceId));
+    }
+
+    function openTveBrowserLogin(sourceId, family, sourceName) {
+      _tblSourceId = sourceId; _tblFamily = family; _tblName = sourceName; _tblDone = false;
+      if (_tblTimer) { clearTimeout(_tblTimer); _tblTimer = null; }
+      const modal = document.getElementById('tve-browser-login-modal');
+      const frame = document.getElementById('tve-browser-login-frame');
+      const status = document.getElementById('tve-browser-login-status');
+      frame.removeAttribute('src');
+      frame.style.visibility = 'hidden';
+      status.className = '';
+      status.textContent = 'Launching browser…';
+      modal.classList.add('open');
+      fetch(`/api/settings/tve/${family}/browser-login/start`, { method: 'POST' })
+        .then(r => r.json())
+        .then(d => {
+          if (d && d.error) { status.className = 'error'; status.textContent = '✗ ' + d.error; _tblDone = true; }
+        })
+        .catch(() => {})
+        .finally(() => { if (!_tblDone) _pollTveBrowserLogin(); });
+    }
+
+    function closeTveBrowserLogin(event) {
+      if (event && event.target !== document.getElementById('tve-browser-login-modal')) return;
+      _closeTveBrowserLogin(true);
+    }
+
+    function _closeTveBrowserLogin(cancel) {
+      document.getElementById('tve-browser-login-modal').classList.remove('open');
+      if (_tblTimer) { clearTimeout(_tblTimer); _tblTimer = null; }
+      const family = _tblFamily;
+      _tblSourceId = null; _tblFamily = null;
+      if (cancel && !_tblDone && family) {
+        fetch(`/api/settings/tve/${family}/browser-login/stop`, { method: 'POST' }).catch(() => {});
+      }
+    }
+
+    async function _pollTveBrowserLogin() {
+      if (!_tblSourceId) return;
+      const sourceId = _tblSourceId, family = _tblFamily;
+      try {
+        const r = await fetch(`/api/settings/tve/${family}/browser-login/state`);
+        const d = await r.json();
+        if (_tblSourceId !== sourceId) return;  // modal closed/reopened mid-poll
+        const status = document.getElementById('tve-browser-login-status');
+        const frame = document.getElementById('tve-browser-login-frame');
+        if (d.screenshot) { frame.src = `data:image/jpeg;base64,${d.screenshot}`; frame.style.visibility = 'visible'; }
+        if (d.state === 'success') {
+          _tblDone = true;
+          status.className = 'success';
+          status.textContent = '✓ Signed in.';
+          setTimeout(() => { _closeTveBrowserLogin(false); loadSourceConfig(sourceId, _tblName || getSourceName(sourceId)); }, 1800);
+          return;
+        }
+        if (d.state === 'error' || d.state === 'stopped') {
+          _tblDone = true;
+          status.className = d.state === 'error' ? 'error' : '';
+          status.textContent = (d.state === 'error' ? '✗ ' : '') + (d.message || 'Sign-in stopped.');
+          return;  // leave open; user closes manually
+        }
+        status.className = '';
+        status.textContent = d.message || 'Signing in…';
+      } catch (e) { /* transient — keep polling */ }
+      _tblTimer = setTimeout(_pollTveBrowserLogin, 400);
+    }
+
+    function _tblScale(frame) {
+      const rect = frame.getBoundingClientRect();
+      return { x: (frame.naturalWidth || rect.width) / rect.width, y: (frame.naturalHeight || rect.height) / rect.height, rect };
+    }
+    function _tblSend(payload) {
+      if (!_tblFamily) return;
+      fetch(`/api/settings/tve/${_tblFamily}/browser-login/input`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      }).catch(() => {});
+    }
+    function tblFrameMousedown(event) {
+      if (!_tblSourceId) return;
+      const frame = event.currentTarget; frame.focus(); _tblDragging = true;
+      const { x: sx, y: sy, rect } = _tblScale(frame);
+      _tblSend({ type: 'mousedown', x: (event.clientX - rect.left) * sx, y: (event.clientY - rect.top) * sy });
+    }
+    document.addEventListener('mouseup', function (event) {
+      if (!_tblDragging) return;
+      _tblDragging = false;
+      const frame = document.getElementById('tve-browser-login-frame');
+      if (!frame) return;
+      const { x: sx, y: sy, rect } = _tblScale(frame);
+      _tblSend({ type: 'mouseup', x: (event.clientX - rect.left) * sx, y: (event.clientY - rect.top) * sy });
+    });
+    function tblFrameMousemove(event) {
+      if (!_tblSourceId) return;
+      const now = performance.now();
+      if (now - _tblLastMove < 60) return;  // throttle to ~16/s
+      _tblLastMove = now;
+      const frame = event.currentTarget;
+      const { x: sx, y: sy, rect } = _tblScale(frame);
+      _tblSend({ type: 'mousemove', x: (event.clientX - rect.left) * sx, y: (event.clientY - rect.top) * sy });
+    }
+    function tblFrameKeydown(event) {
+      if (!_tblSourceId) return;
+      event.preventDefault();
+      _tblSend({ type: 'key', key: event.key });
+    }
+    window.addEventListener('pagehide', () => {
+      if (_tblFamily && !_tblDone) navigator.sendBeacon(`/api/settings/tve/${_tblFamily}/browser-login/stop`);
+    });
+
     // ── TVE source: shared or separate TV provider sign-in ──────────────────
     // cfg.tve_signin is only sent for sources that can sign in with their own
     // TV provider login instead of the one under Settings → TV Everywhere. A
@@ -7178,7 +7348,7 @@
         if (n.family && !n.unsupported && sourceId != null) {
           if (signedIn) {
             out = `<button type="button" class="tve-st-out" title="Open the sign-in options below" onclick="tveSigninToggle(${sourceId})">Re-sign in</button>`
-              + `<button type="button" class="tve-st-out" title="Forget this network's saved sign-in. The TV provider choice stays." onclick="tveSigninSignOut(${sourceId}, '${n.family}', ${n.requestor_id ? `'${n.requestor_id}'` : 'null'}, '${escapeHtml(_tveSigninShortLabel(n.label)).replace(/'/g, "\\'")}')">Sign out</button>`;
+              + `<button type="button" class="tve-st-out" title="Forget this network's saved sign-in. The TV provider choice stays." onclick="tveSigninSignOut(${sourceId}, '${n.family}', ${n.requestor_id ? `'${n.requestor_id}'` : 'null'}, '${escapeHtml(_tveSigninShortLabel(n.label)).replace(/'/g, "\\'")}', ${info.browser_login ? 'true' : 'false'})">Sign out</button>`;
           } else {
             out = `<button type="button" class="btn btn-run tve-st-in" onclick="tveSigninToggle(${sourceId})">Sign in</button>`;
           }
@@ -7202,15 +7372,30 @@
       else _tveSigninOpen.delete(sourceId);
     }
 
-    async function tveSigninSignOut(sourceId, family, requestorId, label) {
+    async function tveSigninSignOut(sourceId, family, requestorId, label, usesBrowser) {
       if (!confirm(`Sign out of ${label}? Its saved sign-in is forgotten. The TV provider choice stays, and no other network is affected.`)) return;
+      // Opt-in: a browser sign-in remembers you, so re-signin is normally one
+      // click. Offer to also forget the browser when you need a truly fresh
+      // login (different account, or a stale session). Default is to keep it
+      // (Cancel). The profile is shared, so this affects all TV-provider logins.
+      let forgetBrowser = false;
+      if (usesBrowser) {
+        forgetBrowser = confirm(
+          `Also forget the saved browser login?\n\n` +
+          `Leave this (Cancel) for a normal sign-out — the browser remembers you, so signing back in is one click.\n\n` +
+          `Choose OK only if you want the next sign-in to start completely fresh (e.g. switching accounts, or a stuck session). ` +
+          `This signs the browser out of ALL TV-provider logins; their saved sign-ins stay, they just re-prompt next time.`);
+      }
       try {
         const r = await fetch('/api/settings/tve/signout', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ family, requestor_id: requestorId }),
+          body: JSON.stringify({ family, requestor_id: requestorId, forget_browser: forgetBrowser }),
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) { alert(d.error || 'Could not sign out.'); return; }
+        if (forgetBrowser && d.browser_forgotten) {
+          alert('Signed out and the saved browser login was forgotten. The next sign-in will start fresh.');
+        }
         const info = await (await fetch(`/api/sources/${sourceId}/tve-signin`)).json();
         const state = document.getElementById(`tve-signin-${sourceId}-state`);
         if (state) state.innerHTML = _tveSigninStatusHtml(info, sourceId);
@@ -7227,6 +7412,7 @@
 
     function renderTveSigninConfig(sourceId, info) {
       const separate = info.mode === 'separate';
+      const browserFamily = info.browser_login;   // set: sign-in opens a browser here, not a phone link
       const several = (info.networks || []).length > 1;
       // Nothing to sign in through yet: the options are the only way forward.
       const needsSetup = !(info.networks || []).length || (separate ? !info.provider_id : !info.shared_provider);
@@ -7261,12 +7447,17 @@
               <input type="text" placeholder="Search TV providers" autocomplete="off" style="margin-bottom:0.35rem"
                      oninput="tveSigninFilterProviders(${sourceId}, this.value)">
               <select id="tve-signin-${sourceId}-provider">${providerOpts}</select>
-              <div class="help">You sign in on your phone or computer with a link — no username or password is stored here.${several ? ' This source has several networks; each gets its own link, one after another.' : ''}</div>
+              <div class="help">${browserFamily
+                ? 'A browser opens right here — pick your TV provider and sign in. Only the sign-in itself is kept, no username or password.'
+                : `You sign in on your phone or computer with a link — no username or password is stored here.${several ? ' This source has several networks; each gets its own link, one after another.' : ''}`}</div>
             </div>
           </div>
           <div style="margin-top:0.5rem">
-            <button class="btn btn-run" type="button" id="tve-signin-${sourceId}-start" onclick="tveSigninByPhone(${sourceId})"
-                    title="Get a link and QR code to sign in on your own phone or computer">Sign in on my phone</button>
+            ${browserFamily
+              ? `<button class="btn btn-run" type="button" id="tve-signin-${sourceId}-start" onclick="tveSigninByBrowser(${sourceId}, '${escapeHtml(browserFamily)}')"
+                    title="Open a browser here to sign in to your TV provider">Sign in with a browser</button>`
+              : `<button class="btn btn-run" type="button" id="tve-signin-${sourceId}-start" onclick="tveSigninByPhone(${sourceId})"
+                    title="Get a link and QR code to sign in on your own phone or computer">Sign in on my phone</button>`}
           </div>
           <div id="tve-signin-${sourceId}-link" style="display:none;margin-top:0.75rem;padding:0.8rem 0.9rem;border:1px solid var(--border);border-radius:6px">
             <div id="tve-signin-${sourceId}-link-status" style="margin-bottom:0.5rem">Getting a sign-in link…</div>
@@ -7499,6 +7690,48 @@
           .btn-danger-soft { color:var(--danger); }
         </style>`;
 
+    // Shared two-card "how do you get it?" picker — the Tennis Channel / DAZN /
+    // Discovery UX, for any source whose sign_in_method is a plain
+    // direct-subscription-or-TV-provider choice (beIN, SportsNet Pittsburgh, the
+    // ViewLift RSNs). DAZN/Tennis/Discovery keep their own bespoke cards.
+    function _signInCardSub(value) {
+      if (value === 'tve') return 'Cable, satellite or streaming TV.';
+      if (value === 'subscription') return 'Your own account \u2014 no TV provider needed.';
+      return '';
+    }
+    // methodField = the sign_in_method ConfigField (label, help_text, two
+    // options); onclick = name of the handler to call with (sourceId, value).
+    function signInMethodCards(sourceId, methodField, currentValue, onclick) {
+      const cur = String(currentValue || methodField.default || 'tve');
+      const cards = (methodField.options || []).map(o => {
+        const v = String(o.value);
+        return `
+          <button type="button" class="dz-choice-card${cur === v ? ' on' : ''}"
+                  data-method="${escapeHtml(v)}" onclick="${onclick}(${sourceId}, '${escapeHtml(v)}')">
+            <span><b>${escapeHtml(o.label)}</b><span class="dz-sub">${escapeHtml(_signInCardSub(v))}</span></span>
+          </button>`;
+      }).join('');
+      return `
+        ${DZ_CHOICE_CSS}
+        <div class="field field-full">
+          <label>${escapeHtml(methodField.label)}</label>
+          <div class="dz-choice">${cards}</div>
+          ${methodField.help_text ? `<div class="help">${escapeHtml(methodField.help_text)}</div>` : ''}
+          <input type="hidden" id="cfg-${sourceId}-sign_in_method" data-key="sign_in_method" value="${escapeHtml(cur)}">
+        </div>`;
+    }
+    // Universal card pick: set the hidden value, light the chosen card, and
+    // show/hide the TV-provider section and any direct-only fields. Does not
+    // save on its own (the Save button persists it) — matching the plain-select
+    // behaviour it replaces. renderViewLiftConfig wraps this to also save.
+    function pickSignInMethod(sourceId, value) {
+      const hidden = document.getElementById(`cfg-${sourceId}-sign_in_method`);
+      if (hidden) hidden.value = value;
+      document.querySelectorAll(`#source-config-${sourceId} .dz-choice-card`).forEach(c =>
+        c.classList.toggle('on', c.dataset.method === value));
+      toggleTveSigninForMethod(sourceId, value);
+    }
+
     // ── DAZN: pick how you get it, then sign in that way ─────────────────────
     function renderDaznConfig(sourceId, schema, values, cfg) {
       const info = (cfg && cfg.dazn) || {};
@@ -7682,6 +7915,53 @@
 
         <div id="tennis-tve-${sourceId}" style="${direct ? 'display:none' : ''}">${tveSignin}</div>
         <span class="config-status" id="config-status-${sourceId}"></span>`;
+    }
+
+    // Discovery networks (Food Network, HGTV, TLC, ID, …). Same choice-card UX
+    // as Tennis Channel: pick a TV provider or (later) a direct Discovery+
+    // account. The TV-provider branch signs in with a browser right here.
+    function renderDiscoveryConfig(sourceId, values, cfg) {
+      const direct = values.sign_in_method === 'subscription';
+      const tveSignin = cfg && cfg.tve_signin ? renderTveSigninSection(sourceId, cfg.tve_signin) : '';
+      const choice = (value, name, about) => `
+        <button type="button" class="dz-choice-card${(direct ? 'subscription' : 'tve') === value ? ' on' : ''}"
+                data-method="${value}" onclick="discoverySetMethod(${sourceId}, '${value}')">
+          <span><b>${name}</b><span class="dz-sub">${about}</span></span>
+        </button>`;
+      return `
+        ${DZ_CHOICE_CSS}
+        <div class="config-title">Discovery TVE Settings</div>
+        <div class="config-note">Food Network, HGTV, Discovery, TLC, ID, Animal Planet and the rest of the Discovery
+          networks. These are DRM (Widevine) streams, so they play only through a
+          <a href="/admin/bridge">DRM bridge</a> (FastChannels Player or PrismCast).</div>
+        <div class="dz-choice">
+          ${choice('tve', 'My TV provider', 'Discovery networks through cable, satellite or a streaming TV package.')}
+          ${choice('subscription', 'Direct with Discovery+', 'A Discovery+ account. Note: Discovery+ is on-demand, not these live networks.')}
+        </div>
+        <input type="hidden" id="cfg-${sourceId}-sign_in_method" data-key="sign_in_method" value="${direct ? 'subscription' : 'tve'}">
+
+        <div id="discovery-direct-${sourceId}" style="${direct ? '' : 'display:none'}">
+          <div class="signin-box" style="margin-top:0">
+            <div class="dz-status warn" role="status"><span class="dz-dot"></span><div>
+              <b>Discovery+ doesn't carry these networks live</b>
+              <div class="dz-sub">A Discovery+ subscription is on-demand plus Discovery+'s own single-show channels
+                (Gold Rush, House Hunters, Ghost Adventures…) — it doesn't provide Food Network, HGTV, Discovery, TLC
+                and the rest as live channels. Choose "My TV provider" above for the live networks.</div>
+            </div></div>
+          </div>
+        </div>
+
+        <div id="discovery-tve-${sourceId}" style="${direct ? 'display:none' : ''}">${tveSignin}</div>
+        <span class="config-status" id="config-status-${sourceId}"></span>`;
+    }
+
+    function discoverySetMethod(sourceId, method) {
+      document.getElementById(`cfg-${sourceId}-sign_in_method`).value = method;
+      document.querySelectorAll(`#source-config-${sourceId} .dz-choice-card`).forEach(c =>
+        c.classList.toggle('on', c.dataset.method === method));
+      document.getElementById(`discovery-direct-${sourceId}`).style.display = method === 'subscription' ? '' : 'none';
+      document.getElementById(`discovery-tve-${sourceId}`).style.display = method === 'subscription' ? 'none' : '';
+      saveSourceConfig(sourceId);
     }
 
     // The status line already says whose sign-in it is.
@@ -7964,12 +8244,22 @@
         return renderDaznConfig(sourceId, schema, values, cfg);
       } else if (sourceName === 'tennis_tve') {
         return renderTennisConfig(sourceId, values, cfg);
+      } else if (sourceName === 'discovery_tve') {
+        return renderDiscoveryConfig(sourceId, values, cfg);
       } else if (sourceName === 'pbs') {
         return renderPbsConfig(sourceId, schema, values);
       }
 
       const renderFieldSet = (fieldSchema) => fieldSchema.map(f => {
         const val = values[f.key] ?? f.default ?? '';
+        // A plain direct-or-TV-provider choice gets the Tennis-style card picker
+        // (beIN, SportsNet Pittsburgh). pickSignInMethod toggles the TV-provider
+        // section (if any) and the direct-only fields; both are null-safe, so no
+        // tve_signin block is required (beIN's provider path is a phone link).
+        if (f.key === 'sign_in_method' && f.field_type === 'select'
+            && Array.isArray(f.options) && f.options.length === 2) {
+          return signInMethodCards(sourceId, f, String(val), 'pickSignInMethod');
+        }
         const req = f.required ? '<span class="req">*</span>' : '';
         const help = f.help_text ? `<div class="help">${escapeHtml(f.help_text)}</div>` : '';
         const cls = fieldSchema.length === 1 || f.field_type === 'toggle' ? 'field field-full' : 'field';
@@ -7993,14 +8283,16 @@
           // search box and a "Ticked only" view.
           const off = new Set(String(val).split(',').map(v => v.trim()).filter(Boolean));
           const counts = (cfg && cfg.option_counts && cfg.option_counts[f.key]) || {};
+          // Networks added since the user last saved this list (off until ticked).
+          const isNew = new Set((cfg && cfg.new_options && cfg.new_options[f.key]) || []);
           const itemHtml = o => {
             const v = String(o.value);
             const n = counts[v];
             const find = `${o.label} ${o.title || ''} ${o.group || ''}`.toLowerCase();
             return `
-              <label class="config-checklist-item" data-find="${escapeHtml(find)}"${o.title ? ` title="${escapeHtml(o.title)}"` : ''}>
+              <label class="config-checklist-item" data-find="${escapeHtml(find)}"${isNew.has(v) ? ' data-new="true"' : ''}${o.title ? ` title="${escapeHtml(o.title)}"` : ''}>
                 <input type="checkbox" data-key="${f.key}" data-checklist="true" value="${escapeHtml(v)}"${off.has(v) ? '' : ' checked'}>
-                <span>${escapeHtml(o.label)}${n ? ` <span class="config-checklist-count">${n}</span>` : ''}</span>
+                <span>${escapeHtml(o.label)}${n ? ` <span class="config-checklist-count">${n}</span>` : ''}${isNew.has(v) ? ' <span class="config-badge new">New</span>' : ''}</span>
               </label>`;
           };
           let body;
@@ -8029,6 +8321,7 @@
               <div class="config-checklist-tools">
                 <input type="search" placeholder="Find…" aria-label="Find in ${escapeHtml(f.label)}" oninput="checklistRefresh(this)">
                 <label class="config-checklist-item"><input type="checkbox" class="config-checklist-ticked" onchange="checklistRefresh(this)"> Ticked only</label>
+                ${isNew.size ? `<label class="config-checklist-item"><input type="checkbox" class="config-checklist-new" onchange="checklistRefresh(this)"> New only</label>` : ''}
               </div>` : '';
           return `
             <div class="field field-full">
@@ -8169,6 +8462,7 @@
         }
         if (keyFields[0].dataset.checklist === 'true') {
           payload[key] = keyFields.filter(el => !el.checked).map(el => el.value).join(',');
+          if (key === 'disabled_networks') payload.networks_shown = keyFields.map(el => el.value);
           return;
         }
         if (keyFields[0].type === 'checkbox') {
@@ -8205,6 +8499,7 @@
           }
         });
         setTimeout(() => { status.textContent = ''; }, 2500);
+        if (payload.networks_shown) document.getElementById(`new-networks-${sourceId}`)?.remove();
         loadSourceConfig(sourceId, getSourceName(sourceId));
         if (data.auto_enabled) {
           applySourceEnabledState(sourceId, true);
@@ -8267,10 +8562,12 @@
       const ticked = wrap.querySelector('.config-checklist-ticked');
       const q = (search ? search.value : '').trim().toLowerCase();
       const onlyTicked = !!(ticked && ticked.checked);
+      const onlyNew = !!wrap.querySelector('.config-checklist-new:checked');
       let shown = 0;
       wrap.querySelectorAll('label.config-checklist-item[data-find]').forEach(item => {
         const box = item.querySelector('input');
-        const hide = (q && !item.dataset.find.includes(q)) || (onlyTicked && !box.checked);
+        const hide = (q && !item.dataset.find.includes(q)) || (onlyTicked && !box.checked)
+          || (onlyNew && !item.dataset.new);
         item.hidden = !!hide;
         if (!hide) shown++;
       });
@@ -8304,7 +8601,8 @@
         if (field.tagName === 'SELECT' && field.multiple) {
           [...field.options].forEach(opt => { opt.selected = false; });
         } else if (field.dataset.checklist === 'true') {
-          field.checked = true;  // a checklist's default is everything on
+          // A checklist's default is everything on, except what an update added.
+          field.checked = !field.closest('[data-new]');
         } else if (field.type === 'checkbox') {
           field.checked = false;
         } else {

@@ -1137,6 +1137,9 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
         # Adult Swim, Bally Sports Live and Hallmark became Free Networks networks.
         if "channels" in tables and "sources" in tables:
             _fold_into_free_networks(conn)
+            # Networks added after 6.5.0 start out off on installs already using them.
+            from .network_choices import seed_known_networks
+            seed_known_networks(conn)
 
         # Backfill stream_type='dash' for existing Amazon Prime Free channels
         # so the Shaka player is selected in the preview panel without a re-scrape.
@@ -1406,6 +1409,28 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
         # shown as "CBS" now. Only the untouched old label is renamed.
         conn.execute(
             text("UPDATE sources SET display_name = 'CBS' WHERE name = 'cbs_sports' AND display_name = 'CBS Sports'")
+        )
+        # warner_tve is the Turner networks (TNT/TBS/truTV/TCM), separate from
+        # the lifestyle/factual "Discovery TVE" source — the two labels were too
+        # easy to confuse. The channels are now shown as a muted hint under the
+        # name on /admin/sources (ui_networks_hint), so drop the parenthetical
+        # that an earlier release crammed into the name. Only that exact
+        # auto-set label is reverted, so a user's own rename is left alone.
+        conn.execute(
+            text("UPDATE sources SET display_name = 'Warner Bros Discovery TVE' "
+                 "WHERE name = 'warner_tve' AND display_name = 'Warner Bros Discovery TVE (TNT, TBS, truTV, TCM)'")
+        )
+        # Discovery TVE moved to the Bolt backend: its channels' guide_key went
+        # from a network abbreviation (TLC, SCI, IDS) to the stable numeric id
+        # that is already their source_channel_id. Align the stored guide_key so
+        # the first post-upgrade scrape doesn't read the format change as a
+        # content swap and flag all ~15 channels for Gracenote review (their
+        # gracenote_id is unchanged). Exact (new guide_key IS the id) and
+        # idempotent.
+        conn.execute(
+            text("UPDATE channels SET guide_key = source_channel_id "
+                 "WHERE source_id IN (SELECT id FROM sources WHERE name = 'discovery_tve') "
+                 "AND (guide_key IS NULL OR guide_key <> source_channel_id)")
         )
         # Free Events is all temporary event channels; past an hour, moved
         # start times and new games show up late. Its max_scrape_interval is

@@ -75,6 +75,11 @@ _DEFAULT_EPG_CHANNEL = '893'
 _LOGO = f'{SITE}/image/120x120/4bc747a8-93ed-4078-82b9-f2bc83adc28f.png'
 # EPG channel id → our name; the site calls two of them "GraceNote".
 _NAMES = {'893': 'Tennis Channel', '930': 'Tennis Channel 2', '931': 'Pickleball TV'}
+# The site's channel list has no logos, so the free channels use other services' copies.
+_LOGOS = {
+    '930': 'https://images.pluto.tv/channels/681109b688b9d85d0938c6ba/colorLogoPNG_1747434868944.png',
+    '931': 'https://m.media-amazon.com/images/G/01/digital/video/Linear_Clean_Slate/pickleball_tv_us._SL500_FMpng_.png',
+}
 
 # The free feeds, for when the older API's channel list can't be read:
 # EPG channel id → content id.
@@ -122,6 +127,7 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
     source_name = 'tennis_tve'
     added_in = '5.7.0'
     display_name = 'Tennis Channel TVE'
+    ui_networks_hint = 'Tennis Channel, Tennis Channel 2, Pickleball TV'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 720
@@ -197,7 +203,7 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
                 source_channel_id=feed['epg'],
                 name=name,
                 slug='tennis-tve-' + name.lower().replace(' ', '-'),
-                logo_url=_LOGO,
+                logo_url=_LOGOS.get(feed['epg'], _LOGO),
                 stream_url=f'{SCHEME}{feed["epg"]}/{feed["content"]}' + ('?free=1' if feed['free'] else ''),
                 stream_type='dash',
                 category='Sports',

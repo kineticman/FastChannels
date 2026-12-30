@@ -525,6 +525,7 @@ class NbcTveScraper(MvpdCooldownMixin, BaseScraper):
     source_name = 'nbc_tve'
     added_in = '5.0.0'
     display_name = 'NBCUniversal TVE'
+    ui_networks_hint = 'NBC, Bravo, Telemundo, NBC Universo, NBC Sports'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 240

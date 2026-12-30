@@ -130,6 +130,8 @@ _STREAM_CACHE_TTL = 10 * 60
 _BAM_TOKEN_TTL = 4 * 3600
 _ADOBE_TOKEN_MAX_AGE = 5 * 3600     # client tokens last ~6h; the sign-ins 90 days / a year
 _TOKEN_MARGIN = 300
+_REMINT_COOLDOWN = 60
+_STALE_LICENSE_ERRORS = {(401, 'access-token.invalid'), (403, 'playback-rights-context.rejected')}
 _STATION_GRACENOTE_TTL = 7 * 86400
 
 
@@ -140,6 +142,7 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
     source_name = 'disney_tve'
     added_in = '5.7.0'
     display_name = 'Disney TVE'
+    ui_networks_hint = 'ABC, FX, Nat Geo, Freeform, Disney Channel'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 360
@@ -398,6 +401,28 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
         streams[vid] = self._mint(brand, channel_id, free='free=1' in query)
         self._update_cache('disney_streams', streams)
         return streams[vid]['manifest_url']
+
+    def expire_cached_stream(self, vid: str) -> None:
+        """Drop a channel's cached stream and its brand's token, so the next resolve() mints
+        both. The license proxy calls this + resolve() when license_needs_new_stream(): only
+        a tune renews them, and a player that tunes nothing (a saved recording, hours later) is sent
+        the old ones."""
+        streams = dict(self.cache.get('disney_streams') or {})
+        tokens = dict(self.cache.get('disney_bam_tokens') or {})
+        tokens.pop((streams.pop(vid, None) or {}).get('key'), None)
+        self._update_cache('disney_streams', streams)
+        self._update_cache('disney_bam_tokens', tokens)
+
+    @staticmethod
+    def license_needs_new_stream(r: requests.Response, config: dict, channel_id: str) -> bool:
+        """True when a license was refused for something a fresh mint fixes: the BAM token
+        ran out, or the channel's rights context is too old (its token may still be good,
+        renewed by a tune of another channel of the brand). Not for a stream minted within
+        the last minute, so a player that keeps asking can't mint on every request."""
+        if (r.status_code, _error(r).get('code')) not in _STALE_LICENSE_ERRORS:
+            return False
+        entry = (config.get('disney_streams') or {}).get(channel_id) or {}
+        return time.time() - float(entry.get('cached_at') or 0) > _REMINT_COOLDOWN
 
     def _mint(self, brand: str, channel_id: str, free: bool) -> dict:
         key_name, requestor, resource = _BRANDS[brand][:3]

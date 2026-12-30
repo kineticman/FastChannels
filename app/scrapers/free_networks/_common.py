@@ -173,11 +173,13 @@ def chain_ends(rows: list[tuple[datetime, dict]], max_gap_hours: float = 4, fall
 
 def xmltv_programs(channel_id: str, content: bytes) -> list[ProgramData]:
     """ProgramData from an XMLTV document (all its programmes, as one channel).
-    Handles both '20261017175530 +0000' and '2026-10-16T10:00:00.000+0000'
-    start/stop forms."""
+    Handles '20261017175530 +0000', '2026-10-16T10:00:00.000+0000' and epoch
+    seconds as start/stop."""
     import xml.etree.ElementTree as ET
 
     def when(val):
+        if (val or '').isdigit() and len(val) == 10:
+            return datetime.fromtimestamp(int(val), UTC)
         for fmt in ('%Y%m%d%H%M%S %z', '%Y-%m-%dT%H:%M:%S.%f%z', '%Y-%m-%dT%H:%M:%S%z'):
             try:
                 return datetime.strptime(val or '', fmt)

@@ -101,6 +101,7 @@ class UnivisionTVEScraper(MvpdCooldownMixin, BaseScraper):
     source_name = 'univision_tve'
     added_in = '5.7.0'
     display_name = 'Univision TVE'
+    ui_networks_hint = 'Univision, UniMás, Galavisión, TUDN, ViX'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 720

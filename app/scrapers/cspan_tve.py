@@ -132,6 +132,7 @@ class CSpanTVEScraper(MvpdCooldownMixin, BaseScraper):
     source_name = 'cspan_tve'
     added_in = '5.7.0'
     display_name = 'C-SPAN TVE'
+    ui_networks_hint = 'C-SPAN, C-SPAN2, C-SPAN3'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 180  # the guide API only looks ~24-38h ahead

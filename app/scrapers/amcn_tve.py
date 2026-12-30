@@ -414,6 +414,7 @@ class AMCNetworksTVEScraper(MvpdCooldownMixin, BaseScraper):
     added_in = '5.0.0'
     source_aliases = ('amc_tve', 'amcnetworks_tve')
     display_name = 'AMC Networks TVE'
+    ui_networks_hint = 'AMC, BBC America, IFC, WE tv'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 720

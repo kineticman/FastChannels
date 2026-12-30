@@ -143,7 +143,16 @@ def _source_signin_payload(source_name: str) -> dict:
                                  'last_error_message', 'last_error_at', 'unsupported')}
         for row in _source_status_rows(source_name)
     ]
+    # Sources whose TV-provider sign-in runs an interactive browser here (a
+    # relay) rather than a phone link. The value is the browser-login endpoint
+    # family, i.e. /settings/tve/<family>/browser-login/*.
+    info['browser_login'] = _BROWSER_LOGIN_SIGNIN.get(source_name)
     return info
+
+
+# source name -> browser-login endpoint family (its sign-in opens a browser
+# here instead of a phone link).
+_BROWSER_LOGIN_SIGNIN = {'discovery_tve': 'discovery'}
 
 
 def _separate_login_refusal(source_name: str | None):
@@ -162,11 +171,46 @@ def tve_network_status_route():
     return jsonify({'networks': tve_network_status(account)})
 
 
+_MVPD_BROWSER_PROFILE_DIR = '/data/browser_profiles/mvpd_tve'
+
+
+def _forget_mvpd_browser_profile() -> bool:
+    """Remove the shared Camoufox profile that backs the MVPD/Adobe-Pass browser
+    sign-ins (discovery, nbc, fox, amcn, legacy), so the next browser sign-in
+    starts with no remembered session. Shared across those sources by design, so
+    this affects all of them; their saved FastChannels tokens are untouched (a
+    separate concern), they just re-prompt on the next browser sign-in. Mirrors
+    the profile cleanup in tve_reset(). Returns True if a profile was removed."""
+    import shutil
+    removed = False
+    try:
+        if _os.path.isdir(_MVPD_BROWSER_PROFILE_DIR):
+            shutil.rmtree(_MVPD_BROWSER_PROFILE_DIR)
+            removed = True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('[tve] could not remove browser profile dir: %s', exc)
+    try:
+        import redis as _redis
+        r = _redis.from_url(current_app.config['REDIS_URL'])
+        keys = []
+        for pattern in ('mvpd:browser-login:*', 'nbc-mvpd:browser-login:*', 'fox-mvpd:browser-login:*'):
+            keys.extend(r.keys(pattern))
+        if keys:
+            r.delete(*keys)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('[tve] could not flush browser-login redis keys: %s', exc)
+    return removed
+
+
 @tve_bp.route('/settings/tve/signout', methods=['POST'])
 def tve_signout():
     """Sign one network out: forget the saved sign-in (tokens, device identity
     and the cached playback state built on it) but keep the TV provider
-    choice, so signing back in is one click. Other networks are untouched."""
+    choice, so signing back in is one click. Other networks are untouched.
+
+    With forget_browser in the body, also wipe the shared Camoufox browser
+    profile so the next browser sign-in starts cold (see
+    _forget_mvpd_browser_profile)."""
     from ..tve.accounts import tve_account_for
     from ..tve.mvpd_targets import token_cache_key
     from ..tve.status import tve_network_status
@@ -174,6 +218,10 @@ def tve_signout():
     data = request.get_json(silent=True) or {}
     family = (data.get('family') or '').strip()
     requestor_id = (data.get('requestor_id') or '').strip() or None
+    # Opt-in: also wipe the shared Camoufox profile so the next browser sign-in
+    # starts cold (new provider/account, or a session that went stale). Off by
+    # default — normally remembering the browser makes re-signin one click.
+    forget_browser = bool(data.get('forget_browser'))
     row = next((n for n in tve_network_status(shared_tve_account())
                 if n.get('family') == family and (n.get('requestor_id') or None) == requestor_id), None)
     if not row:
@@ -182,6 +230,8 @@ def tve_signout():
     account = tve_account_for(row.get('source'))
     if not source or not account:
         return jsonify({'error': 'Nothing is saved for this network.'}), 404
+
+    browser_forgotten = _forget_mvpd_browser_profile() if forget_browser else False
 
     cfg = dict(account.config or {})
     errors = dict(cfg.get('tve_last_error') or {})
@@ -201,13 +251,15 @@ def tve_signout():
         cfg['tve_last_error'] = errors
         account.config = cfg
         db.session.commit()
-        logger.info('[tve] %s signed out', row.get('label'))
-        return jsonify({'status': 'signed_out', 'label': row.get('label')})
+        logger.info('[tve] %s signed out (browser_forgotten=%s)', row.get('label'), browser_forgotten)
+        return jsonify({'status': 'signed_out', 'label': row.get('label'),
+                        'browser_forgotten': browser_forgotten})
     cfg['tve_last_error'] = errors
     account.config = cfg
     db.session.commit()
-    logger.info('[tve] %s signed out', row.get('label'))
-    return jsonify({'status': 'signed_out', 'label': row.get('label')})
+    logger.info('[tve] %s signed out (browser_forgotten=%s)', row.get('label'), browser_forgotten)
+    return jsonify({'status': 'signed_out', 'label': row.get('label'),
+                    'browser_forgotten': browser_forgotten})
 
 
 # Sources whose auth identity is TVE/Adobe-Pass-tied. Kept as one list so
@@ -559,13 +611,14 @@ def amcn_browser_login_start():
 @tve_bp.route('/settings/tve/discovery/browser-login/start', methods=['POST'])
 def discovery_browser_login_start():
     from .tasks import trigger_discovery_browser_login
+    from ..tve.accounts import tve_account_for
 
-    refusal = _separate_login_refusal('discovery_tve')
-    if refusal:
-        return refusal
-    account = get_or_create_shared_tve_account()
-    if not account.is_enabled:
-        return jsonify({'error': 'Enable and save the TVE account first.'}), 400
+    # Discovery's session is a cookie jar stored on the source config, so the
+    # browser sign-in works the same for a separate per-source login as for the
+    # shared one — the account only supplies which TV provider to pre-select.
+    account = tve_account_for('discovery_tve')
+    if not account or not account.is_enabled:
+        return jsonify({'error': 'Pick a TV provider for Discovery first.'}), 400
     cfg = account.config or {}
     mso_id = (cfg.get('yt_dlp_mso_id') or cfg.get('selected_mso_id') or 'Cox').strip()
     reason = unsupported_network_reason('discovery', mso_id)

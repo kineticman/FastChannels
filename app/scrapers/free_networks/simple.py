@@ -239,4 +239,43 @@ NETWORKS = [
                    logo=_TMS_LOGO.format('124225'), category='Travel', gracenote_id='124225',
                    description='Travel series and documentaries from around the world.'),
     ]),
+    # The rest of the 12-21 sheet's single channels: the stream each site's own
+    # player loads, clear and without its ad macros. Gracenote IDs only where
+    # the station's schedule was seen to match the stream. Checked 2026-12-28.
+    StaticNetwork('familyhandyman', 'At Home with Family Handyman', [
+        NetChannel('ahfh', 'At Home with Family Handyman',
+                   'https://db36c969cded4bd99b9ba474e4f58e44.mediatailor.us-west-2.amazonaws.com/v1/master/'
+                   'ba62fe743df0fe93366eba3a257d792884136c7f/LINEAR-458-ATHOMEWITHFAMILYHANDYMAN-OTTERA_WEB/mt/'
+                   'ottera-web/458/hls/master/playlist.m3u8',
+                   logo=_TMS_LOGO.format('127174'), category='Home & DIY', gracenote_id='127174',
+                   description='Home improvement and DIY shows from Family Handyman.'),
+    ]),
+    StaticNetwork('craftsy', 'CraftsyTV', [
+        NetChannel('craftsytv', 'CraftsyTV',
+                   'https://linear-492.frequency.stream/dist/tnmarketing/492/hls/master/playlist.m3u8',
+                   logo='https://d2culxnxbccemt.cloudfront.net/craft/content/uploads/2023/04/27110026/'
+                        'logo-craftsytv-1920x1080-colored-transparent-e1682611408928.png',
+                   category='Home & DIY', gracenote_id='132607',
+                   description='Sewing, knitting, baking, painting and other crafts.'),
+    ]),
+    StaticNetwork('fubosports', 'Fubo Sports Network', [
+        NetChannel('fsn', 'Fubo Sports Network', 'https://stream-op.sw.fubo.tv/offplatform/fsn/master.m3u8',
+                   logo='https://images.fubo.tv/channel-config-ui/station-logos/on-white/'
+                        'fubosportsnetwork_logo_color_lightbg.png', category='Sports', gracenote_id='106100',
+                   description="Fubo's free sports channel: talk shows, poker, combat sports and more."),
+    ]),
+    StaticNetwork('porchlight', 'Porchlight', [
+        NetChannel('porchlight', 'Porchlight',
+                   'https://3efcda73d9c34128b157a8619547f18c.mediatailor.us-west-2.amazonaws.com/v1/master/'
+                   'ba62fe743df0fe93366eba3a257d792884136c7f/LINEAR-1751-CIRCLE-PORCHLIGHT/mt/porchlight/1751/hls/'
+                   'master/playlist.m3u8',
+                   logo=_TMS_LOGO.format('116338'), category='Westerns', gracenote_id='116338',
+                   description='Classic TV and westerns.'),
+    ]),
+    StaticNetwork('salemnews', 'Salem News Channel', [
+        NetChannel('snc', 'Salem News Channel',
+                   'https://cdn-ue1-prod.tsv2.amagi.tv/linear/amg00732-salemmediagroup-snc-ono/playlist.m3u8',
+                   logo=_TMS_LOGO.format('140284'), category='News', gracenote_id='140284',
+                   description='Conservative news and talk: Hugh Hewitt, Mike Gallagher and more.'),
+    ]),
 ]

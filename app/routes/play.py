@@ -1235,6 +1235,8 @@ def fubo_manifest_proxy(channel_id: str):
         master_url = scraper.resolve(channel.stream_url)
     except StreamDeadError as e:
         logger.error('[fubo-proxy] channel confirmed dead for %s: %s', raw_id[:40], e)
+        if request.args.get('preview') == '1':
+            return _unavailable_response(str(e))
         trigger_channel_auto_disable(channel.id, 'Dead')
         return _gone_response()
     except Exception as e:
@@ -1719,6 +1721,8 @@ def stirr_manifest_proxy(channel_id: str):
         master_url = scraper.resolve(channel.stream_url)
     except StreamDeadError as e:
         logger.error('[stirr-proxy] channel confirmed dead for %s: %s', channel_id, e)
+        if request.args.get('preview') == '1':
+            return _unavailable_response(str(e))
         trigger_channel_auto_disable(channel.id, 'Dead')
         return _gone_response()
     except Exception as e:
@@ -2403,6 +2407,17 @@ def cnn_tve_dash(channel_id: str):
     answers with the manifest body rather than a 302 (cnn_manifest_response)."""
     from urllib.parse import unquote as _unquote
     return play('cnn_tve', _unquote(channel_id))
+
+
+@play_bp.route('/play/discovery_tve/<channel_id>/dash.mpd')
+def discovery_tve_dash(channel_id: str):
+    """Discovery under a .mpd name for FastChannels Player, like tennis_tve_dash.
+    Bolt/Max DASH; on the .m3u8 URL the Player parsed the manifest as HLS and
+    failed (Fire TV 2026-12-30). The manifest carries relative segment URLs and
+    no <BaseURL>, so they resolve against the post-302 CDN URL — the ordinary
+    resolve + 302 is enough (no serve/rewrite needed, unlike hbomax)."""
+    from urllib.parse import unquote as _unquote
+    return play('discovery_tve', _unquote(channel_id))
 
 
 @play_bp.route('/play/dash-text/init/<int:timescale>.mp4')
@@ -3469,7 +3484,13 @@ def license_proxy(source_name: str, channel_id: str | None = None):
     # AST/streamSessionId is reused for a later tune or was minted under an access
     # token that has since been refreshed. Mint a fresh stream session and retry
     # once; the license URL carries streamSessionId, so it's rebuilt too.
-    if r.status_code == 401 and source_name == 'spectrum' and channel_id:
+    # Disney TVE refuses an expired token (401) or a channel's outdated rights context
+    # (403): only a tune renews them, and a player that tunes nothing (a saved
+    # recording, hours later) gets the old ones.
+    if channel_id and (
+            (source_name == 'spectrum' and r.status_code == 401)
+            or (source_name == 'disney_tve' and scraper_cls.license_needs_new_stream(r, cfg, channel_id))):
+        first_status = r.status_code
         try:
             fresh_cfg = {**(source.config or {}), **load_source_cache(source.id)}
             fresh_scraper = scraper_cls(config=fresh_cfg)
@@ -3478,7 +3499,7 @@ def license_proxy(source_name: str, channel_id: str | None = None):
             # is spectrum://travel/<id> and must re-mint with travelChannel=true.
             channel = (
                 Channel.query.join(Source)
-                .filter(Source.name == 'spectrum', Channel.source_channel_id == channel_id)
+                .filter(Source.name == source_name, Channel.source_channel_id == channel_id)
                 .first()
             )
             fresh_scraper.resolve(channel.stream_url if channel and channel.stream_url
@@ -3492,17 +3513,18 @@ def license_proxy(source_name: str, channel_id: str | None = None):
             body, headers = scraper_cls.prepare_license_request(
                 challenge, cfg, channel_id=channel_id, sht=sht)
             headers.setdefault('Content-Type', 'application/octet-stream')
-            logger.info('[spectrum-license] minted a fresh stream session after HTTP 401 '
+            logger.info('[%s-license] minted a fresh stream session after HTTP %s '
                         'request_id=%s channel=%s: %s',
-                        getattr(g, 'request_id', '-'), channel_id, (r.content or b'')[:200])
+                        source_name, first_status, getattr(g, 'request_id', '-'), channel_id,
+                        (r.content or b'')[:200])
             r = _send_license()
-            logger.info('[spectrum-license] license retry completed request_id=%s channel=%s '
+            logger.info('[%s-license] license retry completed request_id=%s channel=%s '
                         'status=%d bytes=%d',
-                        getattr(g, 'request_id', '-'), channel_id, r.status_code, len(r.content or b''))
+                        source_name, getattr(g, 'request_id', '-'), channel_id, r.status_code, len(r.content or b''))
         except Exception as e:
-            logger.warning('[spectrum-license] channel refresh after HTTP 401 failed '
+            logger.warning('[%s-license] channel refresh after HTTP %s failed '
                            'request_id=%s channel=%s: %s',
-                           getattr(g, 'request_id', '-'), channel_id, e)
+                           source_name, first_status, getattr(g, 'request_id', '-'), channel_id, e)
     logger.debug('[license-proxy] %s channel=%s -> HTTP %s (%d bytes)',
                  source_name, channel_id or '-', r.status_code, len(r.content))
     if r.status_code >= 400:
@@ -3651,6 +3673,12 @@ def play(source_name: str, channel_id: str):
         abort(404)
     if _channel_is_retired(channel):
         return _gone_response()
+
+    # The admin watch-page preview appends ?preview=1 — a read-only "does this
+    # play?" check. A failure on a preview must NOT auto-disable the channel or
+    # drop its number (previewing a review-status channel the account isn't
+    # entitled to would otherwise retire it); we still resolve and report why.
+    _is_preview = request.args.get('preview') == '1'
 
     # A web page (custom, or a capture_page source's channel) is recorded by
     # Built-in Capture, like any capture channel.
@@ -3802,9 +3830,12 @@ def play(source_name: str, channel_id: str):
                 '[play] channel confirmed dead ip=%s source=%s channel_id=%s channel_name=%s: %s',
                 client_ip, source_name, channel_id, channel.name, e,
             )
-            trigger_channel_auto_disable(channel.id, 'Dead')
             resolved_url = None
-            resolve_dead = True
+            if _is_preview:
+                resolve_error = str(e)
+            else:
+                trigger_channel_auto_disable(channel.id, 'Dead')
+                resolve_dead = True
         except TVENotAuthorizedError as e:
             # A definitive "no" from Adobe Pass (the TV-provider account
             # simply isn't entitled to this network) — same certainty class
@@ -3819,9 +3850,12 @@ def play(source_name: str, channel_id: str):
                 '[play] channel not authorized ip=%s source=%s channel_id=%s channel_name=%s: %s',
                 client_ip, source_name, channel_id, channel.name, e,
             )
-            trigger_channel_auto_disable(channel.id, 'NotAuthorized')
             resolved_url = None
-            resolve_dead = True
+            if _is_preview:
+                resolve_error = str(e)
+            else:
+                trigger_channel_auto_disable(channel.id, 'NotAuthorized')
+                resolve_dead = True
         except TVEAuthError as e:
             # A missing or expired TV-provider sign-in is an expected 503,
             # not an unhandled scraper failure. The per-network settings row
@@ -4039,7 +4073,8 @@ def play(source_name: str, channel_id: str):
     # A Widevine match is DRM on purpose; the check would disable it.
     _drm_match = source_name == 'paramount' and channel.source_channel_id.startswith('event:')
     if (channel.is_active and resolved_url and resolved_url.startswith('http')
-            and not _is_muxed and not _is_playlist and not _drm_match and _manifest_check):
+            and not _is_muxed and not _is_playlist and not _drm_match and _manifest_check
+            and not _is_preview):
         from flask import current_app
         _app = current_app._get_current_object()
         _channel_id = channel.id

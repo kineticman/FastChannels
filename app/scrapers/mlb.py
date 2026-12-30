@@ -52,6 +52,7 @@ import requests
 from ..matchups import matchup_body, matchup_description, matchup_title
 from ..tve.adobe_pass import TVEAuthError, TVENotAuthorizedError
 from .base import BaseScraper, ChannelData, ConfigField, ProgramData, StreamDeadError, EVENT_CHANNEL_TAG
+from .nextjs import flight_data
 
 logger = logging.getLogger(__name__)
 
@@ -465,13 +466,7 @@ def mlbn_schedule_json(data) -> list[dict]:
 def mlbn_schedule(html: str) -> list[dict]:
     """The airings in the schedule page's Next.js data stream, oldest first, trimmed
     to the fields the guide uses. Empty when the page's shape has changed."""
-    chunks = []
-    for m in re.finditer(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)', html):
-        try:
-            chunks.append(json.loads('"' + m.group(1) + '"'))
-        except ValueError:
-            continue
-    blob = ''.join(chunks)
+    blob = flight_data(html)
     decoder = json.JSONDecoder()
     objs = []
     for m in re.finditer(r'\{"station":', blob):

@@ -21,7 +21,8 @@ capture and without which the API answers 401 'Signature invalid':
   available, so a few days' worth is asked for.
 Checked 2026-11-02.
 
-The same OTTera calls serve KidsFlix (kidsflix.com), so the module is one
+The same OTTera calls serve KidsFlix (kidsflix.com), Kartoon Channel!
+(kartoonchannel.com) and Toon Goggles (toongoggles.com), so the module is one
 OTTera class with an instance per app.
 """
 from __future__ import annotations
@@ -44,11 +45,19 @@ class OTTera(Network):
     skip_paid: leave out channels with required_permissions (FreeTV Premium).
     KidsFlix's one channel carries a PR permission too yet plays for anyone,
     so it doesn't skip. names: display names by channel id, for apps whose
-    channel is named after the page ("Live Guide")."""
+    channel is named after the page ("Live Guide").
+
+    guide_collection: the collection behind the site's own guide page; only its
+    channels are taken, for apps whose full list also holds other regions'
+    copies and test channels. languages: channel id -> language where it isn't
+    the app's. no_guide: ids whose guide the app leaves empty (they get
+    placeholder blocks)."""
 
     def __init__(self, key: str, name: str, api: str, auth: str, referrer: str, site: str,
                  language: str = 'en', version: str = '15.0', skip_paid: bool = True,
-                 names: dict | None = None, category: str | None = None):
+                 names: dict | None = None, category: str | None = None,
+                 guide_collection: str | None = None, languages: dict | None = None,
+                 no_guide: tuple = ()):
         self.key = key
         self.name = name
         self.api = api
@@ -59,6 +68,9 @@ class OTTera(Network):
         self.skip_paid = skip_paid
         self.names = names or {}
         self.category = category
+        self.guide_collection = guide_collection
+        self.languages = languages or {}
+        self.no_guide = frozenset(no_guide)
 
     def _get(self, s, endpoint: str, **params):
         return s.get(self.api + endpoint, params={**self.params, **params}, headers=self.headers)
@@ -79,8 +91,19 @@ class OTTera(Network):
         m = _NETWORK_RE.search(r.text) if r else None
         return m.group(1) if m else None
 
+    def _guide_channel_ids(self, s) -> set[str]:
+        """Channel ids on the site's guide page (guide_collection)."""
+        r = self._get(s, 'getreferencedobjects', parent_id=self.guide_collection, parent_type='collection', max=100)
+        objects = ((r.json() or {}).get('objects') or []) if r else []
+        return {str(o['linear_channel_id']) for o in objects if o.get('linear_channel_id')}
+
     def channels(self, s):
         r = self._get(s, 'getobjects', object_type='linear_channel', max=100)
+        listed = self._guide_channel_ids(s) if self.guide_collection else None
+        if listed is not None and not listed:
+            # Not "take them all": the scraper keeps the last good list instead.
+            logger.warning('[free_networks] %s: guide page lists no channels', self.name)
+            return []
         out = []
         for ch in ((r.json() or {}).get('objects') or []) if r else []:
             cid, name = str(ch.get('id') or ''), (ch.get('name') or '').strip()
@@ -88,6 +111,8 @@ class OTTera(Network):
                 continue
             if self.skip_paid and ch.get('required_permissions'):
                 continue  # FreeTV Premium (paid)
+            if listed is not None and cid not in listed:
+                continue
             name = self.names.get(cid, name)
             try:
                 network_id = self._network_id(s, cid)
@@ -98,9 +123,12 @@ class OTTera(Network):
                 logger.info('[free_networks] %s %s: no stream in its player, skipped', self.name, name)
                 continue
             out.append(NetChannel(cid, name, _STREAM.format(network_id), logo=ch.get('logo') or None,
-                                  language=self.language, category=self.category,
+                                  language=self.languages.get(cid, self.language), category=self.category,
                                   description=(ch.get('long_description') or ch.get('short_description') or None)))
         return out
+
+    def has_guide(self, channel_id):
+        return channel_id not in self.no_guide
 
     def programs(self, s, channels):
         out = []
@@ -125,3 +153,22 @@ def KidsFlix() -> OTTera:
     return OTTera('kidsflix', 'KidsFlix', 'https://api-ott.kidsflix.com/', 'tev@i9dGe3qK@@gQm!6fFwgq-B83uP',
                   'kidsflix.com', 'https://www.kidsflix.com', version='14.0', skip_paid=False,
                   names={'292': 'KidsFlix'}, category='Kids')
+
+
+def Kartoon() -> OTTera:
+    """Kartoon Channel! and Rainbow Rangers (kartoonchannel.com). Every
+    channel carries a PR permission yet plays for anyone. Checked 2026-12-28."""
+    return OTTera('kartoon', 'Kartoon Channel!', 'https://api-ott.kartoonchannel.com/', 'kMvTJwVkL6HJnLpBDidLGLLATX',
+                  'kartoonchannel.com', 'https://www.kartoonchannel.com', version='14.0', skip_paid=False,
+                  category='Kids', guide_collection='14223')
+
+
+def ToonGoggles() -> OTTera:
+    """Toon Goggles' free kids' channels (toongoggles.com): 17 on its guide
+    page, of about 35 in the app (the rest are second copies, single-show loops
+    for other regions and a Roku test). Checked 2026-12-28."""
+    return OTTera('toongoggles', 'Toon Goggles', 'https://api.toongoggles.com/', 'R984s8U9HCsvXvmkjkzWrrZmDgxLnL',
+                  'toongoggles.com', 'https://www.toongoggles.com', version='13', skip_paid=False,
+                  category='Kids', guide_collection='263656',
+                  languages={'266201': 'es', '273084': 'es'},   # Toon Goggles en Español, Pitufo TV
+                  no_guide=('266910', '264554'))                # Angry Birds, Eddie's Wonderland

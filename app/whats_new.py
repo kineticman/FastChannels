@@ -1,5 +1,5 @@
-"""'Since you last looked' dashboard card: new sources and channel changes
-newer than AppSettings.whats_new_seen_at.
+"""'Since you last looked' dashboard card: new sources, new networks in Free
+Networks / Free Events, and channel changes newer than AppSettings.whats_new_seen_at.
 
 Sources are new when their row arrived on this install after the marker
 (Source.created_at, stamped by seed_sources). Channel counts come from the
@@ -81,6 +81,17 @@ def build_whats_new(scrapers, *, lite: bool) -> dict | None:
             'added_in': getattr(cls, 'added_in', None),
         })
 
+    # Networks an update added to a source that is on (off until ticked, so
+    # they bring no channel news of their own).
+    from .network_choices import SOURCES, network_keys, networks_new_since
+    new_networks = []
+    for source in (Source.query.filter(Source.name.in_(SOURCES), Source.is_enabled.is_(True))
+                   .order_by(Source.display_name).all()):
+        cls = scrapers.get(source.name)
+        count = len(networks_new_since(source.config, network_keys(cls), seen)) if cls else 0
+        if count:
+            new_networks.append({'id': source.id, 'display_name': source.display_name, 'count': count})
+
     # Channel changes on sources the user already had, so a source that is
     # itself new doesn't also show up as hundreds of "new channels". Event
     # channels (games, one-offs) churn daily and would drown the real lineup
@@ -109,11 +120,12 @@ def build_whats_new(scrapers, *, lite: bool) -> dict | None:
     pending_review = sum(row['count'] for row in _by_source(
         Channel.created_at > seen, Channel.is_active.is_(True), Channel.review_state == 'pending'))
 
-    if not (new_sources or new_channels or gone_channels):
+    if not (new_sources or new_networks or new_channels or gone_channels):
         return None
     return {
         'since': seen,
         'sources': new_sources,
+        'networks': new_networks,
         'new_channels': new_channels,
         'new_channel_total': sum(row['count'] for row in new_channels),
         'gone_channels': gone_channels,

@@ -155,6 +155,8 @@ class VersantTVEScraper(MvpdCooldownMixin, BaseScraper):
     source_name = 'versant_tve'
     added_in = '5.7.0'
     display_name = 'Versant TVE'
+    # Shown muted under the name on /admin/sources — "Versant" alone says nothing.
+    ui_networks_hint = 'USA, E!, CNBC, Syfy, Golf Channel, Oxygen, MS NOW'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 720

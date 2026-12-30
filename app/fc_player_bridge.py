@@ -238,6 +238,11 @@ _WEB_HEARTBEAT_TTL_S = 45
 _ACTIVE_CHANNEL_PREFIX = 'fc:fc-player:active-channel:'
 _ACTIVE_DEVICE_PREFIX = 'fc:fc-player:active-device:'
 _ACTIVE_CHANNEL_KEY_TTL_S = 6 * 60 * 60
+# Present while the player on a Sling channel is still polling boundary-status (every
+# 30 s or faster) or was tuned moments ago. The entries above can't show that another
+# FastChannels server or app has taken the stick over, since nothing tells this one.
+_PLAYER_CHECKIN_PREFIX = 'fc:fc-player:player-checkin:'
+_PLAYER_CHECKIN_TTL_S = 90
 
 # See sling.py resolve()'s last_schedule_next comment: the wall-clock moment a
 # content block (e.g. Sling's clipslist/spanning_ads window) ends, keyed by
@@ -1335,12 +1340,25 @@ def _note_active_channel_key(channel_key: str, adb_address: str) -> None:
             end
             redis.call('SETEX', KEYS[1], ARGV[3], ARGV[1])
             redis.call('SETEX', KEYS[2], ARGV[3], ARGV[2])
-        """, 2, _ACTIVE_DEVICE_PREFIX + (adb_address or ''),
-            _ACTIVE_CHANNEL_PREFIX + channel_key,
+            redis.call('SETEX', KEYS[3], ARGV[7], '1')
+        """, 3, _ACTIVE_DEVICE_PREFIX + (adb_address or ''),
+            _ACTIVE_CHANNEL_PREFIX + channel_key, _PLAYER_CHECKIN_PREFIX + channel_key,
             channel_key, adb_address or '', _ACTIVE_CHANNEL_KEY_TTL_S,
-            _ACTIVE_CHANNEL_PREFIX, _BLOCK_BOUNDARY_PREFIX, _BLOCK_BOUNDARY_RETUNED_PREFIX)
+            _ACTIVE_CHANNEL_PREFIX, _BLOCK_BOUNDARY_PREFIX, _BLOCK_BOUNDARY_RETUNED_PREFIX,
+            _PLAYER_CHECKIN_TTL_S)
     except Exception as e:
         logger.warning('[fc-player] _note_active_channel_key failed: %s', e)
+
+
+def _renew_active_channel_tracking(r, channel_key: str) -> None:
+    """Keeps a device's entries alive while it is still playing. They are only written at
+    tune time, so a channel left on for more than 6 h lost its block-boundary retune
+    (A&E and HGTV soak, 2026-12-27). Never recreates an entry a stop has cleared."""
+    address = _tracked_channel_address(r, channel_key)
+    if address is not None:
+        r.expire(_ACTIVE_CHANNEL_PREFIX + channel_key, _ACTIVE_CHANNEL_KEY_TTL_S)
+        r.expire(_ACTIVE_DEVICE_PREFIX + address, _ACTIVE_CHANNEL_KEY_TTL_S)
+        r.setex(_PLAYER_CHECKIN_PREFIX + channel_key, _PLAYER_CHECKIN_TTL_S, '1')
 
 
 def _tracked_channel_address(r, channel_key: str) -> str | None:
@@ -1640,6 +1658,8 @@ def sling_boundary_status(channel_id: str) -> dict:
     channel_key = f'sling:{channel_id}'
     try:
         r = _redis()
+        # Only the player polls this, every 30 s or faster, so it proves it's still playing.
+        _renew_active_channel_tracking(r, channel_key)
         boundary_raw = r.get(_BLOCK_BOUNDARY_PREFIX + channel_key)
         if boundary_raw is None:
             return {'confirmed': False, 'boundary_epoch': None}
@@ -1687,6 +1707,12 @@ def fire_block_boundary_retune(channel_key: str, boundary_ts: float) -> None:
             return
 
         if source_name == 'sling':
+            # Checked once, before the wait below: a player that gives up during the wait
+            # still needs the retune.
+            if not r.exists(_PLAYER_CHECKIN_PREFIX + channel_key):
+                logger.info('[fc-player] block-boundary retune for %s skipped: the player on %s '
+                            'has stopped checking in', channel_key, tracked_address)
+                return
             # A joined timeline plays on while Sling is late with the next block (seen 26 s
             # late on History 2026-12-26), so a restart before it arrives only interrupts.
             from .sling_timeline import is_active

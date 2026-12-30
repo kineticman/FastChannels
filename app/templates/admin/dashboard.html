@@ -267,6 +267,14 @@
         {% endfor %}
       </ul>
       {% endif %}
+      {% if whats_new.networks %}
+      <h3>New networks</h3>
+      <ul>
+        {% for n in whats_new.networks %}
+        <li><strong>{{ n.display_name }}</strong> {{ n.count }} new, off until you tick {{ 'it' if n.count == 1 else 'them' }} <a href="/admin/sources?open={{ n.id }}">Pick networks →</a></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
       {% if whats_new.new_channels or whats_new.gone_channels %}
       <h3>Channel lineup</h3>
       <ul>

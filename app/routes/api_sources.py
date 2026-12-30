@@ -512,10 +512,9 @@ def get_source_config(source_id):
         # credentials stored (it used to be mandatory) — reflect the mode
         # that's actually in effect rather than the field's schema default.
         values['auth_mode'] = 'login' if (saved.get('username') and saved.get('password')) else 'anonymous'
-    if source.name == 'free_events':
-        # The checklist shows what is off now, opt-in networks included.
-        from ..scrapers.free_events import FreeEventsScraper
-        values['disabled_networks'] = ','.join(sorted(FreeEventsScraper.disabled_networks(saved)))
+    if source.name in ('free_networks', 'free_events') and scraper_cls:
+        # The checklist shows what is off now: opt-in and new networks included.
+        values['disabled_networks'] = ','.join(sorted(scraper_cls.disabled_networks(saved)))
     if source.name == 'fox_one' and not values.get('home_zip_code'):
         # Older installs kept FOX One's home ZIP on the shared TV-provider
         # account (Settings > TV Everywhere); the scraper still falls back to
@@ -637,6 +636,9 @@ def get_source_config(source_id):
             key = (scid or '').split('.', 1)[0]
             counts[key] = counts.get(key, 0) + 1
         extra['option_counts'] = {'disabled_networks': counts}
+        from ..network_choices import network_keys, new_networks
+        extra['new_options'] = {'disabled_networks': sorted(new_networks(saved, network_keys(scraper_cls)))
+                                if scraper_cls else []}
     return jsonify({'schema': schema, 'values': values, 'config_complete': config_complete,
                     'config_status': config_status,
                     'oauth_token_time': saved.get('oauth_token_time'),
@@ -836,6 +838,12 @@ def save_source_config(source_id):
         from ..scrapers.free_events import FreeEventsScraper
         FreeEventsScraper.store_networks(current, {
             k.strip() for k in str(data.get('disabled_networks') or '').split(',') if k.strip()})
+    if source.name in ('free_networks', 'free_events') and isinstance(data.get('networks_shown'), list):
+        # Every network the saved checklist listed has now been seen. A page
+        # opened before an update lists fewer; the rest stay new, and off.
+        from ..network_choices import KNOWN_KEY, join_keys, split_keys
+        shown = {str(k) for k in data['networks_shown']}
+        current[KNOWN_KEY] = join_keys(split_keys(current.get(KNOWN_KEY)) | shown)
     if source.name == 'espn' and 'event_filter' in data:
         from ..scrapers.espn import clean_event_filter
         try:
