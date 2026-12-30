@@ -261,11 +261,14 @@ class DiscoveryTVEScraper(BaseScraper):
         logger.info('[discovery-tve] access token refreshed (good ~4h)')
         return True
 
-    # Renew when under this much life remains. The scrape cadence (3h) is below
-    # the ~4h st TTL, so a scrape always lands with more than this left and can
-    # renew a still-valid token; 45 min of slack covers clock skew and a slow
-    # scrape without refreshing needlessly often.
-    _REFRESH_SLACK_SECONDS = 45 * 60
+    # Renew when under this much life remains. It must exceed (st TTL − scrape
+    # interval): the st lives ~4h and scrapes run every 3h, so the scrape after
+    # a refresh lands with ~1h left — the threshold has to be above that or the
+    # proactive renewal never fires and the token only gets refreshed reactively
+    # every ~2 scrapes (~6h), which an idle box can't survive if the rt lapses
+    # first. 90 min clears the ~60 min steady-state remainder with margin for
+    # clock skew and a slow scrape.
+    _REFRESH_SLACK_SECONDS = 90 * 60
 
     def _refresh_if_near_expiry(self) -> None:
         """Proactively renew the st before it lapses, so an idle box never lets

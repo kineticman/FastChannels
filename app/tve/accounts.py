@@ -43,7 +43,8 @@ SIGNIN_STATE = {
     'warner_tve': {'cache': ('warner_manifest',), 'config': ('tcm_device_fingerprint',),
                    'account': ('tcm_mvpd_auth',)},
     'amcn_tve': {'cache_like': ('adobe_auth:%', 'adobe_session:%'), 'config': ('device_id',)},
-    'discovery_tve': {'cache': ('discovery_tve_session',)},
+    'discovery_tve': {'config': ('cookie_jar', 'cookie_jar_captured_at'),
+                      'cache': ('discovery_state', 'discovery_streams')},
     # FOX and A+E keep everything on the account row itself.
     'fox_tve': {},
     'aenetworks_tve': {},
