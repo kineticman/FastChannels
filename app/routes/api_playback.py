@@ -72,8 +72,8 @@ def _channel_feed_summaries(ch: Channel) -> list[dict]:
                 continue
             status = 'filtered'
 
-        selected = _selected_channel_stubs(q_filters, gracenote=gracenote_output)
-        chnum_map, _ = _resolve_chnum_map(selected, **feed_number_kwargs(feed))
+        selected = _selected_channel_stubs(q_filters)
+        chnum_map = _resolve_chnum_map(selected, **feed_number_kwargs(feed))
 
         result.append({
             'feed_id': feed.id,

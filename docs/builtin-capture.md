@@ -138,28 +138,18 @@ section has a **Built-in** tab with two ways to add it:
   seconds. If you'd rather Channels DVR refuse it straight away, set the
   source's stream limit to your number of tuners in Channels DVR; adding the
   feed again keeps your value.
-- **Add whole feed as one source** (feeds with one mixed playlist)
-  replaces the feed's regular source with one that carries everything: free
+- **Add whole feed as one source** replaces the feed's regular source with one that carries everything: free
   channels play directly and DRM channels go through Built-in Capture. There's
   no stream limit, because FastChannels turns a DRM channel away itself when all
   its tuners are busy, while free channels keep playing. Afterwards the Feeds
   page offers to remove the sources this one replaces.
 
-Older feeds still on separate standard and Gracenote playlists, which are
-[being retired](gracenote-mixed-guide.md), get two Built-in
-playlists (standard and Gracenote), like their regular ones; the button adds
-both. If you set stream limits on them, Channels DVR counts the two separately,
-so between them they can still ask for more streams than you have tuners
-(FastChannels turns the extras away). Switching the feed to one mixed playlist
-avoids that with a single source.
-
 **Adding it by hand:** copy the URLs from the Built-in tab and add them as a
 custom channels source with stream format **HLS**, the feed's EPG URL as the
 XMLTV guide (optionally, a stream limit equal to your number of tuners).
 To cover every DRM channel, use the Default feed's
-`/feeds/default/m3u/capture/mixed` with `/feeds/default/epg.xml`; for only some of them,
-make a feed. The older `/m3u/capture` and `/m3u/capture/gracenote` pair still works
-for now, but its Gracenote half is [being retired](gracenote-mixed-guide.md).
+`/feeds/default/m3u/capture` with `/feeds/default/epg.xml`; for only some of them,
+make a feed.
 
 **What to expect:**
 

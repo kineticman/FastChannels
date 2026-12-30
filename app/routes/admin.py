@@ -20,8 +20,12 @@ from ..generators.m3u import (
     _apply_event_filter,
     _build_channel_query,
     shown_numbers,
+    _capture_bridge_channels,
     _drm_bridge_query_filters,
-    _has_gracenote_claim,
+    _fc_player_bridge_channels,
+    _parse_gracenote_id,
+    _prismcast_bridge_channels,
+    _selected_channels,
     feed_to_query_filters,
     filter_match_clauses,
 )
@@ -393,76 +397,23 @@ def _apply_admin_feed_membership_filters(query, feed: Feed):
     return query
 
 
-def _site_source(ch) -> bool:
-    """A channel only a signed-in provider website can play (not in PrismCast playlists)."""
-    from ..capture import SITE_SOURCES
-    return bool(ch.source and ch.source.name in SITE_SOURCES)
-
-
 def _feed_split_counts(feed: Feed) -> dict[str, int]:
-    """Per-feed channel counts for the admin feeds page, split standard/Gracenote/
-    bridged/trusted the same way the real M3U generators do.
-
-    Partitions via _has_gracenote_claim() — the exact function generate_m3u/
-    generate_prismcast_m3u/generate_fc_player_m3u use — rather than a separate SQL
-    reimplementation. An earlier SQL-side approximation (`slug LIKE '%|%'`, no format
-    validation) diverged from the real Python check for any channel name that happens
-    to contain a literal pipe without being the legacy Roku gracenote-encoded slug
-    format (confirmed live 2026-08-25: "Hell's Kitchen | Kitchen Nightmares", "FOX
-    LOCAL Dallas | Fort Worth") — those got miscounted here while the actual M3U
-    output was always correct, since the generators never used the SQL version.
-    """
+    """How many channels each of a feed's playlists holds, for the Feeds page,
+    counted by the selections the generators use. total_count is the regular
+    playlist and bridged_count every channel left out of it because it only
+    plays through a bridge; not every bridge method can play all of those."""
     filters = feed_to_query_filters(feed.filters or {})
-
-    active_channels = _build_channel_query(_drm_bridge_query_filters(filters)).all()
-    bridged_channels = _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all()
-
-    gn_count = sum(1 for ch in active_channels if _has_gracenote_claim(ch))
-    total = len(active_channels)
-    std_count = total - gn_count
-
-    bridged_count = len(bridged_channels)
-    bridged_gn = sum(1 for ch in bridged_channels if _has_gracenote_claim(ch))
-
-    # PrismCast and the FastChannels Player device bridge (standard + ah4c) are both
-    # bridge-only now — exactly the DRM channels a normal client can't play, not the
-    # whole catalog/source. They're meant to be imported alongside the regular feed
-    # M3U, not instead of it: the standard query above already excludes anything
-    # requires_drm_bridge, so these and that are complementary counts with no overlap.
-    # The FastChannels Player bridge is narrower than PrismCast in one more way: only
-    # sources confirmed to actually decrypt through it (see app/drm_bridge.py).
-    bridge_trusted = [ch for ch in bridged_channels if ch.source and ch.source.name in DRM_BRIDGE_TRUSTED_SOURCES]
-    bridge_trusted_count = len(bridge_trusted)
-    bridge_trusted_gn = sum(1 for ch in bridge_trusted if _has_gracenote_claim(ch))
-
-    # Built-in capture: what generate_capture_m3u carries (Chrome-playable bridge
-    # channels, minus the sources that refuse Linux Chrome).
-    from .. import capture as _capture
-    from ..generators.m3u import _prismcast_capturable
-    restricted = _capture.restricted_channel_ids()
-    capture_channels = [ch for ch in bridged_channels
-                        if _prismcast_capturable(ch) and ch.id not in restricted
-                        and not (ch.source and ch.source.name in _capture.INCOMPATIBLE_SOURCES)]
-    capture_gn = sum(1 for ch in capture_channels if _has_gracenote_claim(ch))
-
-    # Charon: what generate_charon_m3u carries (PrismCast's channels).
-    from ..generators.m3u import _charon_bridge_channels
-    charon_channels = _charon_bridge_channels(filters)
-    charon_gn = sum(1 for ch in charon_channels if _has_gracenote_claim(ch))
-
+    standard = _selected_channels(filters)
+    bridged = _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all()
+    prismcast = len(_prismcast_bridge_channels(filters))
     return {
-        'standard_count': std_count,
-        'gracenote_count': gn_count,
-        'total_count': total,
-        'bridged_count': bridged_count,
-        'prismcast_count': sum(1 for ch in bridged_channels if not _site_source(ch) and not _has_gracenote_claim(ch)),
-        'prismcast_gracenote_count': sum(1 for ch in bridged_channels if not _site_source(ch) and _has_gracenote_claim(ch)),
-        'drm_bridge_count': bridge_trusted_count - bridge_trusted_gn,
-        'drm_bridge_gracenote_count': bridge_trusted_gn,
-        'capture_count': len(capture_channels) - capture_gn,
-        'capture_gracenote_count': capture_gn,
-        'charon_count': len(charon_channels) - charon_gn,
-        'charon_gracenote_count': charon_gn,
+        'total_count': len(standard),
+        'gracenote_count': sum(1 for ch in standard if _parse_gracenote_id(ch)),
+        'bridged_count': len(bridged),
+        'prismcast_count': prismcast,
+        'charon_count': prismcast,    # the same channels
+        'drm_bridge_count': len(_fc_player_bridge_channels(filters)),
+        'capture_count': len(_capture_bridge_channels(filters)),
     }
 
 
@@ -849,19 +800,17 @@ def dashboard():
     except Exception:  # noqa: BLE001
         current_app.logger.exception('[dashboard] could not read pending sign-ins')
         signins_needed = []
-    # Split guide mode is being retired (GH #122): name the feeds still on it,
-    # and catch a DVR still fetching the main Gracenote playlists by hand.
-    split_feeds = [f for f in feeds if (f.guide_mode or 'split') != 'mixed']
+    # The separate Gracenote playlists went away in 6.6.0 (GH #122): show the
+    # ones a DVR still fetches until their sources are removed there.
     try:
-        from app.xml_cache import main_gracenote_playlists_requested
-        main_gracenote_in_use = main_gracenote_playlists_requested()
+        from app.xml_cache import gracenote_playlist_requests
+        old_gracenote_playlists = gracenote_playlist_requests(within=3 * 86400)
     except Exception:  # noqa: BLE001
         current_app.logger.exception('[dashboard] could not read Gracenote playlist use')
-        main_gracenote_in_use = False
+        old_gracenote_playlists = []
     return render_template('admin/dashboard.html', sources=sources,
                            whats_new=whats_new,
-                           split_feeds=split_feeds,
-                           main_gracenote_in_use=main_gracenote_in_use,
+                           old_gracenote_playlists=old_gracenote_playlists,
                            enabled_sources=enabled_sources, disabled_sources=disabled_sources,
                            enabled_source_groups=enabled_source_groups,
                            disabled_source_groups=disabled_source_groups,
@@ -2079,7 +2028,6 @@ def feeds():
                            adbtuner_configured=_fc_player_bridge.adbtuner_bridge_active(app_settings),
                            capture_enabled=bool(app_settings.bridge_enabled) and _capture_is_active(),
                            charon_enabled=app_settings.charon_capture_configured(),
-                           native_output_enabled=bool(app_settings.native_output_enabled),
                            feed_summary=feed_summary,
                            feed_split_counts=feed_split_counts,
                            feed_chnum_placeholder=feed_chnum_placeholder,
@@ -2297,7 +2245,7 @@ def _bridge_coverage(methods: list[dict]) -> dict:
 @admin_bp.route('/settings')
 def settings():
     app_settings = AppSettings.get()
-    from ..xml_cache import gracenote_playlist_requests, native_output_activity
+    from ..xml_cache import gracenote_playlist_requests
     request_base_url = request.host_url.rstrip('/')
     settings_needs_config = []
     _eff_url, _url_source, _url_needs_config = public_base_url_config(app_settings)
@@ -2350,10 +2298,7 @@ def settings():
                            event_channels_skip_review=getattr(app_settings, 'event_channels_skip_review', True) is not False,
                            gracenote_auto_fill=app_settings.gracenote_auto_fill if app_settings.gracenote_auto_fill is not None else True,
                            dvr_epg_auto_refresh=app_settings.dvr_epg_auto_refresh if app_settings.dvr_epg_auto_refresh is not None else True,
-                           native_output_enabled=bool(app_settings.native_output_enabled),
                            gracenote_playlist_requests=gracenote_playlist_requests(),
-                           native_output_activity=native_output_activity(
-                               f.slug for f in Feed.query.filter_by(is_enabled=True).all()),
                            image_proxy_enabled=app_settings.image_proxy_enabled if app_settings.image_proxy_enabled is not None else True,
                            epg_program_posters=app_settings.epg_program_posters if app_settings.epg_program_posters is not None else True,
                            event_guide_filler=app_settings.event_guide_filler if app_settings.event_guide_filler is not None else True,

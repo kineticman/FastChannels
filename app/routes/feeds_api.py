@@ -46,10 +46,10 @@ def _safe_flush():
         raise
 
 
-GUIDE_MODES = ('split', 'mixed')
-# Split mode is being retired (#122): feeds already on it keep it, but no feed
-# can be put on it.
-_SPLIT_RETIRED_ERROR = 'Separate Gracenote playlists are being retired; use guide_mode "mixed".'
+# feeds.guide_mode had a second value, 'split' (separate standard and Gracenote
+# playlists), until 6.6.0. The API still takes the field so an old script that
+# sends "mixed" keeps working.
+_GUIDE_MODE_ERROR = 'Every feed has one playlist now; guide_mode can only be "mixed".'
 
 
 def _slugify(text: str) -> str:
@@ -94,46 +94,33 @@ def chnum_ranges():
     ranges = []
     exclude_id = request.args.get('exclude_id', type=int)
 
-    # Per-feed ranges — gracenote and standard share the same pool, so the
-    # reported range covers both (start to start + std_count + gn_count - 1).
     feeds = Feed.query.filter_by(is_enabled=True).order_by(Feed.name).all()
     for feed in feeds:
         if exclude_id and feed.id == exclude_id:
             continue
         filters = feed_to_query_filters(feed.filters or {})
-        std_count = len(_selected_channel_stubs(filters, gracenote=False))
-        gn_count  = len(_selected_channel_stubs(filters, gracenote=True))
-        total_count = std_count + gn_count
-        if total_count == 0:
+        count = len(_selected_channel_stubs(filters))
+        if count == 0:
             continue
         start = feed.chnum_start or 0
         ranges.append({
             'feed_id':   feed.id,
             'feed_name': feed.name,
             'start':     start,
-            'end':       start + total_count - 1,
-            'count':     std_count,
-            'gn_count':  gn_count,
+            'end':       start + count - 1,
+            'count':     count,
             'explicit':  bool(feed.chnum_start),
         })
     return jsonify(ranges)
 
 
-def _feed_member_stubs(q_filters: dict):
-    """
-    Load a feed's member channels (both M3U partitions) as lightweight stubs,
-    sorted by master number — the same combined ordering the auto-numbering
-    worker uses.  Returns (stubs, gracenote_id_set).
-    """
-    from ..generators.m3u import _selected_channel_stubs
-    std = _selected_channel_stubs(q_filters, gracenote=False)
-    gn  = _selected_channel_stubs(q_filters, gracenote=True)
-    gn_ids = {ch.id for ch in gn}
-    stubs = sorted(
-        std + gn,
+def _feed_member_stubs(q_filters: dict) -> list:
+    """A feed's member channels as lightweight stubs, sorted by main number:
+    the ordering the auto-numbering worker uses."""
+    return sorted(
+        _selected_channel_stubs(q_filters),
         key=lambda ch: (ch.number is None, ch.number or 0, (ch.name or '').lower()),
     )
-    return stubs, gn_ids
 
 
 @feeds_api_bp.route('/preview-order', methods=['POST'])
@@ -149,7 +136,7 @@ def preview_order():
     """
     from ..chnum import MASTER_SCOPE, feed_scope, plan_numbers, scope_locks, scope_rows
     from ..generators.m3u import (
-        build_manual_order_map, chnum_sort_key, shown_numbers,
+        _parse_gracenote_id, build_manual_order_map, chnum_sort_key, shown_numbers,
     )
     data = request.get_json() or {}
     filters = _clean_filters(data.get('filters') or {})
@@ -164,7 +151,7 @@ def preview_order():
     if start is None:
         start = 1000
 
-    stubs, gn_ids = _feed_member_stubs(q_filters)
+    stubs = _feed_member_stubs(q_filters)
     # The feed's rows: a saved feed previews what it shows, and an edit to
     # its filters or start previews what the next settle would make of them.
     scope = feed_scope(feed) if feed is not None else None
@@ -229,7 +216,7 @@ def preview_order():
         'locked':      bool(ch.id not in locks
                             and (whole_lock(ch) or getattr(ch, 'pinned_chno', None))),
         'feed_pinned': ch.id in feed_pinned_ids,
-        'gracenote':   ch.id in gn_ids,
+        'gracenote':   bool(_parse_gracenote_id(ch)),
         # Newly matched since the order was saved -- sits outside the sorted
         # order until the user re-sorts. Fixed-number rows never move, so skip.
         'new':         bool(placed_ids is not None and ch.id not in placed_ids
@@ -284,7 +271,7 @@ def set_channel_order(feed_id):
         feed.chnum_start = available_feed_start(feed)
 
     q_filters = feed_to_query_filters(feed.filters or {})
-    stubs, _ = _feed_member_stubs(q_filters)
+    stubs = _feed_member_stubs(q_filters)
     # Rows of channels out of the feed: held ones keep their numbers (the
     # order skips them); the rest go, as the next settle would drop them.
     member_ids = {ch.id for ch in stubs}
@@ -338,11 +325,8 @@ def create_feed():
     slug = data.get('slug') or _slugify(name)
     if Feed.query.filter_by(slug=slug).first():
         return jsonify({'error': f'slug "{slug}" already exists'}), 409
-    guide_mode = data.get('guide_mode') or 'mixed'
-    if guide_mode not in GUIDE_MODES:
-        return jsonify({'error': 'guide_mode must be "split" or "mixed"'}), 400
-    if guide_mode == 'split':
-        return jsonify({'error': _SPLIT_RETIRED_ERROR}), 400
+    if data.get('guide_mode') not in (None, 'mixed'):
+        return jsonify({'error': _GUIDE_MODE_ERROR}), 400
 
     # Capture baseline overlaps among existing feeds BEFORE adding the new feed,
     # so we can block only on overlaps that the new feed itself introduces.
@@ -354,7 +338,6 @@ def create_feed():
         description = data.get('description', ''),
         filters     = _clean_filters(data.get('filters', {})),
         chnum_start = _parse_chnum_start(data.get('chnum_start')),
-        guide_mode  = guide_mode,
         is_enabled  = data.get('is_enabled', True),
         source_order = _clean_source_order(data.get('source_order')),
     )
@@ -364,7 +347,6 @@ def create_feed():
         return err
     if feed.chnum_start is None:
         # Save the first available block so later feeds cannot shift this one.
-        # Both guide partitions draw from the same sticky number pool.
         from ..generators.m3u import available_feed_start
         feed.chnum_start = available_feed_start(feed)
     # Number the new feed before the overlap check / XML refresh: playlists
@@ -402,13 +384,11 @@ def update_feed(feed_id):
     # overlaps that this edit introduces, not pre-existing ones.
     baseline_warnings = set(get_global_chnum_overlaps())
 
-    if 'guide_mode' in data and data['guide_mode'] not in GUIDE_MODES:
-        return jsonify({'error': 'guide_mode must be "split" or "mixed"'}), 400
-    if data.get('guide_mode') == 'split' and (feed.guide_mode or 'split') != 'split':
-        return jsonify({'error': _SPLIT_RETIRED_ERROR}), 400
+    if data.get('guide_mode') not in (None, 'mixed'):
+        return jsonify({'error': _GUIDE_MODE_ERROR}), 400
 
     if feed.slug in SYSTEM_FEED_SLUGS:
-        # System feeds only allow the numbering and guide mode to be changed.
+        # System feeds only allow the numbering to be changed.
         disallowed = set(data.keys()) - {'chnum_start', 'guide_mode', 'source_order'}
         if disallowed:
             return jsonify({'error': 'Built-in feeds cannot be edited.'}), 403
@@ -433,8 +413,6 @@ def update_feed(feed_id):
     if feed.chnum_start is None:
         from ..generators.m3u import available_feed_start
         feed.chnum_start = available_feed_start(feed)
-    if 'guide_mode' in data:
-        feed.guide_mode = data['guide_mode']
     # Numbers are sticky: a new source order numbers new channels by it, and
     # every channel once the feed is renumbered.
     if 'source_order' in data:
@@ -446,17 +424,14 @@ def update_feed(feed_id):
     # Changing chnum_start or filters alters which channels this feed numbers
     # and from where. Playlists only read numbers, so settle them BEFORE we
     # regenerate XML or check for overlaps.
-    if any(k in data for k in ('chnum_start', 'filters', 'is_enabled', 'guide_mode')):
+    if any(k in data for k in ('chnum_start', 'filters', 'is_enabled')):
         from ..worker import _refresh_auto_channel_numbers
         _refresh_auto_channel_numbers()
         err = _safe_flush()
         if err:
             return err
     new_warnings = [w for w in get_global_chnum_overlaps() if w not in baseline_warnings]
-    # Switching guide mode alone moves no numbers; it only widens what the
-    # mixed playlist is compared against. Report that on the Feeds page rather
-    # than refusing the switch.
-    if new_warnings and set(data) != {'guide_mode'}:
+    if new_warnings:
         db.session.rollback()
         return jsonify({'error': 'Channel number overlaps detected', 'warnings': new_warnings}), 409
     err = _safe_commit()
@@ -543,7 +518,7 @@ def lock_feed_channel_number(feed_id, channel_id):
     if feed.chnum_start is None:
         return jsonify({'error': 'Save the feed first.'}), 409
 
-    stubs, _ = _feed_member_stubs(feed_to_query_filters(feed.filters or {}))
+    stubs = _feed_member_stubs(feed_to_query_filters(feed.filters or {}))
     by_id = {s.id: s for s in stubs}
     if ch.id not in by_id:
         return jsonify({'error': f'"{ch.name}" is not in this feed.'}), 409
@@ -618,7 +593,7 @@ def use_main_numbers(feed_id):
     if feed.chnum_start is None:
         return jsonify({'error': 'Save the feed first.'}), 409
 
-    stubs, _ = _feed_member_stubs(feed_to_query_filters(feed.filters or {}))
+    stubs = _feed_member_stubs(feed_to_query_filters(feed.filters or {}))
     master = {cid: n for cid, (n, rel) in scope_rows(MASTER_SCOPE).items() if rel is None}
     main_shown = shown_numbers(stubs, master, MASTER_SCOPE)
 
@@ -632,7 +607,7 @@ def use_main_numbers(feed_id):
     for other in Feed.query.filter(Feed.is_enabled == True, Feed.id != feed.id,
                                    Feed.slug != 'default').all():
         scope = feed_scope(other)
-        o_stubs, _ = _feed_member_stubs(feed_to_query_filters(other.filters or {}))
+        o_stubs = _feed_member_stubs(feed_to_query_filters(other.filters or {}))
         o_rows = {cid: n for cid, (n, rel) in scope_rows(scope).items() if rel is None}
         for cid, num in shown_numbers(o_stubs, o_rows, scope).items():
             if num is not None:
@@ -733,8 +708,6 @@ def delete_feed(feed_id):
     if err:
         return err
     delete_xml_artifact(f'feed-{slug}')
-    delete_xml_artifact(f'feed-{slug}-native')
-    delete_xml_artifact(f'feed-{slug}-native-m3u')
     _invalidate_and_refresh_xml()
     return jsonify({'status': 'deleted', 'slug': slug})
 

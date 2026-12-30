@@ -239,15 +239,13 @@ A built-in **Default** feed is created automatically and includes all enabled ch
 /feeds/default/epg.xml
 /feeds/sports/m3u
 /feeds/sports/epg.xml
-/feeds/sports/m3u/gracenote    # Gracenote half of an older split feed (being retired)
-/feeds/sports/m3u/mixed        # Channels DVR: Gracenote and XMLTV channels in one playlist
-/feeds/sports/native/m3u       # every channel on the scraped guide, no Gracenote
-/feeds/sports/native/epg.xml
 ```
 
-**Which playlist to use:** a feed's plain `/m3u` (and the main `/m3u`) leaves out every channel that has a Gracenote ID. In Channels DVR, use `/m3u/mixed`. In Jellyfin, Emby, TiviMate and other players, use the feed's `/native/m3u` with `/native/epg.xml` to get every channel.
+A feed's playlist has every channel that plays directly, and its `epg.xml` covers all of them, so the same pair works in Channels DVR, Jellyfin, Emby, TiviMate and other players. Channels with a Gracenote ID also carry it, which Channels DVR (2026.08.25 or newer) uses for their guide. `/m3u` and `/epg.xml` are the same for all your enabled channels. DRM channels are in separate [bridge](docs/bridge-methods.md) playlists.
 
-Native M3U playlists name their guide in the `#EXTM3U` header (`url-tvg` / `x-tvg-url`), so TiviMate and similar players load the EPG without a separate URL.
+The playlists name their guide in the `#EXTM3U` header (`url-tvg` / `x-tvg-url`), so TiviMate and similar players load the EPG without a separate URL.
+
+Older versions had separate `/gracenote`, `/mixed` and `/native` playlists. Those URLs still work; see [One playlist per feed](docs/gracenote-mixed-guide.md).
 
 Feed outputs are cached and served from disk — fast for players polling on a schedule.
 
@@ -274,14 +272,12 @@ As you set filters, the feed modal shows a live count of matching channels.
 - **Starting number** — where this feed's channel numbers start. Each feed numbers its channels on its own, and a channel keeps its number in that feed. The built-in Default feed and the main `/m3u` playlists share one set of numbers (the ones on the Channels page), starting at 5000 on fresh installs. A locked number (🔒, set on the Channels page) sets the main numbers only: the Default feed and the `/m3u` playlists. Other feeds number that channel like any other. To set a channel's number in one feed, click its number in the feed's channel order and type one (e.g. ESPN 420 in a Sports feed): it's a **feed lock**, kept in that feed through renumbering, reordering, a new starting number and a provider number, and held for the channel while it's out of the feed, until you unlock it (✕). A feed can also list sources to number first (**Source order**): those sources get its lowest numbers, then the rest by source name, channels alphabetical within each. **Sort by category** numbers channels by category instead (A–Z, uncategorized last), then by name. Numbers stay put, so a new order applies to every channel when you renumber the feed.
 - **Program posters** — the guide includes a poster for each program. If your player downloads and stores every one (Jellyfin can), turn off **Include program posters in the guide** under Settings → Feeds & Guide.
 - **Add to Channels DVR** — registers the feed as a custom M3U source in Channels DVR with one click. Configure the DVR server URL in **Settings** first. Re-adding keeps settings you made in the DVR, such as a stream limit.
-- **One mixed playlist**: each feed is a single playlist, added to Channels DVR as one source (needs Channels DVR 2026.08.25 or newer). Feeds still on separate standard and Gracenote playlists keep working and can be switched on the Feeds page; separate playlists are being retired, see [docs/gracenote-mixed-guide.md](docs/gracenote-mixed-guide.md).
-- **Add Native to Channels DVR** — adds the feed's native output as its own source: every channel in the feed, all using FastChannels' scraped guide instead of Gracenote.
-- **Add whole feed as one source** (Beta, mixed feeds with [ah4c](#fastchannels-player) or [Built-in Capture](#built-in-capture-beta)) — one Channels DVR source carrying the feed's regular channels and its bridged DRM channels. Each channel is routed when it's tuned, so it keeps its URL if it starts or stops needing the bridge.
+- **Add whole feed as one source** (Beta, with [ah4c](#fastchannels-player) or [Built-in Capture](#built-in-capture-beta)) — one Channels DVR source carrying the feed's regular channels and its bridged DRM channels. Each channel is routed when it's tuned, so it keeps its URL if it starts or stops needing the bridge.
 - **Max Channels** — Channels DVR works best with 750 or fewer channels per source. The feed modal warns you if you're over.
 
 ### Using with Plex (unsupported)
 
-Jellyfin, Emby, and Channels DVR accept a feed's M3U + EPG URLs directly — paste and go. Use the native pair for Jellyfin and Emby, and the mixed playlist for Channels DVR (see [Feeds](#feeds)). **Plex**
+Jellyfin, Emby, and Channels DVR accept a feed's M3U + EPG URLs directly — paste and go. **Plex**
 is the exception: its Live TV & DVR only ingests from HDHomeRun-style tuners, so it needs a bridge
 (Channels DVR's Plex-tuner mode, or Threadfin) in front of FastChannels. It works but we **don't
 officially support it** — if you have the choice, use one of the apps above instead. For power users
@@ -437,9 +433,9 @@ Gracenote station IDs link channels to Channels DVR's guide database for rich EP
 
 - **Auto** — a scraper or the community CSV assigns the ID automatically when available (e.g. Pluto's native station IDs)
 - **Manual** — you set the ID yourself; a scrape never overwrites it
-- **Off** — the channel is excluded from Gracenote routing entirely
+- **Off** — the channel never uses Gracenote
 
-A feed's `/m3u/mixed` playlist carries these Gracenote IDs to Channels DVR (2026.08.25 or newer); the separate `/m3u/gracenote` playlists are [being retired](docs/gracenote-mixed-guide.md). A curated community CSV fills in IDs for sources that don't expose native ones; configure or browse it from **Settings**.
+A feed's playlist carries these IDs to Channels DVR (2026.08.25 or newer). A curated community CSV fills in IDs for sources that don't expose native ones; configure or browse it from **Settings**.
 
 ### Channel flags
 

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from .channel_tags import AUTO_EVENT_REASONS, EVENT_RETIRED_REASON
 from .extensions import db
 from .generators.m3u import (
-    _provider_number_sources, _selected_channel_stubs, feed_to_query_filters,
+    _parse_gracenote_id, _provider_number_sources, feed_to_query_filters,
 )
 from .models import AppSettings, Channel, Feed, FeedChannelNumber, Source
 
@@ -24,9 +24,43 @@ _FEED_NAMESPACE_BASE = 200000
 _UNCONFIGURED_CHNUM_FALLBACK_START = 5000
 
 
+def _has_gracenote_claim(ch) -> bool:
+    """
+    True if a channel has a Gracenote ID, valid or not.
+
+    Broader than _parse_gracenote_id only for the dedicated gracenote_id
+    column: any non-empty value there counts, even one that fails the format
+    regex. The slug fallback stays as strict as _parse_gracenote_id's own
+    check, since an ordinary channel name with a pipe in it ("FOX LOCAL
+    Dallas | Fort Worth") slugifies to the same shape as the legacy Roku
+    "{play_id}|{gracenote_id}" encoding that fallback exists for.
+    """
+    if getattr(ch, 'gracenote_mode', None) == 'off':
+        return False
+    return bool((getattr(ch, 'gracenote_id', None) or '').strip() or _parse_gracenote_id(ch))
+
+
+def _guide_partition(channels, gracenote, max_ch):
+    """The playlist the previous code put these channels in: gracenote False is
+    the standard one, True the separate Gracenote one, 'mixed' the two together
+    (each with the cap on its own channels)."""
+    cap = int(max_ch) if max_ch else None
+    std = [ch for ch in channels if not _has_gracenote_claim(ch)][:cap]
+    gn = [ch for ch in channels if _parse_gracenote_id(ch)][:cap]
+    if gracenote == 'mixed':
+        keep = {ch.id for ch in std} | {ch.id for ch in gn}
+        return [ch for ch in channels if ch.id in keep]
+    return gn if gracenote else std
+
+
 def _selected_channels(filters, *, gracenote=False):
     from .generators.m3u import _selected_channels as selected
-    return selected(filters, gracenote=gracenote)
+    return _guide_partition(selected(filters, capped=False), gracenote, (filters or {}).get('max_channels'))
+
+
+def _selected_channel_stubs(filters, *, gracenote=False):
+    from .generators.m3u import _selected_channel_stubs as selected
+    return _guide_partition(selected(filters, capped=False), gracenote, (filters or {}).get('max_channels'))
 
 
 def feed_namespace_start(feed: Feed, *, gracenote: bool) -> int:

@@ -45,8 +45,8 @@ def _apply_gracenote_update(channel: Channel, raw_value, raw_mode=None) -> str |
         # Turning routing off must NOT destroy the stored/suggested ID — keep it
         # dormant so the channel can be re-enabled later, and so scraper-supplied
         # suggestions (e.g. HDHomeRun station IDs) survive an off toggle. The
-        # generators already exclude off-mode channels from the Gracenote M3U
-        # regardless of the stored ID. Use the 'clear_ids' bulk action to wipe.
+        # generators already leave the ID of an off-mode channel out of the
+        # playlist, whatever is stored. Use the 'clear_ids' bulk action to wipe.
         # An explicit ID supplied alongside mode=off still updates the value.
         channel.gracenote_mode = 'off'
         channel.gracenote_locked = False
