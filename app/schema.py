@@ -1418,6 +1418,18 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
             text("UPDATE sources SET display_name = 'Warner Bros Discovery TVE (TNT, TBS, truTV, TCM)' "
                  "WHERE name = 'warner_tve' AND display_name = 'Warner Bros Discovery TVE'")
         )
+        # Discovery TVE moved to the Bolt backend: its channels' guide_key went
+        # from a network abbreviation (TLC, SCI, IDS) to the stable numeric id
+        # that is already their source_channel_id. Align the stored guide_key so
+        # the first post-upgrade scrape doesn't read the format change as a
+        # content swap and flag all ~15 channels for Gracenote review (their
+        # gracenote_id is unchanged). Exact (new guide_key IS the id) and
+        # idempotent.
+        conn.execute(
+            text("UPDATE channels SET guide_key = source_channel_id "
+                 "WHERE source_id IN (SELECT id FROM sources WHERE name = 'discovery_tve') "
+                 "AND (guide_key IS NULL OR guide_key <> source_channel_id)")
+        )
         # Free Events is all temporary event channels; past an hour, moved
         # start times and new games show up late. Its max_scrape_interval is
         # 60 (2026-12-22); bring down any value saved before the cap.
