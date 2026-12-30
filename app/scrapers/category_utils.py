@@ -2268,6 +2268,156 @@ _NAME_OVERRIDES: dict[str, str] = {
     'upn sitcoms pluto tv':                  'Classic TV',
     'bet throwbacks':                        'Classic TV',
     'el chavo':                              'Classic TV',
+
+    # ── 2026-12-30 Samsung audit ─────────────────────────────────────────────
+    # The 2026-12-28 mirror change (#138) moved Samsung TV Plus onto Samsung's
+    # TV API, whose genres are broader. Local affiliate stations now arrive in a
+    # "News" group (or "Entertainment"/"Documentary"/"Drama"/crime for the ones
+    # Samsung files oddly), so category_for_channel settles them at the scraper
+    # step (step 3) and the name-based Local News patterns (step 4) never run.
+    # Their name forms also don't match the step-2 patterns ("ABC7"/"FOX13" with
+    # no space, leading-number stations). Pin each to Local News by name. All
+    # verified local in the samsung lineup 2026-12-30; EPG checked where the
+    # name was ambiguous (Fox43 = WPMT local, carries syndicated crime filler).
+    '10 tampa bay':                          'Local News',
+    '11alive':                               'Local News',
+    '12news':                                'Local News',
+    '13 news now':                           'Local News',
+    '13 on your side':                       'Local News',
+    '24/7 now news dayton':                  'Local News',
+    '25 news kxxv / krhd':                   'Local News',
+    '5 on your side':                        'Local News',
+    '9news':                                 'Local News',
+    'abc10':                                 'Local News',
+    'abc11 north carolina':                  'Local News',
+    'abc13 houston':                         'Local News',
+    'abc15 arizona':                         'Local News',
+    'abc30 central ca':                      'Local News',
+    'abc7 bay area':                         'Local News',
+    'abc7 chicago':                          'Local News',
+    'abc7 los angeles':                      'Local News',
+    'abc7 new york':                         'Local News',
+    'abc7 wwsb':                             'Local News',
+    'action news jax':                       'Local News',
+    "arizona's family":                      'Local News',
+    'boston 25':                             'Local News',
+    'cbs8':                                  'Local News',
+    'first coast news':                      'Local News',
+    'fox 13 salt lake':                      'Local News',
+    'fox13 memphis':                         'Local News',
+    'fox17 west michigan':                   'Local News',
+    'fox23 tulsa':                           'Local News',
+    'fox43':                                 'Local News',
+    'fox61':                                 'Local News',
+    'hawaii news now':                       'Local News',
+    'idaho news 6 boise':                    'Local News',
+    'lex18 lexington':                       'Local News',
+    'n+ univision 24/7 los angeles':         'Local News',
+    'n+ univision 24/7 nueva york':          'Local News',
+    'nbc26 green bay':                       'Local News',
+    'news 3 wtkr norfolk':                   'Local News',
+    'news 5 cleveland':                      'Local News',
+    'q2 news billings':                      'Local News',
+    'wsb atlanta':                           'Local News',
+    # WN <city> — a local-news brand (joins the existing 'wn charlotte' above);
+    # Samsung splits these between its "News" and "Entertainment" groups.
+    'wn atlanta':                            'Local News',
+    'wn baltimore':                          'Local News',
+    'wn boston':                             'Local News',
+    'wn chicago':                            'Local News',
+    'wn cleveland':                          'Local News',
+    'wn dallas/ft worth':                    'Local News',
+    'wn denver':                             'Local News',
+    'wn detroit':                            'Local News',
+    'wn houston':                            'Local News',
+    'wn indianapolis':                       'Local News',
+    'wn los angeles':                        'Local News',
+    'wn miami':                              'Local News',
+    'wn minneapolis':                        'Local News',
+    'wn nashville':                          'Local News',
+    'wn new york':                           'Local News',
+    'wn orlando':                            'Local News',
+    'wn philadelphia':                       'Local News',
+    'wn phoenix':                            'Local News',
+    'wn pittsburgh':                         'Local News',
+    'wn portland':                           'Local News',
+    'wn raleigh-durham':                     'Local News',
+    'wn sacramento':                         'Local News',
+    'wn salt lake city':                     'Local News',
+    'wn san diego':                          'Local News',
+    'wn san francisco':                      'Local News',
+    'wn seattle':                            'Local News',
+    'wn st louis':                           'Local News',
+    'wn tampa':                              'Local News',
+    'wn washington dc':                      'Local News',
+
+    # ── 2026-12-30 monthly NULL-bucket audit ─────────────────────────────────
+    # Cable networks YouTube TV (and a few free_networks sub-nets) carry with no
+    # upstream genre and no sibling/name signal. Classified by network identity;
+    # East/West/HD and no-space "STARZEncore" variants spelled out since the
+    # _NETWORK_SUFFIX_RE key-stripping doesn't cover every spelling here.
+    '800 lb gorilla':                        'Comedy',
+    'horse & country':                       'Sports',
+    'pettv+':                                'Nature',
+    'sanetv':                                'Entertainment',
+    'awe':                                   'Lifestyle',
+    'antena 3 internacional hd':             'Latino',
+    'bounce':                                'Entertainment',
+    'c-span2':                               'News',
+    'c-span3':                               'News',
+    'cars.tv':                               'Automotive',
+    'comet tv':                              'Sci-Fi',
+    'de película (hd)':                      'Movies',
+    'de película clásico':                   'Movies',
+    'discovery familia':                     'Documentary',
+    'foro tv hd':                            'News',
+    'gma life tv':                           'International',
+    'gma pinoy tv':                          'International',
+    'hbo east':                              'Movies',
+    'hbo hits east':                         'Movies',
+    'hbo latino east':                       'Latino',
+    'hbo max 2':                             'Movies',
+    'here tv':                               'Entertainment',
+    'hogar de hgtv':                         'Home & DIY',
+    'huntstream':                            'Outdoors',
+    'id':                                    'True Crime',
+    'justicecentral.tv':                     'True Crime',
+    'mlf-bass channel':                      'Outdoors',
+    'nasa+ earth views':                     'Science',
+    'nat geo':                               'Documentary',
+    'nat geo mundo':                         'Documentary',
+    'nuestra tele internacional':            'Latino',
+    'own':                                   'Entertainment',
+    'paramount':                             'Entertainment',
+    'pets.tv':                               'Nature',
+    'recipe.tv':                             'Food',
+    'starz east':                            'Movies',
+    'starz west':                            'Movies',
+    'starzencore action':                    'Action & Adventure',
+    'starzencore black':                     'Movies',
+    'starzencore classic':                   'Movies',
+    'starzencore east':                      'Movies',
+    'starzencore español':                   'Latino',
+    'starzencore suspense':                  'Movies',
+    'starzencore west':                      'Movies',
+    'screenpix':                             'Movies',
+    'screenpix action':                      'Action & Adventure',
+    'screenpix voices':                      'Movies',
+    'showtime east':                         'Movies',
+    'showtime west':                         'Movies',
+    'telehit':                               'Music',
+    'telehit música':                        'Music',
+    'the filipino channel':                  'International',
+    'usa 4k':                                'Entertainment',
+    'vsin':                                  'Sports',
+    'willow':                                'Sports',
+    'willow 2':                              'Sports',
+    'world at war':                          'History',
+    'youtube tv zen':                        'Ambiance',
+    'zee channel: &tv':                      'International',
+    'zee tv usa':                            'International',
+    'zing usa':                              'International',
+    'bein extra español':                    'Sports',
 }
 
 
@@ -2286,6 +2436,16 @@ _PHILO_NAME_OVERRIDES: dict[str, str] = {
     'starz encore classic':  'Movies',
     'starz encore español':  'Latino',
     'starz encore suspense': 'Movies',
+}
+
+
+# Samsung-scoped overrides: names that are a specific channel on Samsung TV Plus
+# but mean a different (correctly-categorized) channel on another source, so a
+# global override would misclassify the other one. "10TV" is Samsung's WBNS
+# Columbus local-news feed, but YouTube TV has a "10TV" it deliberately keeps as
+# a real broadcast station ('Broadcast', not 'Local News').
+_SAMSUNG_NAME_OVERRIDES: dict[str, str] = {
+    '10tv': 'Local News',
 }
 
 
@@ -2451,6 +2611,8 @@ def category_for_channel(name: str, raw_category: str | None, source_name: str |
     # 1. Exact override
     if source_name == 'philo' and name_lower in _PHILO_NAME_OVERRIDES:
         return _PHILO_NAME_OVERRIDES[name_lower]
+    if source_name == 'samsung' and name_lower in _SAMSUNG_NAME_OVERRIDES:
+        return _SAMSUNG_NAME_OVERRIDES[name_lower]
     override = _NAME_OVERRIDES.get(name_lower)
     if override:
         return override
@@ -2556,6 +2718,12 @@ def explain_category(name: str, raw_category: str | None, source_name: str | Non
             'source': 'override',
             'rule': 'philo_name_override',
             'detail': 'Matched a Philo channel name with no genre in its guide.',
+        }
+    if source_name == 'samsung' and name_lower in _SAMSUNG_NAME_OVERRIDES:
+        return {
+            'source': 'override',
+            'rule': 'samsung_name_override',
+            'detail': 'Matched a Samsung-scoped channel-name override (name collides with another source).',
         }
     if name_lower in _NAME_OVERRIDES:
         return {
