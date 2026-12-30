@@ -47,8 +47,12 @@ class YouTubeLive(Network):
     def __init__(self, key: str, name: str, handle: str, lineup: list[tuple[str, str, str, str]],
                  category: str = 'Science'):
         self.key, self.name, self.handle = key, name, handle
-        # (channel id, channel name, title regex, description)
-        self.lineup = [(cid, cname, re.compile(rx, re.I), desc) for cid, cname, rx, desc in lineup]
+        # (channel id, channel name, title regex, description[, gracenote id])
+        self.lineup = []
+        for row in lineup:
+            cid, cname, rx, desc = row[:4]
+            gid = row[4] if len(row) > 4 else None
+            self.lineup.append((cid, cname, re.compile(rx, re.I), desc, gid))
         self.category = category
 
     def _live_video(self, entries: list[dict], rx) -> str | None:
@@ -59,11 +63,12 @@ class YouTubeLive(Network):
 
     def channels(self, s):
         entries, avatar = _streams(self.handle)
-        return [NetChannel(cid, cname, cid, logo=avatar, category=self.category, description=desc)
-                for cid, cname, rx, desc in self.lineup if self._live_video(entries, rx)]
+        return [NetChannel(cid, cname, cid, logo=avatar, category=self.category,
+                           gracenote_id=gid, description=desc)
+                for cid, cname, rx, desc, gid in self.lineup if self._live_video(entries, rx)]
 
     def resolve(self, s, ref: str) -> str:
-        rx = next((rx for cid, _n, rx, _d in self.lineup if cid == ref), None)
+        rx = next((rx for cid, _n, rx, _d, _g in self.lineup if cid == ref), None)
         if rx is None:
             raise EventNotUp(f'{self.name}: unknown stream {ref!r}')
         vid = self._live_video(_streams(self.handle)[0], rx)
@@ -130,7 +135,7 @@ NETWORKS = [
          "24/7 views of SpaceX engine testing at McGregor, Texas."),
     ]),
     YouTubeLive('petcollective', 'The Pet Collective', '@petcollective', [
-        ('live', 'The Pet Collective', r'^\W*WATCH LIVE\b.*24/7', 'Funny pet videos, 24/7.'),
+        ('live', 'The Pet Collective', r'^\W*WATCH LIVE\b.*24/7', 'Funny pet videos, 24/7.', '121165'),
     ], category='Nature'),
     TYT('tyt', 'TYT', '@TheYoungTurks', [
         ('live', 'The Young Turks', r'^LIVE: TYT News', "TYT's live shows and replays: news and politics."),
