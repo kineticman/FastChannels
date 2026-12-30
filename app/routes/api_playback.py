@@ -905,6 +905,12 @@ def preview_channel(channel_id):
     info = _get_playback_info(ch, fast_mode=fast_mode, browser=True)
     stream_type = info['stream_type']
     preview_url = info['preview_url']
+    # The watch-page preview is read-only: ask our own /play/ routes not to
+    # auto-disable (or renumber) the channel if this probe fails, so previewing
+    # a review-status channel the account can't play doesn't retire it. Only
+    # applied to our own /play/ URLs, never a direct CDN or bridge URL.
+    if preview_url and preview_url.startswith('/play/'):
+        preview_url += ('&' if '?' in preview_url else '?') + 'preview=1'
     play_url = info['play_url']
     playback_mode = info['playback_mode']
     license_url = info['license_url']

@@ -1235,6 +1235,8 @@ def fubo_manifest_proxy(channel_id: str):
         master_url = scraper.resolve(channel.stream_url)
     except StreamDeadError as e:
         logger.error('[fubo-proxy] channel confirmed dead for %s: %s', raw_id[:40], e)
+        if request.args.get('preview') == '1':
+            return _unavailable_response(str(e))
         trigger_channel_auto_disable(channel.id, 'Dead')
         return _gone_response()
     except Exception as e:
@@ -1719,6 +1721,8 @@ def stirr_manifest_proxy(channel_id: str):
         master_url = scraper.resolve(channel.stream_url)
     except StreamDeadError as e:
         logger.error('[stirr-proxy] channel confirmed dead for %s: %s', channel_id, e)
+        if request.args.get('preview') == '1':
+            return _unavailable_response(str(e))
         trigger_channel_auto_disable(channel.id, 'Dead')
         return _gone_response()
     except Exception as e:
@@ -3670,6 +3674,12 @@ def play(source_name: str, channel_id: str):
     if _channel_is_retired(channel):
         return _gone_response()
 
+    # The admin watch-page preview appends ?preview=1 — a read-only "does this
+    # play?" check. A failure on a preview must NOT auto-disable the channel or
+    # drop its number (previewing a review-status channel the account isn't
+    # entitled to would otherwise retire it); we still resolve and report why.
+    _is_preview = request.args.get('preview') == '1'
+
     # A web page (custom, or a capture_page source's channel) is recorded by
     # Built-in Capture, like any capture channel.
     from ..capture.pageurl import is_page_channel
@@ -3820,9 +3830,12 @@ def play(source_name: str, channel_id: str):
                 '[play] channel confirmed dead ip=%s source=%s channel_id=%s channel_name=%s: %s',
                 client_ip, source_name, channel_id, channel.name, e,
             )
-            trigger_channel_auto_disable(channel.id, 'Dead')
             resolved_url = None
-            resolve_dead = True
+            if _is_preview:
+                resolve_error = str(e)
+            else:
+                trigger_channel_auto_disable(channel.id, 'Dead')
+                resolve_dead = True
         except TVENotAuthorizedError as e:
             # A definitive "no" from Adobe Pass (the TV-provider account
             # simply isn't entitled to this network) — same certainty class
@@ -3837,9 +3850,12 @@ def play(source_name: str, channel_id: str):
                 '[play] channel not authorized ip=%s source=%s channel_id=%s channel_name=%s: %s',
                 client_ip, source_name, channel_id, channel.name, e,
             )
-            trigger_channel_auto_disable(channel.id, 'NotAuthorized')
             resolved_url = None
-            resolve_dead = True
+            if _is_preview:
+                resolve_error = str(e)
+            else:
+                trigger_channel_auto_disable(channel.id, 'NotAuthorized')
+                resolve_dead = True
         except TVEAuthError as e:
             # A missing or expired TV-provider sign-in is an expected 503,
             # not an unhandled scraper failure. The per-network settings row
@@ -4057,7 +4073,8 @@ def play(source_name: str, channel_id: str):
     # A Widevine match is DRM on purpose; the check would disable it.
     _drm_match = source_name == 'paramount' and channel.source_channel_id.startswith('event:')
     if (channel.is_active and resolved_url and resolved_url.startswith('http')
-            and not _is_muxed and not _is_playlist and not _drm_match and _manifest_check):
+            and not _is_muxed and not _is_playlist and not _drm_match and _manifest_check
+            and not _is_preview):
         from flask import current_app
         _app = current_app._get_current_object()
         _channel_id = channel.id
