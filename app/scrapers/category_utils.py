@@ -2369,7 +2369,7 @@ _NAME_OVERRIDES: dict[str, str] = {
     'comet tv':                              'Sci-Fi',
     'de película (hd)':                      'Movies',
     'de película clásico':                   'Movies',
-    'discovery familia':                     'Documentary',
+    'discovery familia':                     'Kids',
     'foro tv hd':                            'News',
     'gma life tv':                           'International',
     'gma pinoy tv':                          'International',
