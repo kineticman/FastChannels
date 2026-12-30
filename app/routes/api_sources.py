@@ -1089,6 +1089,37 @@ def save_source_config(source_id):
                 db.session.delete(ch)
                 event_deleted += 1
 
+    # Gray Local News: deselecting stations is a deliberate "stop using these",
+    # so drop the removed stations' channels now instead of waiting out the
+    # reconcile miss-threshold / orphan grace (same reasoning as PBS and Free
+    # Networks above). Doing it here also keeps a large deselect from reaching
+    # the scrape as a sudden channel drop, which the suspicious-collapse guard
+    # would read as an upstream glitch — preserving the old rows active and
+    # setting source.last_error, so the stations never actually leave. The
+    # always-on shared channels (InvestigateTV / Local News Live) are matched
+    # by their call signs and never touched; each station channel stores its
+    # station label as its description, so match removed stations on that to
+    # leave the kept stations' channels (and their assigned numbers) alone.
+    gray_deleted = 0
+    if source.name == 'gray_local' and gray_stations_changed:
+        from ..models import FeedChannelNumber
+        from ..chnum import delete_channel_rows
+        from ..scrapers.gray_local import SHARED, clean_station_filter, station_label
+        try:
+            old_sites = set(clean_station_filter(old.get('station_filter')))
+        except ValueError:
+            old_sites = set()
+        removed_sites = old_sites - set(current.get('station_filter') or [])
+        if removed_sites:
+            removed_labels = [station_label(s) for s in removed_sites]
+            for ch in source.channels.filter(
+                    Channel.source_channel_id.notin_(list(SHARED)),
+                    Channel.description.in_(removed_labels)).all():
+                FeedChannelNumber.query.filter_by(channel_id=ch.id).delete(synchronize_session=False)
+                delete_channel_rows([ch.id])
+                db.session.delete(ch)
+                gray_deleted += 1
+
     source.config = current
     auto_enabled = False
     if (
@@ -1100,7 +1131,7 @@ def save_source_config(source_id):
         source.is_enabled = True
         auto_enabled = True
     db.session.commit()
-    if pbs_deleted or event_deleted:
+    if pbs_deleted or event_deleted or gray_deleted:
         _invalidate_and_refresh_xml()
     full_scrape_queued = False
     if source.name == 'sling' and (creds_changed or sling_lineup_changed) and source.is_enabled:
@@ -1160,7 +1191,7 @@ def save_source_config(source_id):
         'is_enabled': source.is_enabled,
         'auto_enabled': auto_enabled,
         'full_scrape_queued': full_scrape_queued,
-        'deleted_channels': pbs_deleted + event_deleted,
+        'deleted_channels': pbs_deleted + event_deleted + gray_deleted,
         'config_complete': config_complete,
         'config_status': config_status,
     })
