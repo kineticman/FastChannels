@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 SOURCE = 'discovery_tve'
 _SUBSCRIPTION = 'subscription'
-CHANNEL_SCHEME = 'discovery-tve://channel/'    # a linear channel: <channelId>/<editId>
+CHANNEL_SCHEME = 'discovery-tve://channel/'    # a linear channel: <sourceChannelId>/<editId>
 UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36')
 SITE = 'https://play.discovery.com'
@@ -255,7 +255,11 @@ class DiscoveryTVEScraper(BaseScraper):
                 name=name,
                 slug=f'{_norm(name).replace(" ", "-")}-tve',
                 logo_url=ch.get('logo'),
-                stream_url=f'{CHANNEL_SCHEME}{ch["id"]}/{ch["edit_id"]}',
+                # First component is source_channel_id (not the Bolt channelId),
+                # so resolve()'s per-tune license cache key matches the id the
+                # license proxy passes. The Bolt channelId isn't needed again —
+                # playbackInfo keys only on the editId. (Mirrors hbomax.py.)
+                stream_url=f'{CHANNEL_SCHEME}{source_id}/{ch["edit_id"]}',
                 stream_type='dash',
                 category=category,
                 language=infer_language(ch['name']),
@@ -374,7 +378,9 @@ class DiscoveryTVEScraper(BaseScraper):
 
 
 def _parse_stream_url(raw_url: str) -> tuple[str, str]:
-    """(channelId, editId) from a discovery-tve://channel/<channelId>/<editId> URL."""
+    """(sourceChannelId, editId) from a discovery-tve://channel/<id>/<editId> URL.
+    The first component is the channel's source_channel_id (the license proxy's
+    lookup key), not the Bolt channelId."""
     if not (raw_url or '').startswith(CHANNEL_SCHEME):
         raise ValueError(f'Unsupported Discovery TVE stream URL: {raw_url}')
     channel_id, _, edit_id = raw_url[len(CHANNEL_SCHEME):].partition('/')
