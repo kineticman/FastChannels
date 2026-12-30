@@ -1478,8 +1478,12 @@
                 <div class="drm-note">⚠ All streams from this source are DRM-protected and will not play on most clients.</div>
                 {% endif %}
 
-                {% if this_cat == 'tve' and source.name != 'versant_tve' %}
-                <div class="config-note">This source authenticates with your TV-provider account under <a href="/admin/settings#settings-card-tve">Settings → Credentials</a> — nothing to configure here.</div>
+                {# Only the plain shared-TVE sources (no per-source config of their own)
+                   get this note. Sources with their own sign-in card — Discovery's
+                   browser login, the direct-vs-provider picker, Versant, etc. — have
+                   cfg_status != 'none' and render their own controls below. #}
+                {% if this_cat == 'tve' and cfg_status == 'none' %}
+                <div class="config-note">This source signs in with your TV provider under <a href="/admin/settings#settings-card-tve">Settings → TV Everywhere</a> — nothing to set up here.</div>
                 {% endif %}
                 {% if source.name == 'fox_tve' %}
                 <div class="config-note recommend-note"><strong>Recommended: use FOX One instead.</strong> If your TV provider works with FOX One (under Subscription Sources), use that: it carries more channels, including your local FOX station. Keep FOX TVE if FOX One won't sign in with your provider.</div>
