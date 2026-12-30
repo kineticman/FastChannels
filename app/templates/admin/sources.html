@@ -7344,7 +7344,7 @@
         if (n.family && !n.unsupported && sourceId != null) {
           if (signedIn) {
             out = `<button type="button" class="tve-st-out" title="Open the sign-in options below" onclick="tveSigninToggle(${sourceId})">Re-sign in</button>`
-              + `<button type="button" class="tve-st-out" title="Forget this network's saved sign-in. The TV provider choice stays." onclick="tveSigninSignOut(${sourceId}, '${n.family}', ${n.requestor_id ? `'${n.requestor_id}'` : 'null'}, '${escapeHtml(_tveSigninShortLabel(n.label)).replace(/'/g, "\\'")}')">Sign out</button>`;
+              + `<button type="button" class="tve-st-out" title="Forget this network's saved sign-in. The TV provider choice stays." onclick="tveSigninSignOut(${sourceId}, '${n.family}', ${n.requestor_id ? `'${n.requestor_id}'` : 'null'}, '${escapeHtml(_tveSigninShortLabel(n.label)).replace(/'/g, "\\'")}', ${info.browser_login ? 'true' : 'false'})">Sign out</button>`;
           } else {
             out = `<button type="button" class="btn btn-run tve-st-in" onclick="tveSigninToggle(${sourceId})">Sign in</button>`;
           }
@@ -7368,15 +7368,30 @@
       else _tveSigninOpen.delete(sourceId);
     }
 
-    async function tveSigninSignOut(sourceId, family, requestorId, label) {
+    async function tveSigninSignOut(sourceId, family, requestorId, label, usesBrowser) {
       if (!confirm(`Sign out of ${label}? Its saved sign-in is forgotten. The TV provider choice stays, and no other network is affected.`)) return;
+      // Opt-in: a browser sign-in remembers you, so re-signin is normally one
+      // click. Offer to also forget the browser when you need a truly fresh
+      // login (different account, or a stale session). Default is to keep it
+      // (Cancel). The profile is shared, so this affects all TV-provider logins.
+      let forgetBrowser = false;
+      if (usesBrowser) {
+        forgetBrowser = confirm(
+          `Also forget the saved browser login?\n\n` +
+          `Leave this (Cancel) for a normal sign-out — the browser remembers you, so signing back in is one click.\n\n` +
+          `Choose OK only if you want the next sign-in to start completely fresh (e.g. switching accounts, or a stuck session). ` +
+          `This signs the browser out of ALL TV-provider logins; their saved sign-ins stay, they just re-prompt next time.`);
+      }
       try {
         const r = await fetch('/api/settings/tve/signout', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ family, requestor_id: requestorId }),
+          body: JSON.stringify({ family, requestor_id: requestorId, forget_browser: forgetBrowser }),
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) { alert(d.error || 'Could not sign out.'); return; }
+        if (forgetBrowser && d.browser_forgotten) {
+          alert('Signed out and the saved browser login was forgotten. The next sign-in will start fresh.');
+        }
         const info = await (await fetch(`/api/sources/${sourceId}/tve-signin`)).json();
         const state = document.getElementById(`tve-signin-${sourceId}-state`);
         if (state) state.innerHTML = _tveSigninStatusHtml(info, sourceId);
