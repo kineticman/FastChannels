@@ -37,13 +37,14 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from .base import BaseScraper, ChannelData, ProgramData, infer_language
+from .base import BaseScraper, ChannelData, ConfigField, ProgramData, infer_language
 from ..gracenote_map import resolve_gracenote
 from ..tve.adobe_pass import TVEAuthError, TVENotAuthorizedError
 
 logger = logging.getLogger(__name__)
 
 SOURCE = 'discovery_tve'
+_SUBSCRIPTION = 'subscription'
 CHANNEL_SCHEME = 'discovery-tve://channel/'    # a linear channel: <channelId>/<editId>
 UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36')
@@ -141,9 +142,26 @@ class DiscoveryTVEScraper(BaseScraper):
     license_url = LICENSE_BASE
     all_channels_require_drm_bridge = True
 
+    # How the account is entitled: through a TV provider (Adobe Pass TVE, the
+    # browser sign-in below) or a direct Discovery+ subscription. Same pattern
+    # as sportsnet_pittsburgh_tve / dazn_tve: the generic card renderer shows
+    # this choice and hides the TV-provider section for a direct subscriber.
+    config_schema = [
+        ConfigField('sign_in_method', 'How do you sign in?', field_type='select', default='tve',
+                    options=[{'value': 'tve', 'label': 'Through my TV provider (cable / streaming package)'},
+                             {'value': _SUBSCRIPTION, 'label': 'Direct with a Discovery+ account'}],
+                    help_text='TV provider: sign in with your provider below. Discovery+: sign in with your '
+                              'Discovery+ account (direct sign-in is being added — use a TV provider for now).'),
+    ]
+
     def __init__(self, config: dict | None = None):
         super().__init__(config)
         self.session.headers.update({'User-Agent': UA})
+
+    def _subscriber(self) -> bool:
+        """True when set to a direct Discovery+ subscription rather than a TV
+        provider. (The Discovery+ sign-in itself is wired separately.)"""
+        return (self.config.get('sign_in_method') or 'tve') == _SUBSCRIPTION
 
     # ── auth / session ───────────────────────────────────────────────────────
 
