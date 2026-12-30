@@ -45,7 +45,11 @@ from app.tve.browser_login.common import (
 logger = logging.getLogger(__name__)
 
 _SOURCE_NAME = 'discovery_tve'
-SIGNIN_URL = 'https://play.discovery.com/'
+# Deep-link straight to the provider picker ("Connect Your Provider"). The
+# homepage buries sign-in behind the account menu and a "Sign in with TV
+# Provider" button whose label moves around, so landing on the picker is far
+# more reliable; the user then clicks their provider and drives the login.
+SIGNIN_URL = 'https://play.discovery.com/auth/providers'
 _PROFILE_DIR = '/data/browser_profiles/mvpd_tve'
 _LOGIN_TIMEOUT_SECONDS = 240
 
