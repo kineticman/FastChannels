@@ -1649,6 +1649,21 @@
     </div>
   </div>
 
+  <!-- TVE source interactive browser sign-in (Discovery, …) -->
+  <div class="modal-overlay" id="tve-browser-login-modal" onclick="closeTveBrowserLogin(event)">
+    <div class="modal" onclick="event.stopPropagation()" style="max-width:1340px;">
+      <h2>Sign in to your TV provider</h2>
+      <p id="tve-browser-login-status" style="margin-bottom:0.75rem;">Launching browser…</p>
+      <img id="tve-browser-login-frame" alt="TV provider sign-in" tabindex="0" draggable="false"
+           onmousedown="tblFrameMousedown(event)" onkeydown="tblFrameKeydown(event)"
+           onmousemove="tblFrameMousemove(event)" ondragstart="return false;"
+           style="max-width:100%;width:1280px;border:1px solid var(--border);border-radius:4px;cursor:text;outline-offset:2px;background:#111;user-select:none;">
+      <div class="modal-actions">
+        <button class="btn btn-cancel" type="button" onclick="_closeTveBrowserLogin(true)">Cancel</button>
+      </div>
+    </div>
+  </div>
+
   <!-- FOX One interactive browser sign-in (TV-provider login) -->
   <div class="modal-overlay" id="foxone-login-modal" onclick="closeFoxOneLoginModal(event)">
     <div class="modal" onclick="event.stopPropagation()" style="max-width:1340px;">
@@ -7156,6 +7171,127 @@
       _slingLoginSendInput({ type: 'key', key: event.key });
     }
 
+    // ── TVE source browser sign-in (Discovery, …) ───────────────────────────
+    // A separate per-source TV-provider sign-in that opens a browser right here
+    // (relay), used where there's no phone link. Endpoints are the shared MVPD
+    // relay under /settings/tve/<family>/browser-login/*; the login job saves
+    // the session on the source. Mirrors the Sling relay.
+    let _tblSourceId = null, _tblFamily = null, _tblName = '', _tblTimer = null,
+        _tblDone = false, _tblDragging = false, _tblLastMove = 0;
+
+    async function tveSigninByBrowser(sourceId, family) {
+      // Save the provider choice first, so the login knows which provider to use.
+      const saved = await saveTveSignin(sourceId);
+      if (!saved) return;
+      openTveBrowserLogin(sourceId, family, getSourceName(sourceId));
+    }
+
+    function openTveBrowserLogin(sourceId, family, sourceName) {
+      _tblSourceId = sourceId; _tblFamily = family; _tblName = sourceName; _tblDone = false;
+      if (_tblTimer) { clearTimeout(_tblTimer); _tblTimer = null; }
+      const modal = document.getElementById('tve-browser-login-modal');
+      const frame = document.getElementById('tve-browser-login-frame');
+      const status = document.getElementById('tve-browser-login-status');
+      frame.removeAttribute('src');
+      frame.style.visibility = 'hidden';
+      status.className = '';
+      status.textContent = 'Launching browser…';
+      modal.classList.add('open');
+      fetch(`/settings/tve/${family}/browser-login/start`, { method: 'POST' })
+        .then(r => r.json())
+        .then(d => {
+          if (d && d.error) { status.className = 'error'; status.textContent = '✗ ' + d.error; _tblDone = true; }
+        })
+        .catch(() => {})
+        .finally(() => { if (!_tblDone) _pollTveBrowserLogin(); });
+    }
+
+    function closeTveBrowserLogin(event) {
+      if (event && event.target !== document.getElementById('tve-browser-login-modal')) return;
+      _closeTveBrowserLogin(true);
+    }
+
+    function _closeTveBrowserLogin(cancel) {
+      document.getElementById('tve-browser-login-modal').classList.remove('open');
+      if (_tblTimer) { clearTimeout(_tblTimer); _tblTimer = null; }
+      const family = _tblFamily;
+      _tblSourceId = null; _tblFamily = null;
+      if (cancel && !_tblDone && family) {
+        fetch(`/settings/tve/${family}/browser-login/stop`, { method: 'POST' }).catch(() => {});
+      }
+    }
+
+    async function _pollTveBrowserLogin() {
+      if (!_tblSourceId) return;
+      const sourceId = _tblSourceId, family = _tblFamily;
+      try {
+        const r = await fetch(`/settings/tve/${family}/browser-login/state`);
+        const d = await r.json();
+        if (_tblSourceId !== sourceId) return;  // modal closed/reopened mid-poll
+        const status = document.getElementById('tve-browser-login-status');
+        const frame = document.getElementById('tve-browser-login-frame');
+        if (d.screenshot) { frame.src = `data:image/jpeg;base64,${d.screenshot}`; frame.style.visibility = 'visible'; }
+        if (d.state === 'success') {
+          _tblDone = true;
+          status.className = 'success';
+          status.textContent = '✓ Signed in.';
+          setTimeout(() => { _closeTveBrowserLogin(false); loadSourceConfig(sourceId, _tblName || getSourceName(sourceId)); }, 1800);
+          return;
+        }
+        if (d.state === 'error' || d.state === 'stopped') {
+          _tblDone = true;
+          status.className = d.state === 'error' ? 'error' : '';
+          status.textContent = (d.state === 'error' ? '✗ ' : '') + (d.message || 'Sign-in stopped.');
+          return;  // leave open; user closes manually
+        }
+        status.className = '';
+        status.textContent = d.message || 'Signing in…';
+      } catch (e) { /* transient — keep polling */ }
+      _tblTimer = setTimeout(_pollTveBrowserLogin, 400);
+    }
+
+    function _tblScale(frame) {
+      const rect = frame.getBoundingClientRect();
+      return { x: (frame.naturalWidth || rect.width) / rect.width, y: (frame.naturalHeight || rect.height) / rect.height, rect };
+    }
+    function _tblSend(payload) {
+      if (!_tblFamily) return;
+      fetch(`/settings/tve/${_tblFamily}/browser-login/input`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      }).catch(() => {});
+    }
+    function tblFrameMousedown(event) {
+      if (!_tblSourceId) return;
+      const frame = event.currentTarget; frame.focus(); _tblDragging = true;
+      const { x: sx, y: sy, rect } = _tblScale(frame);
+      _tblSend({ type: 'mousedown', x: (event.clientX - rect.left) * sx, y: (event.clientY - rect.top) * sy });
+    }
+    document.addEventListener('mouseup', function (event) {
+      if (!_tblDragging) return;
+      _tblDragging = false;
+      const frame = document.getElementById('tve-browser-login-frame');
+      if (!frame) return;
+      const { x: sx, y: sy, rect } = _tblScale(frame);
+      _tblSend({ type: 'mouseup', x: (event.clientX - rect.left) * sx, y: (event.clientY - rect.top) * sy });
+    });
+    function tblFrameMousemove(event) {
+      if (!_tblSourceId) return;
+      const now = performance.now();
+      if (now - _tblLastMove < 60) return;  // throttle to ~16/s
+      _tblLastMove = now;
+      const frame = event.currentTarget;
+      const { x: sx, y: sy, rect } = _tblScale(frame);
+      _tblSend({ type: 'mousemove', x: (event.clientX - rect.left) * sx, y: (event.clientY - rect.top) * sy });
+    }
+    function tblFrameKeydown(event) {
+      if (!_tblSourceId) return;
+      event.preventDefault();
+      _tblSend({ type: 'key', key: event.key });
+    }
+    window.addEventListener('pagehide', () => {
+      if (_tblFamily && !_tblDone) navigator.sendBeacon(`/settings/tve/${_tblFamily}/browser-login/stop`);
+    });
+
     // ── TVE source: shared or separate TV provider sign-in ──────────────────
     // cfg.tve_signin is only sent for sources that can sign in with their own
     // TV provider login instead of the one under Settings → TV Everywhere. A
@@ -7257,6 +7393,7 @@
 
     function renderTveSigninConfig(sourceId, info) {
       const separate = info.mode === 'separate';
+      const browserFamily = info.browser_login;   // set: sign-in opens a browser here, not a phone link
       const several = (info.networks || []).length > 1;
       // Nothing to sign in through yet: the options are the only way forward.
       const needsSetup = !(info.networks || []).length || (separate ? !info.provider_id : !info.shared_provider);
@@ -7291,12 +7428,17 @@
               <input type="text" placeholder="Search TV providers" autocomplete="off" style="margin-bottom:0.35rem"
                      oninput="tveSigninFilterProviders(${sourceId}, this.value)">
               <select id="tve-signin-${sourceId}-provider">${providerOpts}</select>
-              <div class="help">You sign in on your phone or computer with a link — no username or password is stored here.${several ? ' This source has several networks; each gets its own link, one after another.' : ''}</div>
+              <div class="help">${browserFamily
+                ? 'A browser opens right here — pick your TV provider and sign in. Only the sign-in itself is kept, no username or password.'
+                : `You sign in on your phone or computer with a link — no username or password is stored here.${several ? ' This source has several networks; each gets its own link, one after another.' : ''}`}</div>
             </div>
           </div>
           <div style="margin-top:0.5rem">
-            <button class="btn btn-run" type="button" id="tve-signin-${sourceId}-start" onclick="tveSigninByPhone(${sourceId})"
-                    title="Get a link and QR code to sign in on your own phone or computer">Sign in on my phone</button>
+            ${browserFamily
+              ? `<button class="btn btn-run" type="button" id="tve-signin-${sourceId}-start" onclick="tveSigninByBrowser(${sourceId}, '${escapeHtml(browserFamily)}')"
+                    title="Open a browser here to sign in to your TV provider">Sign in with a browser</button>`
+              : `<button class="btn btn-run" type="button" id="tve-signin-${sourceId}-start" onclick="tveSigninByPhone(${sourceId})"
+                    title="Get a link and QR code to sign in on your own phone or computer">Sign in on my phone</button>`}
           </div>
           <div id="tve-signin-${sourceId}-link" style="display:none;margin-top:0.75rem;padding:0.8rem 0.9rem;border:1px solid var(--border);border-radius:6px">
             <div id="tve-signin-${sourceId}-link-status" style="margin-bottom:0.5rem">Getting a sign-in link…</div>
@@ -7714,6 +7856,52 @@
         <span class="config-status" id="config-status-${sourceId}"></span>`;
     }
 
+    // Discovery networks (Food Network, HGTV, TLC, ID, …). Same choice-card UX
+    // as Tennis Channel: pick a TV provider or (later) a direct Discovery+
+    // account. The TV-provider branch signs in with a browser right here.
+    function renderDiscoveryConfig(sourceId, values, cfg) {
+      const direct = values.sign_in_method === 'subscription';
+      const tveSignin = cfg && cfg.tve_signin ? renderTveSigninSection(sourceId, cfg.tve_signin) : '';
+      const choice = (value, name, about) => `
+        <button type="button" class="dz-choice-card${(direct ? 'subscription' : 'tve') === value ? ' on' : ''}"
+                data-method="${value}" onclick="discoverySetMethod(${sourceId}, '${value}')">
+          <span><b>${name}</b><span class="dz-sub">${about}</span></span>
+        </button>`;
+      return `
+        ${DZ_CHOICE_CSS}
+        <div class="config-title">Discovery TVE Settings</div>
+        <div class="config-note">Food Network, HGTV, Discovery, TLC, ID, Animal Planet and the rest of the Discovery
+          networks. These are DRM (Widevine) streams, so they play only through a
+          <a href="/admin/bridge">DRM bridge</a> (FastChannels Player or PrismCast).</div>
+        <div class="dz-choice">
+          ${choice('tve', 'My TV provider', 'Discovery networks through cable, satellite or a streaming TV package.')}
+          ${choice('subscription', 'Direct with Discovery+', 'A Discovery+ account you pay for. No TV provider needed.')}
+        </div>
+        <input type="hidden" id="cfg-${sourceId}-sign_in_method" data-key="sign_in_method" value="${direct ? 'subscription' : 'tve'}">
+
+        <div id="discovery-direct-${sourceId}" style="${direct ? '' : 'display:none'}">
+          <div class="signin-box" style="margin-top:0">
+            <div class="dz-status warn" role="status"><span class="dz-dot"></span><div>
+              <b>Discovery+ direct sign-in is being added</b>
+              <div class="dz-sub">Signing in with a Discovery+ account instead of a TV provider isn't wired up yet.
+                For now, choose "My TV provider" above.</div>
+            </div></div>
+          </div>
+        </div>
+
+        <div id="discovery-tve-${sourceId}" style="${direct ? 'display:none' : ''}">${tveSignin}</div>
+        <span class="config-status" id="config-status-${sourceId}"></span>`;
+    }
+
+    function discoverySetMethod(sourceId, method) {
+      document.getElementById(`cfg-${sourceId}-sign_in_method`).value = method;
+      document.querySelectorAll(`#source-config-${sourceId} .dz-choice-card`).forEach(c =>
+        c.classList.toggle('on', c.dataset.method === method));
+      document.getElementById(`discovery-direct-${sourceId}`).style.display = method === 'subscription' ? '' : 'none';
+      document.getElementById(`discovery-tve-${sourceId}`).style.display = method === 'subscription' ? 'none' : '';
+      saveSourceConfig(sourceId);
+    }
+
     // The status line already says whose sign-in it is.
     function _tennisError(message) {
       const m = message.replace(/^Tennis Channel: /, '');
@@ -7994,6 +8182,8 @@
         return renderDaznConfig(sourceId, schema, values, cfg);
       } else if (sourceName === 'tennis_tve') {
         return renderTennisConfig(sourceId, values, cfg);
+      } else if (sourceName === 'discovery_tve') {
+        return renderDiscoveryConfig(sourceId, values, cfg);
       } else if (sourceName === 'pbs') {
         return renderPbsConfig(sourceId, schema, values);
       }

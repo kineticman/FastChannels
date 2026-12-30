@@ -143,7 +143,16 @@ def _source_signin_payload(source_name: str) -> dict:
                                  'last_error_message', 'last_error_at', 'unsupported')}
         for row in _source_status_rows(source_name)
     ]
+    # Sources whose TV-provider sign-in runs an interactive browser here (a
+    # relay) rather than a phone link. The value is the browser-login endpoint
+    # family, i.e. /settings/tve/<family>/browser-login/*.
+    info['browser_login'] = _BROWSER_LOGIN_SIGNIN.get(source_name)
     return info
+
+
+# source name -> browser-login endpoint family (its sign-in opens a browser
+# here instead of a phone link).
+_BROWSER_LOGIN_SIGNIN = {'discovery_tve': 'discovery'}
 
 
 def _separate_login_refusal(source_name: str | None):
@@ -559,13 +568,14 @@ def amcn_browser_login_start():
 @tve_bp.route('/settings/tve/discovery/browser-login/start', methods=['POST'])
 def discovery_browser_login_start():
     from .tasks import trigger_discovery_browser_login
+    from ..tve.accounts import tve_account_for
 
-    refusal = _separate_login_refusal('discovery_tve')
-    if refusal:
-        return refusal
-    account = get_or_create_shared_tve_account()
-    if not account.is_enabled:
-        return jsonify({'error': 'Enable and save the TVE account first.'}), 400
+    # Discovery's session is a cookie jar stored on the source config, so the
+    # browser sign-in works the same for a separate per-source login as for the
+    # shared one — the account only supplies which TV provider to pre-select.
+    account = tve_account_for('discovery_tve')
+    if not account or not account.is_enabled:
+        return jsonify({'error': 'Pick a TV provider for Discovery first.'}), 400
     cfg = account.config or {}
     mso_id = (cfg.get('yt_dlp_mso_id') or cfg.get('selected_mso_id') or 'Cox').strip()
     reason = unsupported_network_reason('discovery', mso_id)
