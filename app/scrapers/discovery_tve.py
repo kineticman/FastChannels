@@ -31,6 +31,7 @@ carry across the platform migration unchanged.
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import time
@@ -260,6 +261,24 @@ class DiscoveryTVEScraper(BaseScraper):
         logger.info('[discovery-tve] access token refreshed (good ~4h)')
         return True
 
+    # Renew when under this much life remains. The scrape cadence (3h) is below
+    # the ~4h st TTL, so a scrape always lands with more than this left and can
+    # renew a still-valid token; 45 min of slack covers clock skew and a slow
+    # scrape without refreshing needlessly often.
+    _REFRESH_SLACK_SECONDS = 45 * 60
+
+    def _refresh_if_near_expiry(self) -> None:
+        """Proactively renew the st before it lapses, so an idle box never lets
+        the session die between scrapes (which would force a re-sign-in). Paired
+        with the sub-4h scrape cadence this keeps both the st and the rotating rt
+        continuously fresh, independent of the rt's own (unmeasured) lifetime.
+        Best-effort: the reactive refresh on the request below still covers an
+        already-expired token (e.g. the first scrape after a long outage)."""
+        left = _st_seconds_left(self.config.get('cookie_jar') or {})
+        if left is not None and left < self._REFRESH_SLACK_SECONDS:
+            logger.info('[discovery-tve] access token has %.0f min left; renewing ahead of expiry', left / 60)
+            self._refresh_token()
+
     def _sign_in_needed(self) -> TVEAuthError:
         from ..tve.signin_notice import mark_signin_needed
         mark_signin_needed('discovery', _SIGN_IN_MSG)
@@ -273,13 +292,16 @@ class DiscoveryTVEScraper(BaseScraper):
         cached = getattr(self, '_channels_cache', None)
         if cached is not None:
             return cached
+        # Renew the token ahead of its ~4h expiry so the session stays alive on
+        # an idle box (see _refresh_if_near_expiry). Runs once per scrape, since
+        # this result is cached for the run.
+        self._refresh_if_near_expiry()
         r = self.session.get(f'{HOME}{CHANNELS_ROUTE}', headers=self._headers(),
                              params=_ROUTE_PARAMS, timeout=30)
-        # The access token lapses ~4h after sign-in, so a periodic scrape that
-        # lands after then gets 401/invalid-token. Refresh from the rt and retry
-        # (same as resolve()): this keeps the session alive in the background
-        # and the guide fresh on an idle box, instead of spuriously demanding a
-        # re-sign-in. The worker persists the rotated jar after the scrape.
+        # Belt-and-braces: if the token had already lapsed (e.g. first scrape
+        # after a long gap), the request 401s/invalid-tokens — refresh from the
+        # rt and retry (same as resolve()). The worker persists the rotated jar
+        # after the scrape.
         if _invalid_token(r) and self._refresh_token():
             r = self.session.get(f'{HOME}{CHANNELS_ROUTE}', headers=self._headers(),
                                  params=_ROUTE_PARAMS, timeout=30)
@@ -568,3 +590,20 @@ def _invalid_token(r) -> bool:
     refreshing the token from the stored rt."""
     return r.status_code == 401 or (r.status_code == 400
                                     and _err(r) in ('invalid.access.token', 'invalid.token'))
+
+
+def _st_seconds_left(jar: dict) -> float | None:
+    """Seconds until the stored Bolt access token (st) expires, read from its
+    JWT exp claim; None when there's no readable st/exp. Used to renew the token
+    proactively before it lapses rather than only after a request has failed."""
+    st = next((c.get('value') for c in (jar.get('cookies') or [])
+               if c.get('name') == 'st'), None)
+    if not st:
+        return None
+    try:
+        payload = st.split('.')[1]
+        payload += '=' * (-len(payload) % 4)
+        exp = json.loads(base64.urlsafe_b64decode(payload)).get('exp')
+        return float(exp) - time.time() if exp else None
+    except Exception:  # noqa: BLE001
+        return None
