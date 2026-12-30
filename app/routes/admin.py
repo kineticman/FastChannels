@@ -902,6 +902,12 @@ def sources():
         name: getattr(cls, 'is_beta', False)
         for name, cls in all_scrapers.items()
     }
+    # A short "what channels is this?" line for sources whose name alone doesn't
+    # say (e.g. Versant → USA, E!, CNBC, …). Shown muted under the source name.
+    network_hints = {
+        name: (getattr(cls, 'ui_networks_hint', '') or '')
+        for name, cls in all_scrapers.items()
+    }
     source_categories = {
         name: getattr(cls, 'source_category', 'fast')
         for name, cls in all_scrapers.items()
@@ -1058,6 +1064,7 @@ def sources():
                            config_required=config_required,
                            under_development=under_development,
                            beta_sources=beta_sources,
+                           network_hints=network_hints,
                            source_categories=source_categories,
                            source_mix=source_mix,
                            bridge_ready=bridge_ready,
