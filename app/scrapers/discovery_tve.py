@@ -275,6 +275,14 @@ class DiscoveryTVEScraper(BaseScraper):
             return cached
         r = self.session.get(f'{HOME}{CHANNELS_ROUTE}', headers=self._headers(),
                              params=_ROUTE_PARAMS, timeout=30)
+        # The access token lapses ~4h after sign-in, so a periodic scrape that
+        # lands after then gets 401/invalid-token. Refresh from the rt and retry
+        # (same as resolve()): this keeps the session alive in the background
+        # and the guide fresh on an idle box, instead of spuriously demanding a
+        # re-sign-in. The worker persists the rotated jar after the scrape.
+        if _invalid_token(r) and self._refresh_token():
+            r = self.session.get(f'{HOME}{CHANNELS_ROUTE}', headers=self._headers(),
+                                 params=_ROUTE_PARAMS, timeout=30)
         if r.status_code in (401, 403):
             raise self._sign_in_needed()
         r.raise_for_status()
