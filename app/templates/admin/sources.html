@@ -7197,7 +7197,7 @@
       status.className = '';
       status.textContent = 'Launching browser…';
       modal.classList.add('open');
-      fetch(`/settings/tve/${family}/browser-login/start`, { method: 'POST' })
+      fetch(`/api/settings/tve/${family}/browser-login/start`, { method: 'POST' })
         .then(r => r.json())
         .then(d => {
           if (d && d.error) { status.className = 'error'; status.textContent = '✗ ' + d.error; _tblDone = true; }
@@ -7217,7 +7217,7 @@
       const family = _tblFamily;
       _tblSourceId = null; _tblFamily = null;
       if (cancel && !_tblDone && family) {
-        fetch(`/settings/tve/${family}/browser-login/stop`, { method: 'POST' }).catch(() => {});
+        fetch(`/api/settings/tve/${family}/browser-login/stop`, { method: 'POST' }).catch(() => {});
       }
     }
 
@@ -7225,7 +7225,7 @@
       if (!_tblSourceId) return;
       const sourceId = _tblSourceId, family = _tblFamily;
       try {
-        const r = await fetch(`/settings/tve/${family}/browser-login/state`);
+        const r = await fetch(`/api/settings/tve/${family}/browser-login/state`);
         const d = await r.json();
         if (_tblSourceId !== sourceId) return;  // modal closed/reopened mid-poll
         const status = document.getElementById('tve-browser-login-status');
@@ -7256,7 +7256,7 @@
     }
     function _tblSend(payload) {
       if (!_tblFamily) return;
-      fetch(`/settings/tve/${_tblFamily}/browser-login/input`, {
+      fetch(`/api/settings/tve/${_tblFamily}/browser-login/input`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
       }).catch(() => {});
     }
@@ -7289,7 +7289,7 @@
       _tblSend({ type: 'key', key: event.key });
     }
     window.addEventListener('pagehide', () => {
-      if (_tblFamily && !_tblDone) navigator.sendBeacon(`/settings/tve/${_tblFamily}/browser-login/stop`);
+      if (_tblFamily && !_tblDone) navigator.sendBeacon(`/api/settings/tve/${_tblFamily}/browser-login/stop`);
     });
 
     // ── TVE source: shared or separate TV provider sign-in ──────────────────
