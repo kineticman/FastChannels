@@ -1410,6 +1410,14 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
         conn.execute(
             text("UPDATE sources SET display_name = 'CBS' WHERE name = 'cbs_sports' AND display_name = 'CBS Sports'")
         )
+        # warner_tve is the Turner networks (TNT/TBS/truTV/TCM), separate from
+        # the lifestyle/factual "Discovery TVE" source — the two labels were too
+        # easy to confuse. Spell out its channels. Only the untouched old label
+        # is renamed, so a user's own rename is left alone.
+        conn.execute(
+            text("UPDATE sources SET display_name = 'Warner Bros Discovery TVE (TNT, TBS, truTV, TCM)' "
+                 "WHERE name = 'warner_tve' AND display_name = 'Warner Bros Discovery TVE'")
+        )
         # Free Events is all temporary event channels; past an hour, moved
         # start times and new games show up late. Its max_scrape_interval is
         # 60 (2026-12-22); bring down any value saved before the cap.
