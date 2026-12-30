@@ -123,8 +123,12 @@ def _network_meta(name: str) -> tuple[str | None, str]:
     if key in _NETWORKS:
         return _NETWORKS[key]
     # Loose match: a stored alias contained in the Bolt name (e.g. "Science"
-    # inside "Science Channel") or vice-versa.
+    # inside "Science Channel") or vice-versa. Skip short aliases (id, sci, ahc,
+    # own, …) here — as bare substrings they mis-map unrelated names, and each
+    # already has an exact full-name key above, so nothing real is lost.
     for alias, meta in _NETWORKS.items():
+        if len(alias) < 4:
+            continue
         if alias in key or key in alias:
             return meta
     return None, 'Documentary'
@@ -324,12 +328,21 @@ class DiscoveryTVEScraper(BaseScraper):
             return []
         channels = self._cms_channels()
         out: list[ChannelData] = []
+        seen_ids: set[str] = set()
         for ch in channels:
             num_id, category = _network_meta(ch['name'])
             # Keep the stable numeric id when the network is known, so numbers,
             # Gracenote locks and the enabled flag survive the migration. A new
             # network falls back to its Bolt channelId.
             source_id = num_id or f'b-{ch["id"]}'
+            if source_id in seen_ids:
+                # Two networks resolved to the same stable id (a loose-match
+                # mis-map). Don't let one silently overwrite the other on
+                # upsert: fall back to this one's unique Bolt channelId.
+                logger.warning('[discovery-tve] %r collided on id %s; using its Bolt id instead',
+                               ch['name'], source_id)
+                num_id, source_id = None, f'b-{ch["id"]}'
+            seen_ids.add(source_id)
             name = _DISPLAY_NAMES.get(num_id or '', ch['name'])
             gracenote = resolve_gracenote('discovery_tve', lookup_key=source_id)
             out.append(ChannelData(
