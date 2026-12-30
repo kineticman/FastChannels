@@ -264,6 +264,7 @@ class DaznTVEScraper(BaseScraper):
     source_name = 'dazn_tve'
     added_in = '5.7.0'
     display_name = 'DAZN'
+    ui_networks_hint = 'YES, MSG, FIFA+ and DAZN free channels'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 90  # keeps the 2-hour DAZN token renewed

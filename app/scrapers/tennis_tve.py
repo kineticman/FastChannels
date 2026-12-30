@@ -127,6 +127,7 @@ class TennisTVEScraper(MvpdCooldownMixin, BaseScraper):
     source_name = 'tennis_tve'
     added_in = '5.7.0'
     display_name = 'Tennis Channel TVE'
+    ui_networks_hint = 'Tennis Channel, Tennis Channel 2, Pickleball TV'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 720

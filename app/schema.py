@@ -1412,11 +1412,13 @@ def ensure_runtime_schema(*, fresh_install: bool | None = None) -> None:
         )
         # warner_tve is the Turner networks (TNT/TBS/truTV/TCM), separate from
         # the lifestyle/factual "Discovery TVE" source — the two labels were too
-        # easy to confuse. Spell out its channels. Only the untouched old label
-        # is renamed, so a user's own rename is left alone.
+        # easy to confuse. The channels are now shown as a muted hint under the
+        # name on /admin/sources (ui_networks_hint), so drop the parenthetical
+        # that an earlier release crammed into the name. Only that exact
+        # auto-set label is reverted, so a user's own rename is left alone.
         conn.execute(
-            text("UPDATE sources SET display_name = 'Warner Bros Discovery TVE (TNT, TBS, truTV, TCM)' "
-                 "WHERE name = 'warner_tve' AND display_name = 'Warner Bros Discovery TVE'")
+            text("UPDATE sources SET display_name = 'Warner Bros Discovery TVE' "
+                 "WHERE name = 'warner_tve' AND display_name = 'Warner Bros Discovery TVE (TNT, TBS, truTV, TCM)'")
         )
         # Discovery TVE moved to the Bolt backend: its channels' guide_key went
         # from a network abbreviation (TLC, SCI, IDS) to the stable numeric id

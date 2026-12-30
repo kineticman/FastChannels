@@ -135,6 +135,7 @@ class CNNTVEScraper(MvpdCooldownMixin, BaseScraper):
     source_name = 'cnn_tve'
     added_in = '5.7.0'
     display_name = 'CNN TVE'
+    ui_networks_hint = 'CNN, CNN International, HLN'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 360

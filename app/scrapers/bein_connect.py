@@ -288,6 +288,7 @@ class BeinConnectScraper(BaseScraper):
 
     source_name = 'bein_connect'
     display_name = 'beIN SPORTS CONNECT'
+    ui_networks_hint = 'beIN SPORTS, beIN SPORTS en Español, XTRA'
     source_category = 'tve'
     is_premium = True
     is_beta = False

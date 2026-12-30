@@ -939,6 +939,7 @@ class FoxTVEScraper(MvpdCooldownMixin, BaseScraper):
     source_name = 'fox_tve'
     added_in = '5.0.0'
     display_name = 'FOX TVE'
+    ui_networks_hint = 'FS1, FS2, Big Ten Network, FOX News, FOX Business'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 720

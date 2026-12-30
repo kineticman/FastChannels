@@ -140,6 +140,7 @@ class DiscoveryTVEScraper(BaseScraper):
     source_name = 'discovery_tve'
     added_in = '5.0.0'
     display_name = 'Discovery TVE'
+    ui_networks_hint = 'Food Network, HGTV, TLC, Discovery, ID, Animal Planet, OWN'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 180

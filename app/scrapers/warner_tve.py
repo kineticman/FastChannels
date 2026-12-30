@@ -287,7 +287,8 @@ class WarnerTVEScraper(MvpdCooldownMixin, BaseScraper):
 
     source_name = 'warner_tve'
     added_in = '5.0.0'
-    display_name = 'Warner Bros Discovery TVE (TNT, TBS, truTV, TCM)'
+    display_name = 'Warner Bros Discovery TVE'
+    ui_networks_hint = 'TNT, TBS, truTV, TCM'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 720

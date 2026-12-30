@@ -391,6 +391,7 @@ class AENetworksTVEScraper(MvpdCooldownMixin, BaseScraper):
     source_name = 'aenetworks_tve'
     added_in = '5.0.0'
     display_name = 'A+E Networks TVE'
+    ui_networks_hint = 'A&E, History, Lifetime, FYI'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 720

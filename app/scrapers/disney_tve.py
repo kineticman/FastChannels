@@ -142,6 +142,7 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
     source_name = 'disney_tve'
     added_in = '5.7.0'
     display_name = 'Disney TVE'
+    ui_networks_hint = 'ABC, FX, Nat Geo, Freeform, Disney Channel'
     source_category = 'tve'
     is_premium = True
     scrape_interval = 360
