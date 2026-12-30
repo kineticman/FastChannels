@@ -1,819 +1,470 @@
+"""
+discovery_tve.py — Discovery TV Everywhere, on WBD's "Bolt" / Max platform.
+
+Rebuilt 2026-12-30. Discovery retired the old SonicAPI (api.discovery.com /
+watch.hgtv.com "gauth") + clear-HLS-on-Uplynk path: channelPlaybackInfo still
+returns 200 with entitlement but Uplynk 403s every signed URL, which is the
+"Discovery Family channels not working" 403 reported for Philo (and seen by
+Channels DVR's own TVE too). Live TVE now runs on the same Bolt platform as
+cnn_tve.py and hbomax.py:
+
+- Web API host is *.api.bolt.discovery.com. Anonymous/bootstrap/playbackInfo go
+  to default.any-any.prd.api.bolt.discovery.com; the TVE homemarket CMS
+  (channel list + guide) is default.tve-amer.prd.api.bolt.discovery.com. The
+  Widevine license proxy is on *.api.discomax.com (shared with HBO Max/CNN).
+- The web client authenticates by COOKIE (an `st` JWT, iss=fpa-issuer, ~4h),
+  no Authorization header and no HMAC. The sign-in (web `/gauth/broker/authorize`
+  → Adobe Pass requestor `discovery` → the TV provider, e.g. DirecTV → `/v2/login`)
+  is Arkose-gated, so it is driven by a headless Camoufox web login
+  (discovery_tve_login.py) that harvests the cookie jar — the cookie-jar pattern
+  of hbomax.py / the Xfinity TVE source. A headless phone-link (gauth-broker
+  device flow) is possible too and is planned as a second sign-in option; see
+  project_discovery_tve_bolt_migration memory.
+- Playback: POST /any/playback/v1/playbackInfo with the editId → Widevine DASH
+  on *.live.us.prd.media.max.com and a pre-signed license URL. Bridge-only (DRM),
+  default-off per channel by the stream audit when the plan doesn't include it.
+
+The channel list and guide are discovered from the Bolt CMS at scrape time (the
+UUID channelId/editId pairs rotate), then matched by network name to _NETWORKS
+so the long-standing numeric channel ids, categories and Gracenote mappings
+carry across the platform migration unchanged.
+"""
 from __future__ import annotations
 
-import base64
-import html
 import json
 import logging
-import secrets
 import time
 import uuid
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from urllib.parse import parse_qs, urlparse, urlsplit
 
-import requests
-
-from .base import BaseScraper, ChannelData, ProgramData
+from .base import BaseScraper, ChannelData, ProgramData, infer_language
 from ..gracenote_map import resolve_gracenote
-from ..tve.accounts import tve_account_for
-from ..tve.adobe_pass import MvpdCooldownMixin, TVEAuthError, TVENotAuthorizedError
+from ..tve.adobe_pass import TVEAuthError, TVENotAuthorizedError
 
 logger = logging.getLogger(__name__)
 
+SOURCE = 'discovery_tve'
+CHANNEL_SCHEME = 'discovery-tve://channel/'    # a linear channel: <channelId>/<editId>
+UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36')
+SITE = 'https://play.discovery.com'
 
-SCHEME = 'discovery-tve://'
-API_BASE = 'https://us1-prod-direct.watch.hgtv.com'
-CALLBACK_BASE = 'https://us1-prod.disco-api.com'
-AUTH_HOST = 'https://auth.watch.hgtv.com'
-WATCH_BASE = 'https://watch.hgtv.com'
-BRAND_ID = '5af07ab86b66d16f0e095063'
-PARTNER_ID = '55e9d01a6b66d1244474bbe5'
-UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36'
-SESSION_CACHE_KEY = 'discovery_tve_session'
-# A signed-in session is reused until Discovery itself rejects it — there is
-# no local TTL. The `st` cookie from /login is a JWT with no `exp` claim, so
-# there's nothing to read a lifetime from. This used to be 90s (a 2026-08-17
-# measurement of one session dying at ~214s), then 23h after a 2026-09-25
-# re-measure (Xfinity sign-in: the login `st`, never refreshed, still played
-# at 146 min and passed /users/me at 176 min; a later sign-in didn't
-# invalidate it; /token doesn't rotate `st`). The 23h cap was itself the
-# failure on 2026-09-26: a Spectrum session that had served 8 scrapes was
-# discarded at 23h without ever asking Discovery, and since Spectrum can only
-# be signed in with the browser, every scrape after that failed with "sign in
-# again". _cached_session() checks /users/me before every reuse and resolve()
-# signs in again once if playback rejects the cached session, so a dead
-# session costs one sign-in, not a failed play. Both log the session's age
-# when it's rejected, which is how the real upper bound gets measured.
+# Bolt hosts (web).
+ANON = 'https://default.any-any.prd.api.bolt.discovery.com'    # anon token, bootstrap, playbackInfo
+HOME = 'https://default.tve-amer.prd.api.bolt.discovery.com'   # TVE homemarket: cms routes
+# Any Bolt license URL; each tune's real pre-signed one comes from playbackInfo.
+LICENSE_BASE = 'https://busy.any-any.prd.api.discomax.com/drm-proxy/any/drm-proxy/drm/license/widevine'
 
+# Web client identity (from a 2026-12-30 play.discovery.com capture).
+CLIENT_VERSION = '22.0.3'
+# appBundle for playbackInfo. Max/CNN use their own bundle id; Discovery web is
+# the `discovery` app. Verified/adjusted at first live tune.
+APP_BUNDLE = 'discovery'
 
-@dataclass(frozen=True)
-class DiscoveryTVEChannel:
-    channel_id: str
-    code: str
-    slug: str
-    name: str
-    package: str
-    logo_url: str
-    category: str = 'Lifestyle'
+# The TVE homemarket CMS surfaces that list the linear networks and their guide.
+CHANNELS_ROUTE = '/cms/routes/schedule'
+_ROUTE_PARAMS = {'include': 'default',
+                 'decorators': 'viewingHistory,isFavorite,contentAction,badges'}
 
-    @property
-    def stream_url(self) -> str:
-        return f'{SCHEME}{self.channel_id}'
+_SIGN_IN_MSG = ('Discovery TVE: not signed in yet — sign in with your TV provider '
+                'for Discovery TVE under Settings (on your phone works too).')
 
-
-CHANNELS: dict[str, DiscoveryTVEChannel] = {
-    '161': DiscoveryTVEChannel('161', 'TLC', 'tlc', 'TLC', 'Tlc', 'https://us1-prod-images.disco-api.com/2020/08/06/0222b622-66b4-32f1-ab8b-0d2894a527d6.png'),
-    '162': DiscoveryTVEChannel('162', 'FOOD', 'food-network', 'Food Network', 'FoodNetwork', 'https://us1-prod-images.disco-api.com/2020/08/06/6455539f-2683-30ed-9106-611f7f19d73d.png', 'Food'),
-    '163': DiscoveryTVEChannel('163', 'DSC', 'discovery', 'Discovery', 'Discovery', 'https://us1-prod-images.disco-api.com/2020/08/06/1b0657af-8f5f-3aa1-9311-abf6c1daa616.png', 'Documentary'),
-    '164': DiscoveryTVEChannel('164', 'DLF', 'discovery-life', 'Discovery Life', 'DiscoveryLife', 'https://us1-prod-images.disco-api.com/2022/03/01/4ee66450-e834-3f40-914f-972dd610e6da.png'),
-    '165': DiscoveryTVEChannel('165', 'IDS', 'investigation-discovery', 'Investigation Discovery', 'InvestigationDiscovery', 'https://us1-prod-images.disco-api.com/2020/08/06/02a255a8-8590-3e46-827e-b1e56023aa14.png', 'Crime'),
-    '166': DiscoveryTVEChannel('166', 'SCI', 'science', 'Science', 'Science', 'https://us1-prod-images.disco-api.com/2021/01/05/0f248bf0-5098-3b41-b449-d827a39a55c2.png', 'Science'),
-    '167': DiscoveryTVEChannel('167', 'APL', 'animal-planet', 'Animal Planet', 'AnimalPlanet', 'https://us1-prod-images.disco-api.com/2020/08/06/9fb1c51d-66f4-3f99-a56c-82ff8a22950b.png', 'Animals'),
-    '168': DiscoveryTVEChannel('168', 'OWN', 'own', 'OWN', 'OprahWinfrey', 'https://us1-prod-images.disco-api.com/2021/06/28/01252a56-9a48-3958-96db-bda2a0b24624.png', 'Entertainment'),
-    '169': DiscoveryTVEChannel('169', 'DAM', 'destination-america', 'Destination America', 'DestinationAmerica', 'https://us1-prod-images.disco-api.com/2021/06/28/5d5761ac-7d32-35a1-bf21-8f5dbeea7329.png', 'Travel'),
-    '170': DiscoveryTVEChannel('170', 'DTURBO', 'motortrend', 'Discovery Turbo', 'MotorTrend', 'https://us1-prod-images.disco-api.com/2026/01/22/ff592432-1c75-4270-8293-dd3ed42184b2.png', 'Auto'),
-    '171': DiscoveryTVEChannel('171', 'AHC', 'ahc', 'AHC', 'AmericanHeroes', 'https://us1-prod-images.disco-api.com/2020/12/09/d1ff93db-ed4c-3111-b606-6a741154de51.png', 'Documentary'),
-    '172': DiscoveryTVEChannel('172', 'HGTV', 'hgtv', 'HGTV', 'HomeAndGarden', 'https://us1-prod-images.disco-api.com/2020/08/06/859ddd5d-7e3d-3767-ab68-7a33cd99feed.png'),
-    '174': DiscoveryTVEChannel('174', 'COOK', 'cooking-channel', 'Cooking Channel', 'Cooking', 'https://us1-prod-images.disco-api.com/2021/06/28/938e1261-cf65-3b6f-98bc-361f781032c5.png', 'Food'),
-    '175': DiscoveryTVEChannel('175', 'TRAV', 'travel-channel', 'Travel Channel', 'Travel', 'https://us1-prod-images.disco-api.com/2020/11/04/90ab20ee-fa65-3983-ac62-f5590e9bf5d2.png', 'Travel'),
-    '222': DiscoveryTVEChannel('222', 'MAG', 'magnolia-network-preview-atve-us', 'Magnolia Network', 'MagnoliaNetPreview', 'https://us1-prod-images.disco-api.com/2020/12/16/d3f28f6f-7991-3810-a5ea-754297661fe2.png'),
+# Per-network metadata, so the Bolt UUID channels keep the numeric ids,
+# categories and Gracenote mappings they had on the old platform. Keyed by a
+# normalised network name; value is (stable_source_channel_id, category).
+# Aliases (second+ keys) cover name drift between platforms.
+_NETWORKS: dict[str, tuple[str, str]] = {
+    'tlc': ('161', 'Lifestyle'),
+    'food network': ('162', 'Food'),
+    'discovery': ('163', 'Documentary'),
+    'discovery channel': ('163', 'Documentary'),
+    'discovery life': ('164', 'Lifestyle'),
+    'investigation discovery': ('165', 'Crime'),
+    'id': ('165', 'Crime'),
+    'science': ('166', 'Science'),
+    'science channel': ('166', 'Science'),
+    'sci': ('166', 'Science'),
+    'animal planet': ('167', 'Animals'),
+    'own': ('168', 'Entertainment'),
+    'oprah winfrey network': ('168', 'Entertainment'),
+    'destination america': ('169', 'Travel'),
+    'discovery turbo': ('170', 'Auto'),
+    'motortrend': ('170', 'Auto'),
+    'ahc': ('171', 'Documentary'),
+    'american heroes channel': ('171', 'Documentary'),
+    'hgtv': ('172', 'Lifestyle'),
+    'cooking channel': ('174', 'Food'),
+    'travel channel': ('175', 'Travel'),
+    'trvl channel': ('175', 'Travel'),
+    'trvl': ('175', 'Travel'),
+    'magnolia network': ('222', 'Lifestyle'),
+    'magnolia': ('222', 'Lifestyle'),
 }
 
 
-def _session_rejected(r: requests.Response) -> bool:
-    """401 anywhere, or 400 from /token (how a dead `st` shows up there)."""
-    return r.status_code == 401 or (r.status_code == 400 and urlsplit(r.url).path == '/token')
+# Canonical display name by stable id, where the Bolt CMS uses an abbreviation
+# (SCI, TRVL Channel, Magnolia). Other networks keep the CMS name.
+_DISPLAY_NAMES = {
+    '166': 'Science',
+    '175': 'Travel Channel',
+    '222': 'Magnolia Network',
+}
 
 
-def channel_for_url(raw_url: str) -> DiscoveryTVEChannel | None:
-    parsed = urlparse(raw_url or '')
-    channel_id = parsed.netloc or parsed.path.lstrip('/').split('/')[0]
-    if not raw_url.startswith(SCHEME):
-        return None
-    return CHANNELS.get(channel_id)
+def _norm(name: str) -> str:
+    return ' '.join((name or '').strip().lower().split())
 
 
-def _auth_device_info(device_id: str) -> str:
-    return f'hgtv/4.5.0 (desktop/desktop; Windows/NT 10.0; {device_id}/6ed92d9d8e3518b46e90)'
+def _network_meta(name: str) -> tuple[str | None, str]:
+    """(stable numeric id or None, category) for a Bolt network name."""
+    key = _norm(name)
+    if key in _NETWORKS:
+        return _NETWORKS[key]
+    # Loose match: a stored alias contained in the Bolt name (e.g. "Science"
+    # inside "Science Channel") or vice-versa.
+    for alias, meta in _NETWORKS.items():
+        if alias in key or key in alias:
+            return meta
+    return None, 'Documentary'
 
 
-def _playback_device_info(device_id: str) -> str:
-    return f'hgtv/27.43.0 (desktop/desktop; unknown/unknown; {device_id})'
+class DiscoveryTVEScraper(BaseScraper):
+    """Discovery's linear TVE networks via the Bolt/Max platform (Widevine DASH)."""
 
-
-def _browser_headers() -> dict[str, str]:
-    return {
-        'User-Agent': UA,
-        'Accept': '*/*',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'Origin': WATCH_BASE,
-        'Referer': WATCH_BASE + '/',
-        'x-disco-client': 'WEB:UNKNOWN:hgtv:27.43.0',
-        'x-disco-params': 'realm=go,siteLookupKey=hgtv',
-    }
-
-
-def _auth_widget_headers(device_id: str, *, referer: str = AUTH_HOST + '/') -> dict[str, str]:
-    return {
-        'User-Agent': UA,
-        'Accept': '*/*',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'Origin': AUTH_HOST,
-        'Referer': referer,
-        'x-disco-client': 'WEB:10:WEB_AUTH:0.37.1',
-        'x-disco-params': 'realm=go,siteLookupKey=hgtv',
-        'x-device-info': _auth_device_info(device_id),
-    }
-
-
-def _gauth_headers(device_id: str, *, referer: str = AUTH_HOST + '/') -> dict[str, str]:
-    return {
-        'User-Agent': UA,
-        'Accept': 'application/json, text/plain, */*',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'Origin': AUTH_HOST,
-        'Referer': referer,
-        'x-device-info': _auth_device_info(device_id),
-    }
-
-
-def _jwt_exp(token: str) -> int | None:
-    try:
-        payload = token.split('.')[1]
-        payload += '=' * (-len(payload) % 4)
-        data = json.loads(base64.urlsafe_b64decode(payload.encode()).decode())
-        return int(data.get('exp')) if data.get('exp') else None
-    except Exception:
-        return None
-
-
-def _session_age(cached) -> str:
-    cached_at = int((cached or {}).get('cached_at') or 0) if isinstance(cached, dict) else 0
-    if not cached_at:
-        return 'unknown age'
-    return f'{(int(time.time()) - cached_at) / 3600:.1f}h'
-
-
-def _cookie_dict(session: requests.Session) -> dict[str, str]:
-    return session.cookies.get_dict()
-
-
-def _restore_cookies(session: requests.Session, cookies: dict[str, str]) -> None:
-    for name, value in (cookies or {}).items():
-        session.cookies.set(name, value, domain='.watch.hgtv.com', path='/')
-
-
-def _parse_datetime(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        if value.endswith('Z'):
-            value = value[:-1] + '+00:00'
-        dt = datetime.fromisoformat(value)
-        if dt.tzinfo is None:
-            return dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
-    except ValueError:
-        return None
-
-
-def _image_lookup(items: list[dict]) -> dict[str, str]:
-    images: dict[str, str] = {}
-    for item in items:
-        if item.get('type') != 'image':
-            continue
-        attrs = item.get('attributes') or {}
-        src = (attrs.get('src') or '').strip()
-        if src:
-            images[str(item.get('id'))] = src
-    return images
-
-
-def _first_image_url(item: dict, images: dict[str, str]) -> str | None:
-    rel_images = (((item.get('relationships') or {}).get('images') or {}).get('data') or [])
-    for rel in rel_images:
-        url = images.get(str(rel.get('id')))
-        if url:
-            return url
-    return None
-
-
-class DiscoveryBrowserSignInRequired(TVEAuthError):
-    """This provider can only be signed in with the browser flow, so an
-    unattended (scripted) sign-in can't renew Discovery's session. A plain
-    TVEAuthError, i.e. retryable: the channels aren't disabled, and a fresh
-    browser sign-in in Settings fixes it."""
-    signin_needed = True
-
-
-def _browser_signin_required(provider: str, *, separate: bool = False) -> DiscoveryBrowserSignInRequired:
-    """Builds the error and records it for the settings page, so an expired
-    session shows "sign in again" instead of just silently failing to play.
-    A later successful sign-in supersedes the recorded error. `separate`:
-    the source has its own login, signed in from its card under Sources."""
-    where = ('Use "Sign in on my phone" on the Discovery TVE card under Sources.' if separate
-             else 'Use Sign in under Settings → TV Everywhere (on your phone works too).')
-    message = (
-        f'Discovery TVE needs you to sign in again: {provider} sign-in can\'t be renewed '
-        f'automatically. {where}'
-    )
-    from ..tve.signin_notice import mark_signin_needed
-    mark_signin_needed('discovery', message)
-    return DiscoveryBrowserSignInRequired(message)
-
-
-def _raise_if_spectrum_routed(mso_id: str, mso_login_url: str, response: requests.Response) -> None:
-    """Confirmed live 2026-09-24: Adobe's authenticate call now answers for
-    BOTH mso_id=Spectrum and mso_id=Cox with a 200 auto-submit SAML form
-    posting to Spectrum's own IdP (tve.spectrum.net/openam/.../charter/idp)
-    — Cox's accounts have moved to Spectrum's login, so the scripted
-    login.cox.com path can never be reached any more. Spectrum's page is
-    reCAPTCHA/ThreatMetrix-gated, so only the browser flow can sign in there
-    (verified the same day). Raise a clear "sign in with the browser" error
-    instead of a confusing "did not return an MVPD login redirect"."""
-    if mso_id not in ('Cox', 'Spectrum') or mso_login_url:
-        return
-    try:
-        body = html.unescape(response.text or '')
-    except Exception:  # noqa: BLE001
-        return
-    if 'tve.spectrum.net' in body:
-        raise _browser_signin_required('Spectrum (including Cox)')
-
-
-class DiscoveryTVEScraper(MvpdCooldownMixin, BaseScraper):
     source_name = 'discovery_tve'
     added_in = '5.0.0'
     display_name = 'Discovery TVE'
     source_category = 'tve'
     is_premium = True
-    scrape_interval = 180  # upstream CMS route only returns a few hours of listings ahead
+    scrape_interval = 180
     stream_audit_enabled = True
+    license_url = LICENSE_BASE
+    all_channels_require_drm_bridge = True
 
-    def _session(self) -> requests.Session:
-        session = requests.Session()
-        self._configure_session(session)
-        session.headers.update(_browser_headers())
-        return session
+    def __init__(self, config: dict | None = None):
+        super().__init__(config)
+        self.session.headers.update({'User-Agent': UA})
 
-    def _cached_session(self) -> requests.Session | None:
-        cached = self.cache.get(SESSION_CACHE_KEY) or {}
-        if not isinstance(cached, dict):
-            return None
-        # Only a real `exp` from Discovery's login token ends a session early
-        # (see the comment by SESSION_CACHE_KEY). The old `expires_at` key
-        # held our own 23h guess and is ignored.
-        jwt_expires_at = int(cached.get('jwt_expires_at') or 0)
-        if jwt_expires_at and jwt_expires_at <= int(time.time()) + 15:
-            return None
-        cookies = cached.get('cookies') or {}
-        if not isinstance(cookies, dict) or not cookies.get('st'):
-            return None
-        session = self._session()
-        _restore_cookies(session, cookies)
-        # A network error, 429 or 5xx says nothing about the session — raise a
-        # retryable error rather than dropping it for a fresh sign-in, which
-        # Spectrum/Cox can't do without a browser.
+    # ── auth / session ───────────────────────────────────────────────────────
+
+    def _signed_in(self) -> bool:
+        jar = self.config.get('cookie_jar') or {}
+        return bool(jar.get('cookies'))
+
+    def _device_id(self) -> str:
+        jar = self.config.get('cookie_jar') or {}
+        return jar.get('device_id') or str(uuid.uuid5(uuid.NAMESPACE_DNS, 'fc-discovery-tve'))
+
+    def _cookie_header(self) -> str:
+        jar = (self.config.get('cookie_jar') or {}).get('cookies') or []
+        return '; '.join(f"{c['name']}={c['value']}" for c in jar if c.get('name'))
+
+    def _headers(self, extra: dict | None = None) -> dict:
+        dev = self._device_id()
+        h = {
+            'Origin': SITE, 'Referer': SITE + '/',
+            'Accept-Language': 'en-US,en',
+            'x-device-info': (f'discovery/{CLIENT_VERSION} (desktop/desktop; Windows/NT 10.0; '
+                              f'{dev}/{uuid.uuid5(uuid.NAMESPACE_DNS, dev).hex[:16]})'),
+            'x-disco-client': f'WEB:NT 10.0:discovery:{CLIENT_VERSION}',
+            'x-disco-params': 'realm=bolt,bid=tve,features=ar',
+            'x-wbd-preferred-language': 'en-US,en',
+        }
+        cookie = self._cookie_header()
+        if cookie:
+            h['Cookie'] = cookie
+        if extra:
+            h.update(extra)
+        return h
+
+    def _bootstrap_state(self) -> str:
+        """A fresh x-wbd-session-state for this cookie session (playbackInfo wants
+        one), cached briefly in the source cache."""
+        cached = self.cache.get('discovery_state') or {}
+        if cached.get('state') and time.time() - float(cached.get('at') or 0) < 600:
+            return cached['state']
         try:
-            r = session.get(f'{API_BASE}/users/me', headers=_browser_headers(), timeout=15)
-        except requests.RequestException as exc:
-            raise TVEAuthError(f'Discovery TVE: could not reach Discovery to check the saved sign-in; will retry: {exc}') from exc
-        if r.status_code == 429 or r.status_code >= 500:
-            raise TVEAuthError(f'Discovery TVE: Discovery returned HTTP {r.status_code} checking the saved sign-in; will retry.')
-        try:
-            if r.status_code == 200 and not (((r.json().get('data') or {}).get('attributes') or {}).get('anonymous')):
-                return session
-        except ValueError:
-            pass
-        logger.info('[discovery-tve] cached session rejected by /users/me (HTTP %s) after %s',
-                    r.status_code, _session_age(cached))
-        return None
+            r = self.session.post(f'{ANON}/session-context/headwaiter/v1/bootstrap',
+                                  headers=self._headers(), json={}, timeout=20)
+            state = r.headers.get('x-wbd-session-state') or ''
+        except Exception as exc:  # noqa: BLE001
+            logger.debug('[discovery-tve] bootstrap failed: %s', exc)
+            state = ''
+        self._update_cache('discovery_state', {'state': state, 'at': time.time()})
+        return state
 
-    def _discovery_partner_id(self, session: requests.Session, device_id: str, mso_name: str, mso_id: str) -> str | None:
-        """Look up Discovery's own partner_id for an MVPD by name.
+    def _sign_in_needed(self) -> TVEAuthError:
+        from ..tve.signin_notice import mark_signin_needed
+        mark_signin_needed('discovery', _SIGN_IN_MSG)
+        return TVEAuthError(_SIGN_IN_MSG)
 
-        Reverse-engineered from a real HAR capture of discovery.com's own
-        provider picker (2026-08-05): `partner_id` on /v1/gauth/authorize
-        ISN'T a fixed Discovery-app constant — it's the selected MVPD's own
-        id from this /v1/gauth/partners list (Cox's id happened to already be
-        hardcoded here as PARTNER_ID, which is why Cox-only login worked
-        before this was understood). Discovery's real site never sends any
-        other signal to /v1/gauth/authorize — no cookie, no header, nothing
-        that differed between an anonymous partners-list call and the
-        authorize call in the capture — so this lookup itself IS the
-        selection mechanism, not a proxy for one.
-        """
-        try:
-            r = session.get(
-                f'{API_BASE}/v1/gauth/partners',
-                params={'brand_id': BRAND_ID},
-                headers=_gauth_headers(device_id),
-                timeout=30,
-            )
-            r.raise_for_status()
-            partners = r.json() or []
-        except (requests.RequestException, ValueError) as exc:
-            # Distinct from "fetched the list, mso_id/mso_name just isn't in
-            # it" (a real, definitive not-a-participant verdict — see the
-            # caller's TVENotAuthorizedError below). A failed/malformed fetch
-            # here is transient and says nothing about entitlement — letting
-            # it fall through to a `None` return conflated the two and
-            # produced a bogus "Comcast XFINITY is not a participating TV
-            # provider" for what was actually just a network hiccup
-            # (confirmed live via a 2026-09 forum report for an MSO that
-            # unambiguously IS a partner, per the exact-match check below).
-            raise TVEAuthError(f'Discovery TVE: partner list lookup failed: {exc}') from exc
+    # ── channels / EPG ───────────────────────────────────────────────────────
 
-        # Each partner entry's own `flows[]` can carry an
-        # `external_partner_id` that's literally the Adobe Pass mso_id —
-        # confirmed live 2026-08-14: Comcast/Xfinity is listed here under
-        # the display name "Xfinity" (not "Comcast" or "Comcast XFINITY"),
-        # which the name-based matching below can't find (it was
-        # incorrectly read as "not a participating provider" before this
-        # check existed), but its flows explicitly say
-        # external_partner_id="Comcast_SSO" — an exact, unambiguous match
-        # to our own mso_id. Try this first since it can't have the same
-        # display-name-mismatch problem name matching has.
-        if mso_id:
-            for p in partners:
-                for flow in p.get('flows') or []:
-                    if (flow.get('external_partner_id') or '') == mso_id:
-                        return p.get('id')
-
-        # Optimum TV (AlticeOne) and legacy Optimum (Cablevision) are
-        # separate Adobe integrations with confusable names — live list
-        # 2026-09-24: 'Optimum TV' -> AlticeOne, 'Optimum' -> Cablevision.
-        # The exact flow match above handles it today; if Discovery ever
-        # drops that flow id, the name fallback below would silently pick
-        # the wrong one, so refuse instead (via cstukane's closed PR #60).
-        if mso_id == 'AlticeOne':
-            raise TVEAuthError('Discovery TVE: partner list has no exact AlticeOne entry; not guessing between Optimum TV and legacy Optimum.')
-
-        candidates = [c.strip().lower() for c in (mso_name, mso_id) if c]
-        for candidate in candidates:
-            for p in partners:
-                if (p.get('name') or '').strip().lower() == candidate:
-                    return p.get('id')
-        # Bidirectional substring match — candidate-in-name catches e.g.
-        # candidate="sling" matching name="Sling TV"; name-in-candidate
-        # catches the Xfinity case above by display name alone if the
-        # flows-based exact match somehow isn't present (name="Xfinity"
-        # found inside candidate="comcast xfinity").
-        for candidate in candidates:
-            for p in partners:
-                name = (p.get('name') or '').strip().lower()
-                if name and (candidate in name or name in candidate):
-                    return p.get('id')
-        return None
-
-    def _discovery_session_redirect(
-        self, session: requests.Session, device_id: str, mso_id: str, mso_name: str,
-        allow_empty_redirect: bool = False,
-    ) -> tuple[str, requests.Response]:
-        """Registers a Discovery gauth session and returns (mso_login_url,
-        page_response) without completing any login — this is the scripted
-        part that's never blocked by an MSO's bot defense (confirmed live
-        2026-08-17 for YouTubeTV: reaches a real auto-submit SAML form with
-        zero credentials sent). `page_response` is the same response
-        `mso_login_url` was derived from — for MSOs that get a real redirect
-        it's unused, but DIRECTV's own backend (and, confirmed live
-        2026-08-17, YouTubeTV's) needs its body directly since neither
-        redirects here at all — see app/tve/mvpd/directv.py's
-        directv_login() docstring.
-
-        Split out of _authenticate() (2026-08-17) so a browser-assisted
-        pairing (app.worker.run_discovery_browser_login) can drive the same
-        registration scripted, then hand a real browser just the
-        mso_login_url/page_response instead of the whole method needing a
-        synchronous, blocking login_to_mvpd() call it can't make for MSOs
-        that require a human (YouTubeTV, Sling).
-        """
-        # This anonymous token must be minted with x-device-info. Without it,
-        # /login succeeds but the upgraded st later fails live playback with
-        # access.denied.by.partner / "error missing device info".
-        r = session.get(
-            f'{API_BASE}/token',
-            params={'realm': 'go', 'deviceId': device_id, 'shortlived': 'true'},
-            headers=_auth_widget_headers(device_id),
-            timeout=30,
-        )
+    def _cms_channels(self) -> list[dict]:
+        """The playable linear networks from the Bolt CMS, each with upcoming
+        airings. Cached for the run."""
+        cached = getattr(self, '_channels_cache', None)
+        if cached is not None:
+            return cached
+        r = self.session.get(f'{HOME}{CHANNELS_ROUTE}', headers=self._headers(),
+                             params=_ROUTE_PARAMS, timeout=30)
+        if r.status_code in (401, 403):
+            raise self._sign_in_needed()
         r.raise_for_status()
+        channels = _parse_channels(r.json() or {})
+        if not channels:
+            raise RuntimeError('Discovery TVE: the CMS listed no playable channels')
+        self._channels_cache = channels
+        return channels
 
-        if mso_id == 'Cox':
-            partner_id = PARTNER_ID
-        else:
-            partner_id = self._discovery_partner_id(session, device_id, mso_name, mso_id)
-            if not partner_id:
-                # Definitive: a live lookup against Discovery's own partner
-                # list found no match, not a transient/network failure — the
-                # audit should disable these rather than treat it as a
-                # possibly-temporary error (confirmed live 2026-08-05: Sling
-                # isn't a Discovery partner at all).
-                raise TVENotAuthorizedError(f'Discovery TVE: {mso_name} is not a participating TV provider for Discovery.')
-
-        redirect_url = f'{AUTH_HOST}/gauth-sync'
-        r = session.get(
-            f'{API_BASE}/v1/gauth/authorize',
-            params={
-                'brand_id': BRAND_ID,
-                'no_redirect': '1',
-                'partner_id': partner_id,
-                'redirect_url': redirect_url,
-            },
-            headers=_gauth_headers(device_id),
-            timeout=30,
-        )
-        r.raise_for_status()
-        target_url = (r.json().get('target_url') or '').strip()
-        if not target_url:
-            raise TVEAuthError('Discovery gauth authorize did not return target_url.')
-
-        r = session.get(target_url, headers={'User-Agent': UA, 'Accept': 'text/html,*/*'}, allow_redirects=False, timeout=30)
-        if r.status_code in {301, 302, 303, 307, 308}:
-            r = session.get(r.headers.get('location') or target_url, headers={'User-Agent': UA, 'Accept': 'text/html,*/*'}, allow_redirects=False, timeout=30)
-        mso_login_url = r.headers.get('location') or ''
-        # DIRECTV doesn't redirect here at all (see app/tve/mvpd/directv.py's
-        # directv_login() docstring) — login_to_mvpd() below works from this
-        # response's body directly, so it's exempt from the "no redirect"
-        # check every other MSO needs. Confirmed live 2026-08-17: YouTubeTV
-        # is the same shape (a 200 auto-submit SAML form, not a redirect).
-        # Confirmed live 2026-09-18: Spectrum is the same shape too — but
-        # unlike DTV/YouTubeTV it's not exempted unconditionally here, since
-        # the scripted (non-browser) caller below has no browser to hand an
-        # unfollowed form to. allow_empty_redirect=True is only passed by
-        # app.tve.browser_login.discovery's browser-assisted loop, which
-        # already falls back to page_response.url (see its nav_url line)
-        # and lets a real browser execute the form's onload JS itself.
-        if not mso_login_url and mso_id not in ('DTV', 'YouTubeTV') and not allow_empty_redirect:
-            raise TVEAuthError('Adobe authenticate call did not return an MVPD login redirect.')
-        return mso_login_url, r
-
-    def _discovery_finish_login(self, session: requests.Session, device_id: str, code: str) -> None:
-        """The code-for-token exchange, login, and entitlement-check tail —
-        split out of _authenticate() (2026-08-17) so a browser-assisted
-        pairing can call it once `code` has been extracted from wherever the
-        browser's own redirect chain landed, same as the Cox/Xfinity paths
-        below call it after their own completion mechanics. Caches the
-        resulting session cookies on success (side effect); raises on
-        failure. Does not return the session — callers already hold it.
-        """
-        r = session.get(
-            f'{API_BASE}/v1/gauth/token',
-            params={'code': code},
-            headers=_gauth_headers(device_id, referer=f'{AUTH_HOST}/gauth-sync'),
-            timeout=30,
-        )
-        r.raise_for_status()
-        gauth_token = (r.json().get('token') or '').strip()
-        if not gauth_token:
-            raise TVEAuthError('Discovery gauth token exchange did not return a token.')
-
-        r = session.post(
-            f'{API_BASE}/login',
-            json={'credentials': {'gauthToken': gauth_token, 'provider': 'gauth'}},
-            headers={**_auth_widget_headers(device_id), 'Content-Type': 'application/json'},
-            timeout=30,
-        )
-        if r.status_code >= 400:
-            raise TVEAuthError(f'Discovery login returned HTTP {r.status_code}: {r.text[:300]}')
-        r.raise_for_status()
-        login_token = (((r.json().get('data') or {}).get('attributes') or {}).get('token') or '').strip()
-
-        r = session.get(
-            f'{API_BASE}/v1/gauth/authorized',
-            headers={**_gauth_headers(device_id), 'Authorization': f'Bearer {gauth_token}'},
-            timeout=20,
-        )
-        if r.status_code >= 400:
-            raise TVEAuthError(f'Discovery entitlement check returned HTTP {r.status_code}: {r.text[:300]}')
-        self._update_cache(SESSION_CACHE_KEY, {
-            'cookies': _cookie_dict(session),
-            'jwt_expires_at': _jwt_exp(login_token) or 0,
-            'cached_at': int(time.time()),
-        })
-
-    def _authenticate(self) -> requests.Session:
-        from ..tve.mvpd.hulu import hulu_link
-        account = tve_account_for(self.source_name)
-        cfg = (account.config or {}) if account else {}
-        mso_id = (cfg.get('yt_dlp_mso_id') or cfg.get('selected_mso_id') or cfg.get('adobe_mso_id') or 'Cox').strip()
-        mso_name = (cfg.get('selected_mso_name') or mso_id).strip()
-        # A linked Hulu device signs in without a saved password or the user
-        # (app/tve/mvpd/hulu.py), whichever account it's on.
-        hulu_linked = mso_id == 'Hulu' and bool(account and account.is_enabled and hulu_link(account))
-        if not account or not (account.is_usable() or hulu_linked):
-            raise TVEAuthError('TVE credentials are not configured in Settings.')
-        if account.is_separate() and not hulu_linked:
-            # A separate login signs in by phone link and has no saved
-            # username/password, so only the user can sign it in again.
-            raise _browser_signin_required(mso_name, separate=True)
-
-        session = self._session()
-        device_id = self.config.get('device_id') or str(uuid.uuid4())
-        if not self.config.get('device_id'):
-            self._update_config('device_id', device_id)
-
-        # Confirmed live 2026-10-01 (Blue Stream, tpc010): watchtveverywhere
-        # providers get the same 200 auto-submit SAML form, no redirect.
-        # Only Xfinity's scripted backend actually needs the redirect URL;
-        # everything else falls through to login_to_mvpd() below, which
-        # raises the real "click Sign in" error and flags the notice.
-        mso_login_url, r = self._discovery_session_redirect(
-            session, device_id, mso_id, mso_name, allow_empty_redirect=mso_id != 'Comcast_SSO',
-        )
-        _raise_if_spectrum_routed(mso_id, mso_login_url, r)
-
-        # Every MVPD's actual sign-in mechanics live in app/tve/mvpd/ —
-        # add one there (not here) to support a new provider everywhere
-        # at once. Every login_to_mvpd() backend follows redirects all the
-        # way through and returns that landed URL directly — confirmed
-        # live 2026-08-14 for Xfinity (lands on
-        # auth.watch.hgtv.com/gauth-sync?code=...) — so it's used as
-        # code_url directly here, no extra hop needed.
-        if mso_id == 'YouTubeTV':
-            # yt-dlp/login_to_mvpd() has no Google sign-in at all, so a
-            # YouTube TV session can only come from the browser flow.
-            # (This used to be a definitive "not usable", on the belief
-            # that Discovery's session died in ~90-200s; it doesn't, see
-            # SESSION_CACHE_KEY.)
-            raise _browser_signin_required('YouTube TV')
-        if mso_id in ('Cox', 'Spectrum'):
-            # Normally caught by _raise_if_spectrum_routed() above; this
-            # covers an Adobe response that didn't name Spectrum's IdP.
-            raise _browser_signin_required('Spectrum (including Cox)')
-        from ..tve.mvpd import login_to_mvpd
-        cookie_jar = cfg.get('xfinity_cookie_jar')
-        page_html, page_url = (r.text, str(r.url)) if not mso_login_url else ('', mso_login_url)
-        try:
-            code_url = login_to_mvpd(
-                mso_id, page_html, page_url, account.username or '', account.password or '',
-                cookie_jar=cookie_jar, key='discovery',
-            )
-        except TVENotAuthorizedError:
-            raise
-        except TVEAuthError as exc:
-            # See fox_tve.py's _fox_sports_access_token() for why this
-            # also needs the per-network status — Discovery doesn't even
-            # track this in TVEAccount.last_auth_message (no try/except
-            # existed here at all before), so without this the failure
-            # would otherwise be invisible everywhere.
-            try:
-                from ..tve.browser_login.common import _record_tve_login_error
-                _record_tve_login_error('discovery', str(exc)[:300])
-            except Exception:  # noqa: BLE001
-                pass
-            raise
-
-        code = (parse_qs(urlsplit(code_url).query).get('code') or [''])[0]
-        if not code:
-            raise TVEAuthError('Discovery callback did not return a gauth code.')
-
-        self._discovery_finish_login(session, device_id, code)
-        return session
-
-    def _authorized_session(self) -> requests.Session:
-        return self._cached_session() or self._authenticate()
-
-    def _refresh_short_token(self, session: requests.Session) -> None:
-        playback_device_id = self.config.get('playback_device_id') or secrets.token_hex(16)
-        if not self.config.get('playback_device_id'):
-            self._update_config('playback_device_id', playback_device_id)
-        r = session.get(
-            f'{API_BASE}/token',
-            params={'realm': 'go', 'deviceId': playback_device_id, 'shortlived': 'true'},
-            headers={**_browser_headers(), 'x-device-info': _playback_device_info(playback_device_id)},
-            timeout=20,
-        )
-        r.raise_for_status()
-
-    def _post_playback(self, session: requests.Session, channel: DiscoveryTVEChannel, payload: dict) -> requests.Response:
-        self._prime_playback_context(session, channel)
-        try:
-            self._refresh_short_token(session)
-        except requests.HTTPError as exc:
-            # A dead `st` fails here first (400), before playback is tried.
-            if exc.response is not None and exc.response.status_code in {400, 401}:
-                return exc.response
-            raise
-        return session.post(
-            f'{API_BASE}/playback/v3/channelPlaybackInfo',
-            data=json.dumps(payload, separators=(',', ':')),
-            headers={**_browser_headers(), 'Content-Type': 'application/json'},
-            timeout=30,
-        )
-
-    def _prime_playback_context(self, session: requests.Session, channel: DiscoveryTVEChannel) -> None:
-        for url, params in (
-            (f'{API_BASE}/users/me', None),
-            (f'{API_BASE}/cms/routes/channel/{channel.slug}', {'include': 'default', 'decorators': 'viewingHistory,isFavorite,playbackAllowed'}),
-            (f'{API_BASE}/content/serverTime', None),
-            (f'{API_BASE}/content/channels/{channel.channel_id}', {'include': 'images'}),
-        ):
-            r = session.get(url, params=params, headers=_browser_headers(), timeout=20)
-            if r.status_code >= 500:
-                r.raise_for_status()
-
-    def fetch_channels(self):
-        return [
-            ChannelData(
-                source_channel_id=channel.channel_id,
-                name=channel.name,
-                slug=f'{channel.slug}-tve',
-                logo_url=channel.logo_url,
-                stream_url=channel.stream_url,
-                stream_type='hls',
-                category=channel.category,
-                language='en',
+    def fetch_channels(self) -> list[ChannelData]:
+        self.excluded_channel_ids = set()
+        if not self._signed_in():
+            logger.info('[discovery-tve] not signed in; no channels')
+            return []
+        channels = self._cms_channels()
+        out: list[ChannelData] = []
+        for ch in channels:
+            num_id, category = _network_meta(ch['name'])
+            # Keep the stable numeric id when the network is known, so numbers,
+            # Gracenote locks and the enabled flag survive the migration. A new
+            # network falls back to its Bolt channelId.
+            source_id = num_id or f'b-{ch["id"]}'
+            name = _DISPLAY_NAMES.get(num_id or '', ch['name'])
+            gracenote = resolve_gracenote('discovery_tve', lookup_key=source_id)
+            out.append(ChannelData(
+                source_channel_id=source_id,
+                name=name,
+                slug=f'{_norm(name).replace(" ", "-")}-tve',
+                logo_url=ch.get('logo'),
+                stream_url=f'{CHANNEL_SCHEME}{ch["id"]}/{ch["edit_id"]}',
+                stream_type='dash',
+                category=category,
+                language=infer_language(ch['name']),
                 country='US',
-                guide_key=channel.code,
-                description=None,
-                gracenote_id=resolve_gracenote('discovery_tve', lookup_key=channel.channel_id),
-            )
-            for channel in CHANNELS.values()
-        ]
-
-    def _fetch_channel_listings(self, session: requests.Session, channel: DiscoveryTVEChannel) -> list[ProgramData]:
-        r = session.get(
-            f'{API_BASE}/cms/routes/channel/{channel.slug}',
-            params={'include': 'default', 'decorators': 'viewingHistory,isFavorite,playbackAllowed'},
-            headers=_browser_headers(),
-            timeout=30,
-        )
-        r.raise_for_status()
-        payload = r.json()
-        included = payload.get('included') or []
-        images = _image_lookup(included)
-        programs: list[ProgramData] = []
-        seen: set[tuple[datetime, datetime, str]] = set()
-        for item in included:
-            if item.get('type') != 'video':
-                continue
-            attrs = item.get('attributes') or {}
-            if attrs.get('videoType') != 'LISTING':
-                continue
-            start = _parse_datetime(attrs.get('scheduleStart'))
-            end = _parse_datetime(attrs.get('scheduleEnd'))
-            if not start or not end or end <= start:
-                continue
-            title = (attrs.get('description') or attrs.get('name') or channel.name).strip()
-            subtitle = (attrs.get('name') or '').strip()
-            description = title
-            if subtitle and subtitle != title:
-                description = f'{title}: {subtitle}'
-            key = (start, end, title + '\0' + subtitle)
-            if key in seen:
-                continue
-            seen.add(key)
-            rating = None
-            ratings = attrs.get('contentRatings') or []
-            if ratings and isinstance(ratings[0], dict):
-                rating = ratings[0].get('code')
-            programs.append(ProgramData(
-                source_channel_id=channel.channel_id,
-                title=title,
-                description=description,
-                start_time=start,
-                end_time=end,
-                category=channel.category,
-                poster_url=_first_image_url(item, images),
-                rating=rating,
-                episode_title=subtitle or None,
-                is_live=True,
+                guide_key=source_id,
+                gracenote_id=gracenote,
             ))
-        programs.sort(key=lambda p: p.start_time)
-        return programs
+        logger.debug('[discovery-tve] %d channels', len(out))
+        return out
 
-    def fetch_epg(self, channels, **kwargs):
-        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-        wanted = {ch.source_channel_id for ch in channels}
-        total = sum(1 for channel_id in CHANNELS if channel_id in wanted)
-        done = 0
-        session = self._authorized_session()
+    def fetch_epg(self, channels: list[ChannelData], **kwargs) -> list[ProgramData]:
+        if not self._signed_in():
+            return []
+        wanted = {c.source_channel_id for c in channels}
         programs: list[ProgramData] = []
-        for channel_id, channel in CHANNELS.items():
-            if channel_id not in wanted:
+        try:
+            cms = self._cms_channels()
+        except TVEAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('[discovery-tve] no guide this run: %s', exc)
+            return []
+        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        for ch in cms:
+            num_id, category = _network_meta(ch['name'])
+            source_id = num_id or f'b-{ch["id"]}'
+            if source_id not in wanted:
                 continue
-            try:
-                listings = self._fetch_channel_listings(session, channel)
-            except Exception:
-                listings = []
-            if listings:
-                programs.extend(listings)
-                done += 1
-                if self._progress_cb:
-                    self._progress_cb('epg', done, total)
+            airings = ch.get('airings') or []
+            if airings:
+                programs.extend(ProgramData(source_channel_id=source_id, category=category, **a)
+                                for a in airings)
                 continue
+            # Placeholder when the CMS gave no listings for this network.
             programs.extend(
                 ProgramData(
-                    source_channel_id=channel.channel_id,
-                    title=f'{channel.name} Live',
-                    description=f'Live {channel.name} TV Everywhere programming.',
+                    source_channel_id=source_id,
+                    title=f'{ch["name"]} Live',
+                    description=f'Live {ch["name"]} TV Everywhere programming.',
                     start_time=now + timedelta(hours=i),
                     end_time=now + timedelta(hours=i + 1),
-                    category=channel.category,
+                    category=category,
                     is_live=True,
                 )
                 for i in range(24)
             )
-            done += 1
-            if self._progress_cb:
-                self._progress_cb('epg', done, total)
+        logger.debug('[discovery-tve] %d guide entries', len(programs))
         return programs
 
-    def resolve(self, raw_url: str) -> str:
-        channel = channel_for_url(raw_url)
-        if not channel:
-            raise ValueError(f'Unsupported Discovery TVE stream URL: {raw_url}')
+    # ── playback ─────────────────────────────────────────────────────────────
 
-        session = self._cached_session()
-        from_cache = session is not None
-        if session is None:
-            session = self._authenticate()
-        device_id = self.config.get('device_id') or str(uuid.uuid4())
-        payload = {
-            'channelId': channel.channel_id,
+    def resolve(self, raw_url: str) -> str:
+        channel_id, edit_id = _parse_stream_url(raw_url)
+        if not self._signed_in():
+            raise self._sign_in_needed()
+        state = self._bootstrap_state()
+        r = self.session.post(
+            f'{ANON}/any/playback/v1/playbackInfo',
+            headers=self._headers({'Content-Type': 'application/json',
+                                   **({'x-wbd-session-state': state} if state else {})}),
+            json=self._playback_body(edit_id), timeout=25)
+        if not r.ok:
+            logger.warning('[discovery-tve] playbackInfo refused for %s: HTTP %s code=%r body=%.300s',
+                           edit_id, r.status_code, _err(r), (r.text or '').replace('\n', ' '))
+        if r.status_code in (401, 403):
+            if 'anonymous' in _err(r) or r.status_code == 401:
+                logger.warning('[discovery-tve] session rejected (HTTP %s); re-auth needed', r.status_code)
+                raise self._sign_in_needed()
+            if _not_in_plan(_err(r)):
+                raise TVENotAuthorizedError(
+                    f'Discovery TVE: your plan does not include this channel: HTTP {r.status_code} {_err(r)}')
+            raise RuntimeError(f'Discovery TVE: playback refused: HTTP {r.status_code} {_err(r)}')
+        body = _json(r)
+        url = (body.get('manifest') or {}).get('url')
+        if not url:
+            raise RuntimeError(f'Discovery TVE: no stream for {edit_id}: HTTP {r.status_code} {_err(r)}')
+        license_url = ((((body.get('drm') or {}).get('schemes') or {}).get('widevine')) or {}).get('licenseUrl')
+        streams = dict(self.cache.get('discovery_streams') or {})
+        streams[channel_id] = {'license': license_url, 'at': time.time()}
+        self._update_cache('discovery_streams', streams)
+        logger.info('[discovery-tve] stream session for %s (%s)', edit_id, url.split('/')[2])
+        return url
+
+    def _playback_body(self, edit_id: str) -> dict:
+        return {
+            'appBundle': APP_BUNDLE, 'consumptionType': 'streaming', 'editId': edit_id,
             'deviceInfo': {
-                'adBlocker': False,
-                'drmSupported': True,
-                'hdrCapabilities': ['SDR'],
-                'hwDecodingCapabilities': [],
-                'player': {'width': 1760, 'height': 1262},
-                'screen': {'width': 1760, 'height': 1262},
-                'soundCapabilities': ['STEREO'],
+                'deviceId': self._device_id(), 'browser': {'name': 'Chrome', 'version': '141.0.0.0'},
+                'make': 'desktop', 'model': 'desktop', 'os': {'name': 'Windows', 'version': 'NT 10.0'},
+                'platform': 'WEB', 'deviceType': 'web',
+                'player': {'sdk': {'name': 'Beam Player Desktop', 'version': CLIENT_VERSION},
+                           'mediaEngine': {'name': 'GLUON_BROWSER', 'version': '11.1.0'},
+                           'playerView': {'height': 1080, 'width': 1920}},
             },
-            'wisteriaProperties': {
-                'advertiser': {
-                    'adId': '',
-                    'firstPlay': 0,
-                    'fwCcpa': '1YNN',
-                    'fwDid': '',
-                    'fwIsLat': 0,
-                    'fwNielsenAppId': 'P0198F357-9506-45DD-839D-46195AFB42E3',
-                    'gpaln': '',
-                    'interactiveCapabilities': ['brightline'],
-                },
-                'appBundle': '',
-                'device': {
-                    'browser': {'name': 'chrome', 'version': '150.0.0.0'},
-                    'language': 'en',
-                    'make': '',
-                    'model': '',
-                    'name': 'Chrome',
-                    'os': 'Windows',
-                    'osVersion': 'NT 10.0',
-                    'type': 'desktop',
-                    'id': device_id,
-                    'player': {'name': 'Discovery Player Web', 'version': '27.43.1'},
-                },
-                'gdpr': 0,
-                'siteId': 'hgtv',
-                'platform': 'desktop',
-                'playbackId': str(uuid.uuid4()),
-                'product': 'hgtv',
-                'sessionId': str(uuid.uuid4()),
-                'streamProvider': {'suspendBeaconing': 1, 'hlsVersion': 7, 'pingConfig': 1, 'version': '1.0.0'},
+            'capabilities': {
+                'manifests': {'formats': {'dash': {}}},
+                'contentProtection': {'contentDecryptionModules': [
+                    {'drmKeySystem': 'widevine', 'maxSecurityLevel': 'L3'}]},
             },
+            'gdpr': False, 'firstPlay': False, 'userPreferences': {'uiLanguage': 'en'},
+            'playbackSessionId': str(uuid.uuid4()), 'applicationSessionId': str(uuid.uuid4()),
         }
-        r = self._post_playback(session, channel, payload)
-        # With no local TTL, a cached session is only retired when Discovery
-        # rejects it. /users/me in _cached_session() catches most of that, but a rejection here (401, or 400 from /token) from a
-        # cached session means the same thing: sign in again once and retry, rather than reporting a
-        # definitive "not authorized" that would disable the channel.
-        if _session_rejected(r) and from_cache:
-            logger.info('[discovery-tve] cached session rejected (HTTP %s %s) after %s; signing in again',
-                        r.status_code, urlsplit(r.url).path, _session_age(self.cache.get(SESSION_CACHE_KEY)))
-            self._update_cache(SESSION_CACHE_KEY, {})
-            session = self._authenticate()
-            r = self._post_playback(session, channel, payload)
-        if _session_rejected(r):
-            # A freshly signed-in session being refused is not an entitlement
-            # answer (that's 403) -- keep it retryable.
-            self._update_cache(SESSION_CACHE_KEY, {})
-            raise TVEAuthError(f'{channel.name}: Discovery rejected a fresh session (HTTP {r.status_code} {urlsplit(r.url).path}): {r.text[:300]}')
-        if r.status_code == 403:
-            # 401 (unauthenticated — the session itself is bad) and 403
-            # (authenticated, but forbidden for THIS resource) were treated
-            # identically here, both wiping the shared session cache. That's
-            # wrong for 403: confirmed live 2026-08-17 that Discovery returns
-            # 403 access.denied.missingpackage for a channel simply not in
-            # this MVPD's package — a genuine, per-channel entitlement
-            # answer, not a session problem. The session (good for every
-            # OTHER channel too) was getting destroyed by the very first
-            # denied channel in any multi-channel run (audit, or this sweep),
-            # forcing every channel checked after it to fall through to a
-            # full re-authenticate — for YouTubeTV, an instant failure with
-            # no scripted fallback at all. 401 is handled above.
-            raise TVENotAuthorizedError(f'{channel.name}: Discovery denied playback entitlement HTTP {r.status_code}: {r.text[:300]}')
-        r.raise_for_status()
-        data = r.json()
-        streams = (((data.get('data') or {}).get('attributes') or {}).get('streaming') or [])
-        for stream in streams:
-            if not isinstance(stream, dict):
-                continue
-            protection = stream.get('protection') or {}
-            if protection.get('drmEnabled'):
-                raise TVENotAuthorizedError(f'{channel.name}: Discovery returned a DRM-enabled stream.')
-            url = (stream.get('url') or '').strip()
-            if stream.get('type') == 'hls' and '.m3u8' in url:
-                return url
-        raise RuntimeError(f'Discovery playback response did not include HLS for {channel.name}.')
+
+    # ── DRM license proxy wiring ─────────────────────────────────────────────
+
+    @classmethod
+    def get_license_url(cls, config: dict, channel_id: str | None = None) -> str | None:
+        key = channel_id or ''
+        cached = ((config.get('discovery_streams') or {}).get(key) or {}).get('license')
+        return cached or cls.license_url
+
+    @classmethod
+    def prepare_license_request(cls, challenge: bytes, config: dict, channel_id: str | None = None, **kwargs):
+        return challenge, {'Content-Type': 'application/octet-stream', 'User-Agent': UA,
+                           'Origin': SITE, 'Referer': SITE + '/'}
+
+
+def _parse_stream_url(raw_url: str) -> tuple[str, str]:
+    """(channelId, editId) from a discovery-tve://channel/<channelId>/<editId> URL."""
+    if not (raw_url or '').startswith(CHANNEL_SCHEME):
+        raise ValueError(f'Unsupported Discovery TVE stream URL: {raw_url}')
+    channel_id, _, edit_id = raw_url[len(CHANNEL_SCHEME):].partition('/')
+    if not (channel_id and edit_id):
+        raise ValueError(f'Unsupported Discovery TVE stream URL: {raw_url}')
+    return channel_id, edit_id
+
+
+def _parse_channels(data: dict) -> list[dict]:
+    """Parse a Bolt CMS JSON:API route for the linear networks.
+
+    Verified live 2026-12-30 (/cms/routes/schedule): the 15 Discovery networks
+    are `distributionChannel` entities, each with an `edit` relationship (the
+    editId playbackInfo needs) and `images`; `airing` items carry the guide and
+    reference their network via a `distributionChannel` relationship. Same shape
+    as hbomax.py.
+    """
+    inc = data.get('included') or []
+    images = {x['id']: (x.get('attributes') or {})
+              for x in inc if x.get('type') == 'image'}
+
+    def ref(x, name):
+        d = ((x.get('relationships') or {}).get(name) or {}).get('data')
+        if isinstance(d, list):
+            return d[0].get('id') if d and isinstance(d[0], dict) else None
+        return d.get('id') if isinstance(d, dict) else None
+
+    def image(x, *kinds):
+        refs = ((x.get('relationships') or {}).get('images') or {}).get('data') or []
+        by_kind = {}
+        for rr in refs:
+            attrs = images.get(rr.get('id')) or {}
+            by_kind.setdefault(attrs.get('kind'), attrs.get('src'))
+        return next((by_kind[k] for k in kinds if by_kind.get(k)),
+                    next((v for v in by_kind.values() if v), None))
+
+    # Airings grouped by the distributionChannel they belong to.
+    airings: dict[str, dict] = {}
+    for x in inc:
+        if x.get('type') != 'airing':
+            continue
+        a = x.get('attributes') or {}
+        start, end = _dt(a.get('scheduleStart')), _dt(a.get('scheduleEnd'))
+        title = (a.get('showName') or a.get('name') or '').strip()
+        if not (start and end and end > start and title):
+            continue
+        name = (a.get('name') or '').strip()
+        cid = ref(x, 'distributionChannel')
+        if not cid:
+            continue
+        airings.setdefault(cid, {})[start] = {
+            'title': title,
+            'episode_title': name if name and name != title else None,
+            'start_time': start,
+            'end_time': end,
+            'description': a.get('description'),
+            'season': a.get('seasonNumber'),
+            'episode': a.get('episodeNumber'),
+            'program_type': 'episode' if a.get('episodeNumber') else None,
+            'poster_url': image(x, 'default', 'cover-artwork-horizontal', 'cover-artwork'),
+            'is_live': True,
+        }
+
+    out = []
+    for x in inc:
+        if x.get('type') != 'distributionChannel':
+            continue
+        edit_id = ref(x, 'edit')
+        if not edit_id:
+            continue
+        name = ((x.get('attributes') or {}).get('name') or '').strip()
+        if not name:
+            continue
+        out.append({
+            'id': x['id'], 'name': name, 'edit_id': edit_id,
+            'logo': image(x, 'logo-left', 'cover-artwork-square', 'default', 'cover-artwork'),
+            'airings': [v for _, v in sorted(airings.get(x['id'], {}).items())],
+        })
+    return out
+
+
+def _not_in_plan(code: str) -> bool:
+    code = (code or '').lower()
+    if any(word in code for word in ('geo', 'concurren', 'limit', 'region')):
+        return False
+    return any(word in code for word in ('access.denied', 'entitle', 'package', 'subscription', 'missingpackage'))
+
+
+def _dt(s):
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(str(s).replace('Z', '+00:00'))
+    except (ValueError, TypeError):
+        return None
+
+
+def _json(r):
+    try:
+        body = r.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _err(r) -> str:
+    body = _json(r)
+    errors = body.get('errors') if isinstance(body, dict) else None
+    if errors and isinstance(errors[0], dict):
+        return errors[0].get('code') or errors[0].get('detail') or ''
+    return ''

@@ -1528,35 +1528,14 @@ class _Discovery:
         return hulu.ACTIVATE_URL, {'hulu_serial': serial, 'code': hulu.register_device_code(serial)}
 
     def start(self, label):
-        if self.mso_id == 'Hulu':
-            return self._hulu_start()
-        from ..config_store import persist_source_config_updates
-        from ..scrapers.discovery_tve import API_BASE, BRAND_ID, PARTNER_ID, _auth_widget_headers
-        session = self.scraper._session()
-        device_id = self.scraper.config.get('device_id') or str(uuid.uuid4())
-        if not self.scraper.config.get('device_id'):
-            self.scraper._update_config('device_id', device_id)
-            persist_source_config_updates(self.source.id, self.scraper._pending_config_updates)
-            self.scraper._pending_config_updates = {}
-        headers = _auth_widget_headers(device_id)
-        session.get(f'{API_BASE}/token', params={'realm': 'go', 'deviceId': device_id, 'shortlived': 'true'},
-                    headers=headers, timeout=30).raise_for_status()
-        partner_id = PARTNER_ID if self.mso_id == 'Cox' else self.scraper._discovery_partner_id(
-            session, device_id, self.mso_name, self.mso_id)
-        if not partner_id:
-            raise TVENotAuthorizedError(f'{self.mso_name} is not a participating TV provider for Discovery.')
-        r = session.post(f'{API_BASE}/authentication/linkDevice/initiate',
-                         json={'gauthPayload': {'brandId': BRAND_ID, 'partnerId': partner_id}},
-                         headers={**headers, 'Content-Type': 'application/json'}, timeout=20)
-        r.raise_for_status()
-        attrs = ((r.json().get('data') or {}).get('attributes') or {})
-        code = (attrs.get('linkingCode') or '').strip()
-        if not code:
-            raise TVEAuthError('Discovery did not return a sign-in code.')
-        # The page that takes the code is the response's targetUrl, as their TV
-        # apps show it. /activate now lands on a "content not available" page.
-        return (attrs.get('targetUrl') or '').strip() or 'https://watch.hgtv.com/link', {
-            'session': session, 'headers': {**headers, 'Content-Type': 'application/json'}, 'code': code}
+        # Phone-link sign-in is being rebuilt on the Bolt/Max platform: the old
+        # watch.hgtv.com device-link API is retired, and the new gauth-broker
+        # device flow (project_discovery_tve_bolt_migration memory) is not wired
+        # up yet. Until then Discovery TVE signs in with the browser flow
+        # (app.tve.browser_login.discovery.run_discovery_browser_login).
+        raise TVEAuthError(
+            'Discovery TVE phone-link sign-in is being rebuilt on the new platform — '
+            'use the browser "Sign in" for Discovery TVE under Settings for now.')
 
     def poll(self, ctx):
         if ctx.get('hulu_linked'):

@@ -1,327 +1,171 @@
-"""Discovery TVE browser-assisted login."""
+"""Discovery TVE browser-assisted login (Bolt / Max platform).
+
+Rebuilt 2026-12-30 with the platform migration (see app/scrapers/discovery_tve.py
+and project_discovery_tve_bolt_migration memory). The old flow drove the dead
+api.discovery.com "gauth" authorize → MSO → code → /login chain. Live TVE now
+runs on WBD's Bolt platform: the web sign-in (play.discovery.com →
+/gauth/broker/authorize → Adobe Pass requestor `discovery` → the TV provider →
+/v2/login) is Arkose-gated, so a real Camoufox browser drives it and we harvest
+the resulting `st` cookie jar (the hbomax.py / Xfinity-TVE cookie-jar pattern).
+
+The flow streams the browser to the admin modal (screenshots + input relay), so
+the user picks their TV provider and, for providers whose own login blocks
+scripted clients, signs in by hand; stored credentials are autofilled when a
+provider form shows up. Completion is detected by the `st` cookie on
+.discovery.com turning from anonymous into a signed-in user token.
+"""
+import base64
+import json
 import logging
 import time
+import uuid
+
 import redis
 
 from app.worker import flask_app
 from app.models import Source
 from app.tve.accounts import tve_account_for
-from app.config_store import persist_source_cache_updates
-from app.tve.adobe_pass import TVEAuthError, TVENotAuthorizedError
-from urllib.parse import urlsplit as _urlsplit
+from app.config_store import persist_source_config_updates
+from app.tve.adobe_pass import TVEAuthError
 from app.tve.browser_login.common import (
-    SpectrumWantsCoxProvider,
-    _watch_spectrum_auth_results,
     MVPD_BROWSER_LOGIN_STATUS_KEY,
     MVPD_BROWSER_LOGIN_INPUT_KEY,
     MVPD_BROWSER_LOGIN_STOP_KEY,
     _safe_page_url,
     _settle_after_mvpd_navigation,
     _record_tve_login_error,
-    _prime_google_session,
-    _maybe_capture_google_master_token,
     _relay_input_and_screenshot,
-    _log_signin_timeout_snapshot,
-    _spectrum_signin_error_message,
-    _autofill_xfinity_credentials,
     _try_autofill_credentials,
-    _harvest_and_save_xfinity_cookies,
+    _log_signin_timeout_snapshot,
     _is_browser_death,
-    _url_for_log,
-    _gateway_url_for_log,
-    _youtube_tv_gateway_failure_message,
-    _maybe_retry_youtubetv_from_scratch,
-    _log_youtubetv_gateway_diagnostics,
-    _YOUTUBETV_ISOLATED_PROFILE_DIR,
-    _YOUTUBETV_CAMOUFOX_FIREFOX_PREFS,
     install_browser_login_activity_log,
     uninstall_browser_login_activity_log,
 )
 
 logger = logging.getLogger(__name__)
 
-# The source this sign-in is for — picks which TV-provider account it uses
-# (see app/tve/accounts.py).
 _SOURCE_NAME = 'discovery_tve'
-
-# Spectrum's remembered-device cookies. With them present Spectrum signs in
-# with one "Continue" click instead of a password, and Discovery's gauth
-# callback rejects that reused session: it redirects to gauth-sync with no
-# code and the page reads "Affiliate partner not found". Every failure seen
-# live 2026-09-25 went through the remembered device; every success (ours and
-# discovery.com's own site in a real Chrome) was a password sign-in, and
-# clearing just these three turned a failing run into a pairing. Discovery's
-# partners all carry force_authn_expire=true, which fits. The password
-# sign-in issues fresh ones, so other networks keep their one-click sign-in.
-_SPECTRUM_REMEMBERED_DEVICE_COOKIES = ('dla_session', 'dla_device', 'dla_marker')
-_AFFILIATE_NOT_FOUND = 'Affiliate partner not found'
+SIGNIN_URL = 'https://play.discovery.com/'
+_PROFILE_DIR = '/data/browser_profiles/mvpd_tve'
+_LOGIN_TIMEOUT_SECONDS = 240
 
 
-def _run_discovery_browser_assisted_login(r, set_status, source, account, scraper, mso_id: str, mso_name: str) -> None:
-    """Browser-assisted counterpart to DiscoveryTVEScraper._authenticate()'s
-    scripted login, for any MSO whose login page blocks scripted clients
-    outright (Cox/Spectrum, YouTubeTV/Google, Sling, etc.) — same "second screen" idea as
-    _run_amcn_browser_assisted_login, adapted to Discovery's single shared
-    session (all 14 channels ride ONE gauth session/cookie jar, unlike
-    AMCN's 4 independent per-channel logins — see SESSION_CACHE_KEY), and to
-    Discovery's own completion shape: rather than an independent
-    /profiles/code/{code} poll API (NBC/AMCN), a Discovery login completes
-    when the BROWSER's own redirect chain lands on a URL carrying a `code`
-    query param (see DiscoveryTVEScraper._authenticate() — the code is
-    extracted from wherever redirect_url's own chain
-    lands, not fetched independently), so this watches page.url directly
-    instead of polling a separate endpoint.
+def _claims(token: str) -> dict:
+    try:
+        p = (token or '').split('.')[1]
+        p += '=' * (-len(p) % 4)
+        data = json.loads(base64.urlsafe_b64decode(p))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
 
-    Reuses the shared legacy 'mvpd:browser-login:*' redis keys (via
-    set_status and _relay_input_and_screenshot's defaults), same as AMCN.
-    """
-    import uuid as _uuid_login
-    from urllib.parse import parse_qs as _parse_qs_login, urlsplit as _urlsplit_login
-    from app.scrapers.discovery_tve import AUTH_HOST, CALLBACK_BASE
 
+def _is_user_token(token: str) -> bool:
+    """Whether a Bolt `st` is a signed-in user session rather than the
+    anonymous one. Goes by the `anonymous` claim, else by a user/account
+    identifier claim (fpa tokens carry one once signed in)."""
+    claims = _claims(token)
+    if not claims:
+        return False
+    if 'anonymous' in claims:
+        return claims['anonymous'] is False
+    sub = str(claims.get('sub') or '')
+    return bool(claims.get('userId') or claims.get('accountId')
+                or (sub and 'anon' not in sub.lower()))
+
+
+def _is_discovery_cookie(c: dict) -> bool:
+    domain = (c.get('domain') or '').lstrip('.').lower()
+    return domain == 'discovery.com' or domain.endswith('.discovery.com')
+
+
+def _capture_session(ctx) -> dict | None:
+    """Return {'cookies': [...], 'device_id': ...} once the `st` cookie is a
+    signed-in user session, else None. Only Discovery's own cookies are kept."""
+    cookies = [c for c in ctx.cookies() if _is_discovery_cookie(c)]
+    st = next((c for c in cookies if c['name'] == 'st' and _is_user_token(c['value'])), None)
+    if not st:
+        return None
+    device_id = _claims(st['value']).get('deviceId') or str(uuid.uuid4())
+    return {
+        # Drop any other (anonymous) st so the scraper never picks the wrong one.
+        'cookies': [{'name': c['name'], 'value': c['value']} for c in cookies
+                    if c['name'] != 'st' or c is st],
+        'device_id': device_id,
+        'captured_at': int(time.time()),
+    }
+
+
+def _run_discovery_browser_assisted_login(r, set_status, source, account, mso_id: str, mso_name: str) -> None:
+    """Open play.discovery.com, let the user sign in with their TV provider
+    (autofilling stored credentials when a provider form appears), and harvest
+    the Bolt `st` cookie jar."""
     try:
         from camoufox.sync_api import Camoufox
     except ImportError:
         set_status('error', 'Camoufox is not installed on this container')
         return
 
-    import os as _os_login
-    # Isolated, cookie-permissive profile for YouTubeTV — shared with the
-    # other browser-login flows (see _YOUTUBETV_ISOLATED_PROFILE_DIR's
-    # docstring in common.py).
-    profile_dir = (
-        _YOUTUBETV_ISOLATED_PROFILE_DIR
-        if mso_id == 'YouTubeTV'
-        else '/data/browser_profiles/mvpd_tve'
-    )
+    import os
     try:
-        _os_login.makedirs(profile_dir, exist_ok=True)
+        os.makedirs(_PROFILE_DIR, exist_ok=True)
     except Exception as exc:  # noqa: BLE001
-        logger.warning('[discovery-mvpd-login] could not create profile dir %s: %s', profile_dir, exc)
+        logger.warning('[discovery-mvpd-login] could not create profile dir: %s', exc)
 
-    session = scraper._session()
-    device_id = scraper.config.get('device_id') or str(_uuid_login.uuid4())
-    if not scraper.config.get('device_id'):
-        scraper._update_config('device_id', device_id)
-
+    username = (account.username or '').strip()
+    password = account.password or ''
+    session = None
     try:
-        mso_login_url, page_response = scraper._discovery_session_redirect(
-            session, device_id, mso_id, mso_name, allow_empty_redirect=True,
-        )
-    except TVENotAuthorizedError as exc:
-        _record_tve_login_error('discovery', f'not entitled — {exc}')
-        set_status('error', f'Discovery TVE: not entitled — {exc}')
-        return
-    except TVEAuthError as exc:
-        _record_tve_login_error('discovery', str(exc))
-        set_status('error', f'Discovery TVE: {exc}')
-        return
-    except Exception as exc:  # noqa: BLE001
-        logger.exception('[discovery-mvpd-login] unexpected failure registering session')
-        _record_tve_login_error('discovery', str(exc))
-        set_status('error', f'Discovery TVE: {exc}')
-        return
+        with Camoufox(headless='virtual', os='windows', humanize=True, window=(1280, 800),
+                      persistent_context=True, user_data_dir=_PROFILE_DIR) as ctx:
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            page.on('crash', lambda p: logger.warning('[discovery-mvpd-login] page CRASH (%s)', _safe_page_url(p)))
+            page.on('pageerror', lambda exc: logger.debug('[discovery-mvpd-login] page JS error: %s', str(exc)[:300]))
 
-    nav_url = mso_login_url or str(page_response.url)
-
-    def _extract_code(url: str) -> str:
-        if not (url.startswith(AUTH_HOST) or url.startswith(CALLBACK_BASE)):
-            return ''
-        parts = _urlsplit_login(url)
-        # gauth-sync's own JS throws deterministically ("can't access
-        # property 'type', o is undefined") before it can act on the
-        # landing URL — confirmed live 2026-08-28: reloading the exact same
-        # URL twice reproduces the identical crash both times, so it isn't
-        # the same kind of timing race the confirmed_login_url retry in
-        # common.py works around. That script likely exists to read `code`
-        # out of the URL fragment (a `#code=...` implicit-flow-style
-        # delivery, never sent to the server, so client JS has to be the
-        # one to read it) and hand it off via postMessage/redirect — which
-        # would explain why polling page.url's query string alone never
-        # saw it even though the page really did land with a valid code.
-        # Checking the fragment too costs nothing if it's actually in the
-        # query string like every other MSO.
-        code = (_parse_qs_login(parts.query).get('code') or [''])[0]
-        if code:
-            return code
-        return (_parse_qs_login(parts.fragment).get('code') or [''])[0]
-
-    _PER_LOGIN_TIMEOUT_SECONDS = 150
-    _POLL_SECONDS = 1.0
-
-    try:
-        camoufox_options = {
-            'headless': 'virtual', 'os': 'windows', 'persistent_context': True,
-            'user_data_dir': profile_dir, 'window': (1280, 800),
-        }
-        if mso_id == 'YouTubeTV':
-            # See _YOUTUBETV_CAMOUFOX_FIREFOX_PREFS's docstring in common.py.
-            camoufox_options['firefox_user_prefs'] = _YOUTUBETV_CAMOUFOX_FIREFOX_PREFS
-            logger.info('[discovery-mvpd-login] using isolated YouTubeTV profile with cross-site cookies enabled')
-        with Camoufox(**camoufox_options) as context:
-            page = context.pages[0] if context.pages else context.new_page()
-            _watch_spectrum_auth_results(page, 'discovery-mvpd-login')
-            _prime_google_session(context, mso_id, source_name=_SOURCE_NAME)
-            page.on('crash', lambda p: logger.warning('[discovery-mvpd-login] page CRASH event fired (url was %s)', _safe_page_url(p)))
-            page.on('close', lambda p: logger.debug('[discovery-mvpd-login] page CLOSE event fired'))
-            page.on('pageerror', lambda exc: logger.warning('[discovery-mvpd-login] page JS error: %s', str(exc)[:500]))
-
-            youtube_gateway_responses = []
-
-            def _log_navigation_response(response):
-                try:
-                    if not response.request.is_navigation_request():
-                        return
-                    response_url = response.url
-                    response_parts = _urlsplit(response_url)
-                    is_gateway_bookend = (
-                        mso_id == 'YouTubeTV'
-                        and response_parts.netloc == 'youtube.auth-gateway.net'
-                        and response_parts.path.endswith('/authbypass/firstbookend.php')
-                    )
-                    if is_gateway_bookend:
-                        youtube_gateway_responses.append(response)
-                    logger.info(
-                        '[discovery-mvpd-login] navigation response HTTP %s %s',
-                        response.status,
-                        _gateway_url_for_log(response_url) if is_gateway_bookend else _url_for_log(response_url),
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
-
-            page.on('response', _log_navigation_response)
-
-            # Cox signs in on Spectrum's page too (see run_discovery_browser_login).
-            if mso_id in ('Spectrum', 'Cox'):
-                for cookie_name in _SPECTRUM_REMEMBERED_DEVICE_COOKIES:
-                    context.clear_cookies(name=cookie_name)
-                logger.info('[discovery-mvpd-login] cleared Spectrum remembered-device cookies '
-                            'so Discovery gets a password sign-in')
-
-            set_status('running', 'Signing in to Discovery TVE…')
+            set_status('running', f'Opening Discovery sign-in — choose {mso_name} and sign in…')
             try:
-                if mso_id == 'Comcast_SSO':
-                    # Xfinity's WAF (Akamai) flatly denies a cold top-level
-                    # navigation to the Adobe Pass authenticate/saml URL —
-                    # same wall fox.py/mvpd.py hit and work around; see
-                    # run_mvpd_browser_login's comment on this exact pattern
-                    # for the full explanation. Landing on a real Discovery
-                    # page first and redirecting via in-page JS (real
-                    # Referer/Sec-Fetch-Site chain) sails through instead.
-                    page.goto('https://www.discovery.com', wait_until='domcontentloaded', timeout=30000)
-                    _settle_deadline = time.monotonic() + 3.0
-                    while time.monotonic() < _settle_deadline:
-                        _relay_input_and_screenshot(page, r)
-                        page.wait_for_timeout(500)
-                    page.evaluate('(u) => { window.location.href = u; }', nav_url)
-                    _load_deadline = time.monotonic() + 30.0
-                    while time.monotonic() < _load_deadline:
-                        try:
-                            page.wait_for_load_state('domcontentloaded', timeout=1000)
-                            break
-                        except Exception:  # noqa: BLE001
-                            pass
-                        _relay_input_and_screenshot(page, r)
-                else:
-                    page.goto(nav_url, wait_until='domcontentloaded', timeout=30000)
+                page.goto(SIGNIN_URL, wait_until='domcontentloaded', timeout=30000)
             except Exception as exc:  # noqa: BLE001
                 if _is_browser_death(exc):
                     raise
-                set_status('error', f'Discovery TVE: failed to load sign-in page ({exc})')
+                set_status('error', f'Discovery TVE: failed to load the sign-in page ({exc})')
                 return
-            if mso_id == 'YouTubeTV':
+            # Protect the first screenshot from cancelling an in-flight SAML
+            # bounce (see _settle_after_mvpd_navigation's docstring).
+            _settle_after_mvpd_navigation(page, set_status=set_status, source_name=_SOURCE_NAME)
+
+            # Best-effort: nudge the sign-in UI open so the provider picker is
+            # the first thing the user sees. Harmless if the control isn't there
+            # (the relay lets the user drive it by hand).
+            for label in ('Sign In', 'Sign in', 'Log In', 'Log in'):
                 try:
-                    _maybe_retry_youtubetv_from_scratch(page, youtube_gateway_responses, nav_url)
+                    btn = page.get_by_text(label, exact=True)
+                    if btn.count():
+                        btn.first.click(timeout=2500)
+                        break
                 except Exception as exc:  # noqa: BLE001
                     if _is_browser_death(exc):
                         raise
-                    logger.warning(
-                        '[discovery-mvpd-login] YouTubeTV retry-from-scratch recovery failed; '
-                        'continuing to normal stall detection: %s', exc,
-                    )
-            # See _settle_after_mvpd_navigation's docstring: a
-            # page.screenshot() call during Adobe/YouTubeTV's still-in-
-            # flight SAML bounce chain silently cancels it. This is the
-            # only place that can protect its first screenshot.
-            settled = _settle_after_mvpd_navigation(
-                page, set_status=set_status,
-                respect_youtubetv_soft_block=mso_id != 'YouTubeTV',
-                source_name=_SOURCE_NAME,
-            )
-            landing_url = _safe_page_url(page)
-            if not settled:
-                if mso_id == 'YouTubeTV':
-                    _log_youtubetv_gateway_diagnostics(context, youtube_gateway_responses)
-                    message = f'Discovery TVE: {_youtube_tv_gateway_failure_message()}'
-                else:
-                    message = (
-                        'Discovery TVE: the provider sign-in redirect did not finish within 15 seconds. '
-                        'Stopped before displaying an incomplete or blank login page; try again later.'
-                    )
-                logger.warning(
-                    '[discovery-mvpd-login] aborting stalled provider redirect before polling '
-                    '(mso_id=%s landing=%s gateway_responses=%d)',
-                    mso_id, _url_for_log(landing_url), len(youtube_gateway_responses),
-                )
-                set_status('error', message)
-                return
-            if (
-                mso_id == 'YouTubeTV'
-                and _urlsplit(landing_url).netloc == 'support.google.com'
-                and _urlsplit(landing_url).path.startswith('/accounts/answer/32050')
-            ):
-                logger.warning(
-                    '[discovery-mvpd-login] Google rejected the primed browser session and redirected to its '
-                    'cookie-recovery page (%s)', _url_for_log(landing_url),
-                )
-                set_status(
-                    'error',
-                    'Google rejected the saved browser session. Use “Sign in with Google” again, then retry.',
-                )
-                return
-            if account.username and account.password and mso_id == 'Comcast_SSO':
-                _autofill_xfinity_credentials(
-                    page, account.username, account.password, r=r,
-                    stop_key=MVPD_BROWSER_LOGIN_STOP_KEY, input_key=MVPD_BROWSER_LOGIN_INPUT_KEY,
-                )
-            elif account.username and account.password and mso_id != 'YouTubeTV':
-                # Every other generic MSO (Spectrum included) needs the same
-                # credential-form autofill mvpd.py/nbc.py/fox.py already do
-                # — confirmed live 2026-09-18 this was simply missing here
-                # (found and fixed the identical gap in AMCN's own copy of
-                # this same loop first). YouTubeTV's own Google flow is
-                # excluded — it has its own dedicated account-chooser
-                # handling instead of a password form.
-                _try_autofill_credentials(
-                    page, account.username, account.password, r=r,
-                    stop_key=MVPD_BROWSER_LOGIN_STOP_KEY, input_key=MVPD_BROWSER_LOGIN_INPUT_KEY,
-                    navigation_already_settled=True, log_tag='discovery-mvpd-login',
-                    source_name=_SOURCE_NAME,
-                )
-            set_status('running', 'Signing in to Discovery TVE…', landing_url)
 
-            # gauth-sync itself has a real client-side bug (confirmed live
-            # 2026-08-28: a JS error — "can't access property 'type', o is
-            # undefined" — fires right as it loads). Confirmed live the same
-            # day that reloading the exact same URL reproduces the identical
-            # crash every time — it's deterministic, not a timing race like
-            # _autofill_xfinity_credentials's confirmed_login_url retry in
-            # common.py — so this reload is really just a cheap safety net
-            # for whatever fraction of loads AREN'T hitting it, while
-            # _extract_code's fragment check (see its docstring) is the
-            # actual fix for the deterministic case.
-            _GAUTH_SYNC_STALL_SECONDS = 10.0
-            _GAUTH_SYNC_MAX_RELOADS = 2
-            wait_started = time.monotonic()
-            deadline = wait_started + _PER_LOGIN_TIMEOUT_SECONDS
+            # If stored credentials exist, try to autofill whatever provider
+            # login form appears (DirecTV etc. are scriptable; reCAPTCHA MSOs
+            # fall through to the user via the relay).
+            if username and password:
+                try:
+                    _try_autofill_credentials(
+                        page, username, password, r=r,
+                        stop_key=MVPD_BROWSER_LOGIN_STOP_KEY, input_key=MVPD_BROWSER_LOGIN_INPUT_KEY,
+                        log_tag='discovery-mvpd-login', source_name=_SOURCE_NAME,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    if _is_browser_death(exc):
+                        raise
+
+            set_status('running', f'Signing in to Discovery TVE via {mso_name}…', _safe_page_url(page))
+            started = time.monotonic()
+            deadline = started + _LOGIN_TIMEOUT_SECONDS
             last_shot = 0.0
-            last_poll = 0.0
-            code = ''
             cancelled = False
-            idid_message = None
-            affiliate_rejected = False
-            gauth_sync_stalled_since = None
-            gauth_sync_reloads = 0
             while time.monotonic() < deadline:
                 if r.exists(MVPD_BROWSER_LOGIN_STOP_KEY):
                     cancelled = True
@@ -329,104 +173,27 @@ def _run_discovery_browser_assisted_login(r, set_status, source, account, scrape
                 now = time.monotonic()
                 if now - last_shot > 0.25:
                     last_shot = now
-                    if _relay_input_and_screenshot(page, r, waiting_since=wait_started):
+                    if _relay_input_and_screenshot(page, r, waiting_since=started):
                         cancelled = True
                         break
-                idid_message = _spectrum_signin_error_message(page, 'Discovery TVE', mso_id)
-                if idid_message:
+                try:
+                    session = _capture_session(ctx)
+                except Exception as exc:  # noqa: BLE001
+                    if _is_browser_death(exc):
+                        raise
+                    session = None
+                if session:
                     break
-                if now - last_poll > _POLL_SECONDS:
-                    last_poll = now
-                    current_url = _safe_page_url(page)
-                    code = _extract_code(current_url)
-                    if code:
-                        break
-                    if current_url.startswith(f'{AUTH_HOST}/gauth-sync'):
-                        # Discovery's definitive "no" — reloading and waiting
-                        # out the timeout never changes it.
-                        try:
-                            if _AFFILIATE_NOT_FOUND in (page.inner_text('body', timeout=1000) or ''):
-                                affiliate_rejected = True
-                                break
-                        except Exception as exc:  # noqa: BLE001
-                            if _is_browser_death(exc):
-                                raise
-                        if gauth_sync_stalled_since is None:
-                            gauth_sync_stalled_since = now
-                            # Param NAMES only (never values — these can
-                            # carry auth tokens) so if the fragment theory
-                            # above is wrong, the next live attempt still
-                            # tells us what's actually on this URL instead
-                            # of just timing out silently again.
-                            _url_parts = _urlsplit_login(current_url)
-                            logger.warning(
-                                '[discovery-mvpd-login] landed on gauth-sync without a code; '
-                                'query keys=%s fragment keys=%s',
-                                sorted(_parse_qs_login(_url_parts.query).keys()) or '-',
-                                sorted(_parse_qs_login(_url_parts.fragment).keys()) or '-',
-                            )
-                        elif (
-                            gauth_sync_reloads < _GAUTH_SYNC_MAX_RELOADS
-                            and now - gauth_sync_stalled_since > _GAUTH_SYNC_STALL_SECONDS
-                        ):
-                            gauth_sync_reloads += 1
-                            logger.warning(
-                                '[discovery-mvpd-login] gauth-sync stalled without a code for '
-                                '%.0fs, reloading (attempt %d/%d)',
-                                now - gauth_sync_stalled_since, gauth_sync_reloads, _GAUTH_SYNC_MAX_RELOADS,
-                            )
-                            try:
-                                page.reload(wait_until='domcontentloaded', timeout=15000)
-                            except Exception as exc:  # noqa: BLE001
-                                if _is_browser_death(exc):
-                                    raise
-                                logger.warning('[discovery-mvpd-login] gauth-sync reload failed: %s', exc)
-                            gauth_sync_stalled_since = None
-                    else:
-                        gauth_sync_stalled_since = None
-                        gauth_sync_reloads = 0
-                page.wait_for_timeout(80)
+                page.wait_for_timeout(120)
 
             if cancelled:
                 set_status('stopped', 'Cancelled')
                 return
-            if idid_message:
-                _record_tve_login_error('discovery', idid_message)
-                set_status('error', idid_message)
-                return
-            if affiliate_rejected:
-                logger.warning('[discovery-mvpd-login] Discovery answered "%s" (mso_id=%s)',
-                               _AFFILIATE_NOT_FOUND, mso_id)
-                message = (
-                    f'Discovery TVE: Discovery didn\'t accept the sign-in from {mso_name} '
-                    f'("{_AFFILIATE_NOT_FOUND}"). Try again in a few minutes; if it keeps '
-                    'happening, check the TV provider matches your account (former Cox '
-                    'accounts: "Cox / Cox Spectrum").'
-                )
-                _record_tve_login_error('discovery', message)
-                set_status('error', message)
-                return
-            if not code:
+            if not session:
                 _log_signin_timeout_snapshot(page, 'discovery-mvpd-login')
                 set_status('error', 'Discovery TVE: timed out waiting for sign-in to complete.')
                 return
-            if mso_id == 'YouTubeTV':
-                _maybe_capture_google_master_token(context, mso_id, source_name=_SOURCE_NAME)
-            elif mso_id == 'Comcast_SSO':
-                # Same idea as the YouTubeTV branch above, for the Xfinity
-                # cookie jar instead of a Google master_token — see
-                # _harvest_and_save_xfinity_cookies's docstring. Was missing
-                # here entirely (unlike mvpd.py/nbc.py/fox.py), so a fully
-                # successful Discovery TVE browser login never saved
-                # anything for other TVE families' cookie-jar fast path.
-                _harvest_and_save_xfinity_cookies(context, source_name=_SOURCE_NAME)
     except BaseException as exc:  # noqa: BLE001
-        if isinstance(exc, SpectrumWantsCoxProvider):
-            # Spectrum's IDLI-4213 "pick Cox Spectrum": a user-facing
-            # answer, never report it as a crash.
-            _record_tve_login_error('discovery', str(exc))
-            set_status('error', str(exc))
-            return
         if r.exists(MVPD_BROWSER_LOGIN_STOP_KEY):
             set_status('stopped', 'Cancelled')
             return
@@ -434,53 +201,30 @@ def _run_discovery_browser_assisted_login(r, set_status, source, account, scrape
         set_status('error', f'Browser session failed: {exc}')
         return
 
-    try:
-        scraper._discovery_finish_login(session, device_id, code)
-    except TVENotAuthorizedError as exc:
-        _record_tve_login_error('discovery', f'not entitled — {exc}')
-        set_status('error', f'Discovery TVE: not entitled — {exc}')
-        return
-    except TVEAuthError as exc:
-        _record_tve_login_error('discovery', str(exc))
-        set_status('error', f'Discovery TVE: {exc}')
-        return
-    except Exception as exc:  # noqa: BLE001
-        logger.exception('[discovery-mvpd-login] unexpected failure finishing login')
-        _record_tve_login_error('discovery', str(exc))
-        set_status('error', f'Discovery TVE: {exc}')
-        return
-
-    # Fresh, self-contained app_context — see _prime_google_session's
-    # docstring: run_discovery_browser_login pops its own before calling
-    # this function.
     with flask_app.app_context():
-        persist_source_cache_updates(source.id, scraper._pending_cache_updates)
-    set_status('success', f'Signed in — Discovery TVE authorized via {mso_id}.')
-    logger.info('[discovery-mvpd-login] paired mso_id=%s (browser-assisted)', mso_id)
+        persist_source_config_updates(source.id, {
+            'cookie_jar': session,
+            'cookie_jar_captured_at': session['captured_at'],
+            'signin_error': None,
+        })
+    set_status('success', f'Signed in — Discovery TVE authorized via {mso_name}.')
+    logger.info('[discovery-mvpd-login] paired mso_id=%s (browser-assisted, %d cookies)',
+                mso_id, len(session['cookies']))
+    try:
+        from app.routes.tasks import trigger_scrape
+        trigger_scrape('discovery_tve', force_full=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug('[discovery-mvpd-login] post-login rescrape not triggered: %s', exc)
 
 
 def run_discovery_browser_login(mso_id: str):
-    """Standalone "Sign in" for Discovery TVE.
-
-    Comcast_SSO tries a saved cookie jar through the scripted
-    DiscoveryTVEScraper._authenticate() first; everything else (including
-    Cox, which signs in on Spectrum's page now) goes through the
-    browser-assisted flow.
-    """
-    # Manual push/pop instead of `with flask_app.app_context():` — see
-    # _prime_google_session's docstring: Camoufox's own rendering breaks
-    # intermittently while a Flask app_context is active on this thread.
-    # Popped right before handing off to _run_discovery_browser_assisted_login
-    # (which launches Camoufox and pushes its own fresh, short-lived
-    # contexts for the DB writes it still needs) and never re-pushed — the
-    # cookie-jar path below returns before the pop on success.
+    """Standalone "Sign in" for Discovery TVE (Bolt platform). Streams the
+    browser to the admin modal and harvests the `st` cookie jar."""
     _ctx = flask_app.app_context()
     _ctx.push()
     _ctx_popped = {'v': False}
     _activity_handler = None
     try:
-        import json as _json_login
-
         try:
             r = redis.from_url(flask_app.config['REDIS_URL'])
             r.ping()
@@ -491,10 +235,9 @@ def run_discovery_browser_login(mso_id: str):
 
         def set_status(state: str, message: str = '', url: str = ''):
             try:
-                r.setex(
-                    MVPD_BROWSER_LOGIN_STATUS_KEY, 120,
-                    _json_login.dumps({'state': state, 'message': message, 'url': url, 'requestor_id': 'Discovery TVE', 'steps': []}),
-                )
+                r.setex(MVPD_BROWSER_LOGIN_STATUS_KEY, 120,
+                        json.dumps({'state': state, 'message': message, 'url': url,
+                                    'requestor_id': 'Discovery TVE', 'steps': []}))
             except Exception:  # noqa: BLE001
                 pass
 
@@ -502,58 +245,28 @@ def run_discovery_browser_login(mso_id: str):
         r.delete(MVPD_BROWSER_LOGIN_INPUT_KEY)
         set_status('running', 'Signing in to Discovery TVE…')
 
-        from app.scrapers.discovery_tve import DiscoveryTVEScraper
-
         source = Source.query.filter_by(name='discovery_tve').first()
         if not source:
             set_status('error', 'Discovery TVE source not found.')
             return
-        scraper = DiscoveryTVEScraper(config=dict(source.config or {}))
-
         account = tve_account_for(_SOURCE_NAME)
-        if not account or not account.is_enabled or not account.has_credentials():
+        if not account or not account.is_enabled:
             set_status('error', 'TVE credentials are not configured in Settings.')
             return
         mso_name = ((account.config or {}).get('selected_mso_name') or mso_id).strip()
 
-        if mso_id == 'Comcast_SSO':
-            # Try a saved cookie jar (harvested from a previous
-            # successful Comcast_SSO browser pairing for ANY TVE family
-            # — see _harvest_and_save_xfinity_cookies) BEFORE ever
-            # opening a browser, same as mvpd.py/nbc.py/fox.py already
-            # do. Confirmed live 2026-08-28: scraper._authenticate()
-            # (used by every scheduled session refresh) works unmodified for
-            # Comcast_SSO too once a jar exists — the interactive
-            # browser flow was what was actually tripping Comcast's own
-            # fraud/step-up check on a password-hydration retry, not
-            # anything about Discovery itself (see gauth-sync stall
-            # investigation in _run_discovery_browser_assisted_login).
-            cookie_jar = (account.config or {}).get('xfinity_cookie_jar')
-            if cookie_jar:
-                set_status('running', 'Trying saved sign-in (no browser needed)…')
-                try:
-                    scraper._authenticate()
-                except TVENotAuthorizedError as exc:
-                    _record_tve_login_error('discovery', f'not entitled — {exc}')
-                    set_status('error', f'Discovery TVE: not entitled — {exc}')
-                    return
-                except Exception as exc:  # noqa: BLE001
-                    logger.info(
-                        '[discovery-mvpd-login] saved xfinity cookie jar did not work, falling back to browser: %s',
-                        exc,
-                    )
-                else:
-                    persist_source_cache_updates(source.id, scraper._pending_cache_updates)
-                    set_status('success', 'Signed in — Discovery TVE authorized (no browser needed).')
-                    logger.info('[discovery-mvpd-login] paired mso_id=Comcast_SSO via saved cookie jar (no browser)')
-                    return
-            set_status('running', 'No usable saved sign-in — opening a browser…')
-
         _ctx.pop()
         _ctx_popped['v'] = True
-        _run_discovery_browser_assisted_login(r, set_status, source, account, scraper, mso_id, mso_name)
-        return
-
+        _run_discovery_browser_assisted_login(r, set_status, source, account, mso_id, mso_name)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception('[discovery-mvpd-login] login job failed')
+        try:
+            r.setex(MVPD_BROWSER_LOGIN_STATUS_KEY, 120,
+                    json.dumps({'state': 'error', 'message': f'Discovery TVE: {exc}',
+                                'url': '', 'requestor_id': 'Discovery TVE', 'steps': []}))
+        except Exception:  # noqa: BLE001
+            pass
+        _record_tve_login_error('discovery', str(exc)[:300])
     finally:
         uninstall_browser_login_activity_log(_activity_handler)
         if not _ctx_popped['v']:

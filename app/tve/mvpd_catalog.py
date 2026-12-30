@@ -89,20 +89,45 @@ def _fetch_adobe(requestor: str) -> dict[str, str]:
 
 
 def _fetch_discovery() -> dict[str, str]:
-    from ..scrapers.discovery_tve import API_BASE, BRAND_ID, _auth_widget_headers, _gauth_headers
-    session = requests.Session()
+    # Bolt/Max platform (post-2026-12 migration): the TV-provider list comes from
+    # the gauth broker's partners endpoint, keyed to the Adobe Pass mso_id its
+    # flows carry. (The old api.discovery.com /v1/gauth/partners is retired.)
+    from ..scrapers.discovery_tve import ANON, CLIENT_VERSION
+    broker = 'https://default.any-amer.prd.api.bolt.discovery.com'
     device_id = str(uuid.uuid4())
-    session.get(f'{API_BASE}/token', params={'realm': 'go', 'deviceId': device_id, 'shortlived': 'true'},
-                headers=_auth_widget_headers(device_id), timeout=30).raise_for_status()
-    r = session.get(f'{API_BASE}/v1/gauth/partners', params={'brand_id': BRAND_ID},
-                    headers=_gauth_headers(device_id), timeout=30)
+    headers = {
+        'Origin': 'https://play.discovery.com', 'Referer': 'https://play.discovery.com/',
+        'x-device-info': (f'discovery/{CLIENT_VERSION} (desktop/desktop; Windows/NT 10.0; '
+                          f'{device_id}/{uuid.uuid4().hex[:16]})'),
+        'x-disco-client': f'WEB:NT 10.0:discovery:{CLIENT_VERSION}',
+        'x-disco-params': 'realm=bolt,bid=tve,features=ar',
+        'x-wbd-preferred-language': 'en-US,en',
+    }
+    session = requests.Session()
+    tok = (((session.post(f'{ANON}/refreshToken/exchange', params={'realm': 'bolt'},
+                          headers=headers, timeout=30).json().get('data') or {})
+            .get('attributes') or {}).get('token'))
+    if not tok:
+        raise ValueError('no anonymous Bolt token')
+    headers['Authorization'] = 'Bearer ' + tok
+    r = session.get(f'{broker}/gauth/broker/partners', headers=headers, timeout=30)
     r.raise_for_status()
+    data = r.json()
+    partners = data if isinstance(data, list) else (data.get('partners') or data.get('data') or [])
     out = {}
-    for partner in r.json() or []:
-        for flow in partner.get('flows') or []:
+    for partner in partners:
+        if not isinstance(partner, dict):
+            continue
+        attrs = partner.get('attributes') or partner
+        name = (attrs.get('name') or attrs.get('displayName') or '').strip()
+        mvpd_id = ''
+        for flow in (attrs.get('flows') or partner.get('flows') or []):
             mvpd_id = (flow.get('external_partner_id') or '').strip()
             if mvpd_id:
-                out[mvpd_id] = (partner.get('name') or mvpd_id).strip()
+                break
+        mvpd_id = mvpd_id or (attrs.get('external_partner_id') or attrs.get('adobeId') or '').strip()
+        if mvpd_id and name:
+            out[mvpd_id] = name
     if not out:
         raise ValueError('empty partner list')
     return out
