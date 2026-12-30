@@ -211,6 +211,55 @@ class DiscoveryTVEScraper(BaseScraper):
         self._update_cache('discovery_state', {'state': state, 'at': time.time()})
         return state
 
+    def _refresh_token(self) -> bool:
+        """Exchange the stored refresh token (rt cookie) for a fresh Bolt access
+        token (st). The st expires ~4h after sign-in and playbackInfo then 400s
+        with invalid.access.token; this renews it in place — no full re-sign-in,
+        no MVPD round-trip — and persists the updated jar via the play path's
+        pending-config flush. Returns True when the jar was updated.
+
+        Verified 2026-12-30: POST refreshToken/exchange?realm=bolt with the rt
+        cookie returns an authenticated (anonymous=false) token good for ~4h."""
+        jar = dict(self.config.get('cookie_jar') or {})
+        cookies = list(jar.get('cookies') or [])
+        if not any(c.get('name') == 'rt' for c in cookies):
+            return False
+        try:
+            r = self.session.post(f'{ANON}/refreshToken/exchange?realm=bolt',
+                                  headers=self._headers({'Content-Type': 'application/json'}),
+                                  json={}, timeout=20)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('[discovery-tve] token refresh failed: %s', exc)
+            return False
+        attrs = (_json(r).get('data') or {}).get('attributes') or {} if r.ok else {}
+        new_st = attrs.get('token')
+        if not r.ok or not new_st or attrs.get('anonymous'):
+            logger.warning('[discovery-tve] token refresh refused: HTTP %s %s anon=%s',
+                           r.status_code, _err(r), attrs.get('anonymous'))
+            return False
+        # The new st comes in the body; rt (and occasionally others) rotate via
+        # Set-Cookie — merge both so the NEXT refresh still has a valid rt.
+        updates = {'st': new_st}
+        for ck in r.cookies:
+            updates[ck.name] = ck.value
+        seen = set()
+        for c in cookies:
+            n = c.get('name')
+            if n in updates:
+                c['value'] = updates[n]
+                seen.add(n)
+        for n, v in updates.items():
+            if n not in seen:
+                cookies.append({'name': n, 'value': v})
+        jar['cookies'] = cookies
+        jar['captured_at'] = int(time.time())
+        self._update_config('cookie_jar', jar)
+        self._update_config('cookie_jar_captured_at', jar['captured_at'])
+        # the cached session-state belongs to the old token; force a re-bootstrap
+        self._update_cache('discovery_state', {})
+        logger.info('[discovery-tve] access token refreshed (good ~4h)')
+        return True
+
     def _sign_in_needed(self) -> TVEAuthError:
         from ..tve.signin_notice import mark_signin_needed
         mark_signin_needed('discovery', _SIGN_IN_MSG)
@@ -311,23 +360,33 @@ class DiscoveryTVEScraper(BaseScraper):
 
     # ── playback ─────────────────────────────────────────────────────────────
 
-    def resolve(self, raw_url: str) -> str:
-        channel_id, edit_id = _parse_stream_url(raw_url)
-        if not self._signed_in():
-            raise self._sign_in_needed()
+    def _playback_request(self, edit_id: str):
         state = self._bootstrap_state()
-        r = self.session.post(
+        return self.session.post(
             f'{ANON}/any/playback/v1/playbackInfo',
             headers=self._headers({'Content-Type': 'application/json',
                                    **({'x-wbd-session-state': state} if state else {})}),
             json=self._playback_body(edit_id), timeout=25)
+
+    def resolve(self, raw_url: str) -> str:
+        channel_id, edit_id = _parse_stream_url(raw_url)
+        if not self._signed_in():
+            raise self._sign_in_needed()
+        r = self._playback_request(edit_id)
+        # The Bolt access token (st) has a ~4h TTL; once it lapses playbackInfo
+        # 400s with invalid.access.token (and a bare 401 means the same). Renew
+        # it from the stored refresh token and retry once before giving up —
+        # otherwise every channel dies 4h after sign-in (soak, 2026-12-30).
+        if _invalid_token(r) and self._refresh_token():
+            r = self._playback_request(edit_id)
         if not r.ok:
             logger.warning('[discovery-tve] playbackInfo refused for %s: HTTP %s code=%r body=%.300s',
                            edit_id, r.status_code, _err(r), (r.text or '').replace('\n', ' '))
-        if r.status_code in (401, 403):
-            if 'anonymous' in _err(r) or r.status_code == 401:
-                logger.warning('[discovery-tve] session rejected (HTTP %s); re-auth needed', r.status_code)
-                raise self._sign_in_needed()
+        if _invalid_token(r) or (r.status_code == 403 and 'anonymous' in _err(r)):
+            logger.warning('[discovery-tve] session rejected (HTTP %s %s); re-auth needed',
+                           r.status_code, _err(r))
+            raise self._sign_in_needed()
+        if r.status_code == 403:
             if _not_in_plan(_err(r)):
                 raise TVENotAuthorizedError(
                     f'Discovery TVE: your plan does not include this channel: HTTP {r.status_code} {_err(r)}')
@@ -492,3 +551,12 @@ def _err(r) -> str:
     if errors and isinstance(errors[0], dict):
         return errors[0].get('code') or errors[0].get('detail') or ''
     return ''
+
+
+def _invalid_token(r) -> bool:
+    """The Bolt access token (st) is stale/malformed/missing: a bare 401, or a
+    400 whose code is invalid.access.token (expired, the real-world case from
+    the 2026-12-30 soak) or invalid.token (malformed/blank). All are cured by
+    refreshing the token from the stored rt."""
+    return r.status_code == 401 or (r.status_code == 400
+                                    and _err(r) in ('invalid.access.token', 'invalid.token'))
