@@ -19,6 +19,7 @@ import json
 import logging
 import time
 import uuid
+from urllib.parse import urlsplit
 
 import redis
 
@@ -32,6 +33,7 @@ from app.tve.browser_login.common import (
     MVPD_BROWSER_LOGIN_INPUT_KEY,
     MVPD_BROWSER_LOGIN_STOP_KEY,
     _safe_page_url,
+    _set_expected_spectrum_username,
     _settle_after_mvpd_navigation,
     _record_tve_login_error,
     _relay_input_and_screenshot,
@@ -52,6 +54,9 @@ _SOURCE_NAME = 'discovery_tve'
 SIGNIN_URL = 'https://play.discovery.com/auth/providers'
 _PROFILE_DIR = '/data/browser_profiles/mvpd_tve'
 _LOGIN_TIMEOUT_SECONDS = 240
+# WBD's own sites. The saved login is the TV provider's, so it is never typed there.
+_WBD_DOMAINS = ('discovery.com', 'discoveryplus.com', 'hbomax.com', 'max.com', 'discomax.com')
+_AUTOFILL_MAX_TRIES = 2
 
 
 def _claims(token: str) -> dict:
@@ -98,6 +103,21 @@ def _capture_session(ctx) -> dict | None:
         'device_id': device_id,
         'captured_at': int(time.time()),
     }
+
+
+def _provider_form_ready(page, username: str) -> bool:
+    """True when a TV provider's empty login form is on screen. Not on WBD's
+    own pages, and not once the user has started typing a login of their own."""
+    url = urlsplit(_safe_page_url(page))
+    host = (url.hostname or '').lower()
+    if url.scheme != 'https' or any(host == d or host.endswith('.' + d) for d in _WBD_DOMAINS):
+        return False
+    password_field = page.locator('input[type="password"]:visible')
+    if not password_field.count() or password_field.first.input_value(timeout=1000):
+        return False
+    user_field = page.locator('input[type="email"]:visible, input[type="text"]:visible')
+    typed = user_field.first.input_value(timeout=1000).strip() if user_field.count() else ''
+    return not typed or typed.lower() == username.lower()
 
 
 def _run_discovery_browser_assisted_login(r, set_status, source, account, mso_id: str, mso_name: str) -> None:
@@ -151,21 +171,14 @@ def _run_discovery_browser_assisted_login(r, set_status, source, account, mso_id
                     if _is_browser_death(exc):
                         raise
 
-            # If stored credentials exist, try to autofill whatever provider
-            # login form appears (DirecTV etc. are scriptable; reCAPTCHA MSOs
-            # fall through to the user via the relay).
-            if username and password:
-                try:
-                    _try_autofill_credentials(
-                        page, username, password, r=r,
-                        stop_key=MVPD_BROWSER_LOGIN_STOP_KEY, input_key=MVPD_BROWSER_LOGIN_INPUT_KEY,
-                        log_tag='discovery-mvpd-login', source_name=_SOURCE_NAME,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    if _is_browser_death(exc):
-                        raise
+            # Stored credentials are filled in when the provider's form shows up,
+            # which is only after the user has picked it from Discovery's list,
+            # however long that takes. Forms that ask for the email on a page of
+            # its own, and captchas, are left to the user.
+            autofill_tries = _AUTOFILL_MAX_TRIES if username and password else 0
+            _set_expected_spectrum_username(page, username)
 
-            set_status('running', f'Signing in to Discovery TVE via {mso_name}…', _safe_page_url(page))
+            set_status('running', f'Choose {mso_name} below, then sign in…', _safe_page_url(page))
             started = time.monotonic()
             deadline = started + _LOGIN_TIMEOUT_SECONDS
             last_shot = 0.0
@@ -188,6 +201,20 @@ def _run_discovery_browser_assisted_login(r, set_status, source, account, mso_id
                     session = None
                 if session:
                     break
+                if autofill_tries:
+                    try:
+                        if _provider_form_ready(page, username):
+                            autofill_tries -= 1
+                            if _try_autofill_credentials(
+                                page, username, password, wait_seconds=3.0, r=r,
+                                stop_key=MVPD_BROWSER_LOGIN_STOP_KEY, input_key=MVPD_BROWSER_LOGIN_INPUT_KEY,
+                                navigation_already_settled=True,
+                                log_tag='discovery-mvpd-login', source_name=_SOURCE_NAME,
+                            ):
+                                autofill_tries = 0  # once: a wrong password must not be resent
+                    except Exception as exc:  # noqa: BLE001
+                        if _is_browser_death(exc):
+                            raise
                 page.wait_for_timeout(120)
 
             if cancelled:
