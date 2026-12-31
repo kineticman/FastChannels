@@ -79,10 +79,12 @@ RELEASE_GRACE_SECONDS = 4
 STALL_RELOAD_SECONDS = 20
 _STALL_STATE_KEYS = ('current_time', 'decoded', 'dropped', 'ready_state', 'paused', 'muted', 'buffer_s',
                      'video_size', 'keys')
+PAINT_STALL_SECONDS = 15    # Smoother motion: no word from the paint grabber for this long
 GPU_STALL_SECONDS = 15      # GPU ffmpeg alive but no frame out this long = driver hang
 FAILED_SESSION_TTL = 60
 NICE_CHROME = 5
 NICE_FFMPEG = 10
+PAINTGRAB = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'paintgrab.py')
 SIGNIN_TIMEOUT_SECONDS = 600
 GUIDE_TIMEOUT_SECONDS = 90
 SITE_SWITCH_SECONDS = 6       # an in-page channel change slower than this: load the page
@@ -298,7 +300,8 @@ def _leftover_av_pids(uid: int) -> list[int]:
         except OSError:
             continue
         name = os.path.basename(args[0])
-        if name == 'pulseaudio' or (name == 'ffmpeg' and 'x11grab' in args):
+        if name == 'pulseaudio' or (name == 'ffmpeg' and ('x11grab' in args or 'matroska' in args))\
+                or PAINTGRAB in args:
             pids.append(int(os.path.basename(proc)))
     return pids
 
@@ -705,6 +708,12 @@ class Session:
         self.video_size = ''
         self.encoder: dict = {}
         self.short_segments = STARTUP_PRESETS[read_config()['startup']]
+        # Smoother motion (issue #144): paintgrab.py feeds FFmpeg instead of x11grab.
+        # Not at 30 fps output, which takes every other paint whatever the timing.
+        self.smooth = read_config()['smooth_motion'] and tuner.fps == 60
+        self.grabber: subprocess.Popen | None = None
+        self._paint_samples: deque = deque(maxlen=8)
+        self._paint_heard = 0.0
         self.ffmpeg_started = 0.0
         self._stop = threading.Event()
         # Health samples for the Bridge page: ffmpeg -progress blocks (every 2 s)
@@ -744,7 +753,7 @@ class Session:
         ~15 s: what the page decodes (upstream / Chrome) and how many real frames
         ffmpeg grabs (the capture itself; duplicates mean the grab fell behind)."""
         target = self.tuner.fps * 1000 / 1001
-        out = {'target_fps': round(target, 2), 'health': 'starting', 'why': ''}
+        out = {'target_fps': round(target, 2), 'health': 'starting', 'why': '', 'smooth_motion': self.smooth}
         page = self._page_last
         out['source'] = page.get('source')
         out['buffer_s'] = page.get('buffer_s')
@@ -756,6 +765,12 @@ class Session:
             out['dup_pct'] = round(100 * (b['dup'] - a['dup']) / max(1, b['frame'] - a['frame']), 1)
             out['out_kbps'] = b.get('kbps') or self._segment_kbps()
             out['speed'] = b.get('speed')
+        paints = list(self._paint_samples) if self.smooth else []
+        if len(paints) >= 2:
+            a, b = paints[0], paints[-1]
+            dt = b['t'] - a['t']
+            out['painted_fps'] = round((b['painted'] - a['painted']) / dt, 1)
+            out['lost_per_min'] = round(60 * (b['lost'] - a['lost']) / dt, 1)
         pg = list(self._page_samples)
         if len(pg) >= 2 and pg[-1]['t'] > pg[0]['t']:
             a, b = pg[0], pg[-1]
@@ -777,6 +792,12 @@ class Session:
             out['health'], out['why'] = 'buffering', 'video paused or reloading'
         elif out['capture_fps'] < 0.9 * target:
             out['health'], out['why'] = 'choppy', 'capture is missing frames'
+        # Only the paint grabber can tell these: pictures Chrome decoded but never put
+        # on screen, and pictures the encoder was too busy to take.
+        elif out.get('painted_fps') is not None and out['painted_fps'] < 0.9 * expect_decode:
+            out['health'], out['why'] = 'choppy', 'Chrome is not showing every frame'
+        elif out.get('lost_per_min', 0) > 60:
+            out['health'], out['why'] = 'choppy', 'the encoder is not keeping up'
         elif out['decoded_fps'] < 0.9 * expect_decode or out['dropped_per_min'] > 60:
             out['health'], out['why'] = 'choppy', 'Chrome is not keeping up with the video'
         else:
@@ -1107,6 +1128,19 @@ class Session:
         self.encoder = enc = dict(enc or ENCODER)
         pre, video = _video_encoder_args(t, enc)
         cc = self.captions is not None
+        rate = f'{t.fps * 1000}/1001'
+        grab = ['-f', 'x11grab', '-draw_mouse', '0', '-framerate', rate,
+                '-video_size', f'{t.width}x{t.height}', '-i', f':{t.display}']
+        if self.smooth:
+            grab = ['-f', 'matroska', '-i', 'pipe:0']
+            # The fps filter fills the slots nothing was painted for. Not -fps_mode cfr:
+            # after a gap at the start it put every later picture one frame early
+            # (FFmpeg 7.1), and it can't be used with -copyts.
+            if '-vf' in video:
+                at = video.index('-vf') + 1
+                video = [*video[:at], f'fps={rate},{video[at]}', *video[at + 1:]]
+            else:
+                video = ['-vf', f'fps={rate}', *video]
         short_keys, short_hls = [], []
         if self.short_segments:
             # Segments can only be cut on keyframes: force one a second while short.
@@ -1119,8 +1153,7 @@ class Session:
             short_hls = ['-hls_init_time', '1']
         encode = [
             'ffmpeg', '-hide_banner', '-loglevel', 'warning', '-nostdin', *pre,
-            '-thread_queue_size', '1024', '-f', 'x11grab', '-draw_mouse', '0',
-            '-framerate', f'{t.fps * 1000}/1001', '-video_size', f'{t.width}x{t.height}', '-i', f':{t.display}',
+            '-thread_queue_size', '1024', *grab,
             # -isync 0: ffmpeg zeroes each input's timestamps separately, and x11grab
             # takes its first frame while probing, before pulse is even opened. If
             # pulse opens >~100 ms later (busy box mid-tune), the offset sticks and
@@ -1148,9 +1181,78 @@ class Session:
         self._encoder_proven = False
         # enc['env']: Docker on Windows needs Mesa's d3d12 driver selected for ffmpeg.
         enc_env = {**t.env, **(enc.get('env') or {})}
+        source = self._start_grabber() if self.smooth else None
+        try:
+            self._spawn_encoder(encode, hls, enc, enc_env, source)
+        finally:
+            if source:
+                source.close()      # FFmpeg holds it now
+        threading.Thread(target=self._read_progress, args=(self.ffmpeg,), daemon=True).start()
+
+    def _start_grabber(self):
+        """Start paintgrab.py on this tuner's display; returns the pipe FFmpeg reads."""
+        t = self.tuner
+        r, w = os.pipe()
+        try:
+            self.grabber = _spawn(
+                [sys.executable, '-I', PAINTGRAB, f':{t.display}', str(t.width), str(t.height),
+                 str(t.fps * 1000), '1001', str(w)],
+                uid=t.uid, gid=t.gid, env=t.env, nice=NICE_FFMPEG, log_name=f'paintgrab{t.index}',
+                stdout=subprocess.PIPE, pass_fds=(w,))
+        except Exception:
+            os.close(r)
+            raise
+        finally:
+            os.close(w)
+        self._paint_samples.clear()
+        self._paint_heard = time.monotonic()
+        threading.Thread(target=self._read_paints, args=(r, self.grabber), daemon=True).start()
+        return self.grabber.stdout
+
+    def _read_paints(self, fd: int, proc: subprocess.Popen) -> None:
+        with os.fdopen(fd) as fp:
+            for line in fp:
+                if proc is not self.grabber:
+                    return
+                try:
+                    self._paint_samples.append({'t': time.monotonic(), **json.loads(line)})
+                    self._paint_heard = time.monotonic()
+                except ValueError:
+                    pass
+
+    def _grabber_problem(self) -> str:
+        if not self.smooth or not self.grabber:
+            return ''
+        if self.grabber.poll() is not None:
+            # It exits cleanly when FFmpeg goes away: then FFmpeg is the problem.
+            if self.grabber.returncode == 0 and self.ffmpeg and self.ffmpeg.poll() is not None:
+                return ''
+            return f'exited (code {self.grabber.returncode})'
+        if time.monotonic() - self._paint_heard > PAINT_STALL_SECONDS:
+            return f'silent for {PAINT_STALL_SECONDS}s'
+        return ''
+
+    def _fall_back_to_timer(self, why: str) -> None:
+        """Finish this session on x11grab: a stutter beats no picture."""
+        logger.warning('[capture] session %s: Smoother motion grabber %s; using the timer grab instead '
+                       '(see %s/paintgrab%d.log)', self.id, why, RUN_DIR, self.tuner.index)
+        self._kill_ffmpeg()
+        self.smooth = False
+        self._clear_dir()
+        self._start_ffmpeg(self.encoder)
+
+    def _clear_dir(self) -> None:
+        shutil.rmtree(self.dir, ignore_errors=True)
+        os.makedirs(self.dir, exist_ok=True)
+        os.chown(self.dir, self.tuner.uid, self.tuner.gid)
+
+    def _spawn_encoder(self, encode: list[str], hls: list[str], enc: dict, enc_env: dict, source) -> None:
+        """FFmpeg itself, with the captions stages when they're on. source: its stdin."""
+        t = self.tuner
+        cc = self.captions is not None
         if not cc:
             self.ffmpeg = _spawn([*encode, *hls], uid=t.uid, gid=t.gid, env=enc_env, nice=NICE_FFMPEG,
-                                 log_name=f'ffmpeg{t.index}', stdout=subprocess.PIPE,
+                                 log_name=f'ffmpeg{t.index}', stdout=subprocess.PIPE, stdin=source,
                                  groups=_encoder_groups(enc))
         else:
             # Encoder -> MPEG-TS pipe -> caption injector (this process) -> a second
@@ -1176,7 +1278,7 @@ class Session:
                 self.ffmpeg = _spawn([*encode, '-copyts', '-muxdelay', '0', '-muxpreload', '0',
                                       '-f', 'mpegts', f'pipe:{w}'],
                                      uid=t.uid, gid=t.gid, env=enc_env, nice=NICE_FFMPEG,
-                                     log_name=f'ffmpeg{t.index}', stdout=subprocess.PIPE,
+                                     log_name=f'ffmpeg{t.index}', stdout=subprocess.PIPE, stdin=source,
                                      groups=_encoder_groups(enc), pass_fds=(w,))
             except Exception:
                 os.close(r)
@@ -1185,10 +1287,11 @@ class Session:
             finally:
                 os.close(w)
             self.captions.pump(r, self.hls_ffmpeg.stdin)
-        threading.Thread(target=self._read_progress, args=(self.ffmpeg,), daemon=True).start()
 
     def _kill_ffmpeg(self) -> None:
         _kill(self.ffmpeg)
+        _kill(self.grabber)
+        self.grabber = None
         _kill(self.hls_ffmpeg)      # captions only; gets EOF from the pump anyway
 
     def _watch(self) -> None:
@@ -1197,6 +1300,11 @@ class Session:
         last_decoded, last_frame_at = None, time.monotonic()
         while not self._stop.wait(5):
             on_gpu = self.encoder.get('kind') in ('vaapi', 'nvenc')
+            # First: a grabber that dies at once also ends FFmpeg, which is not the GPU's fault.
+            why = self._grabber_problem()
+            if why:
+                self._fall_back_to_timer(why)
+                continue
             if self.ffmpeg and self.ffmpeg.poll() is not None:
                 if on_gpu and time.monotonic() - self.ffmpeg_started < 30:
                     # The pool's test encode passed but the real one died at once:
@@ -1284,9 +1392,7 @@ class Session:
                        why, self.id, ' | '.join(errors[-5:]) or 'no output')
         ENCODER.clear()
         ENCODER.update(kind='x264', reason=f'{why}; see {RUN_DIR}/ffmpeg{self.tuner.index}.log')
-        shutil.rmtree(self.dir, ignore_errors=True)
-        os.makedirs(self.dir, exist_ok=True)
-        os.chown(self.dir, self.tuner.uid, self.tuner.gid)
+        self._clear_dir()
         self._start_ffmpeg(dict(ENCODER))
 
     def stop(self) -> None:

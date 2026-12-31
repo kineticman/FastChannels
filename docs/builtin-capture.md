@@ -116,6 +116,15 @@ Then choose:
   to pause on a weak network or a busy machine. Applies from the next channel
   that starts.
 
+- **Smoother motion:** off by default, experimental. Turn it on if sports or
+  scrolling text stutters for a few seconds, clears up, and stutters again.
+  Normally the screen is grabbed on a timer that slowly drifts against Chrome's own
+  drawing, and when the two meet a frame is repeated and the next one lost. This
+  setting grabs each picture when Chrome draws it instead. It works with CPU and
+  GPU encoding, uses about the same CPU, and needs a 60 fps quality. If it fails,
+  the channel carries on with the normal grab. Applies from the next channel that
+  starts.
+
 - **Stream format:** *HLS* is the default. *MPEG-TS* is experimental: try it if
   Channels DVR times out when a channel starts (it waits only about 15 seconds
   for HLS, but longer for an MPEG-TS stream that has already answered). It

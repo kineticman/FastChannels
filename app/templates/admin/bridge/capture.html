@@ -142,6 +142,14 @@ environment:
               </select>
               <div class="help" id="capture-captions-help"></div>
             </div>
+            <div class="field">
+              <label for="capture-smooth">Smoother motion</label>
+              <select id="capture-smooth" onchange="captureSaveConfig()">
+                <option value="0">Off</option>
+                <option value="1">On (experimental)</option>
+              </select>
+              <div class="help" id="capture-smooth-help"></div>
+            </div>
           </div>
         </details>
         <div class="help capture-playlists-note">Playlists: each feed has one on <a href="/admin/feeds">Feeds</a>, in its Bridge-only section, with an <strong>Add Built-in to Channels DVR</strong> button.</div>
@@ -292,6 +300,7 @@ environment:
         $('capture-startup').value = cfg.startup || 'standard';
         $('capture-format').value = cfg.stream_format || 'hls';
         $('capture-captions').value = cfg.captions ? '1' : '0';
+        $('capture-smooth').value = cfg.smooth_motion ? '1' : '0';
       }
       $('capture-captions-help').textContent = $('capture-captions').value === '1'
         ? 'Adds the channel\'s captions as a CC track you can turn on in Channels DVR. Not every site shares its captions. From the next channel start.'
@@ -302,6 +311,7 @@ environment:
       if ($('capture-startup').value === 'fast') changed.push('faster start');
       if ($('capture-format').value === 'ts') changed.push('MPEG-TS');
       if ($('capture-captions').value === '1') changed.push('captions on');
+      if ($('capture-smooth').value === '1') changed.push('smoother motion');
       $('capture-more-note').textContent = changed.length ? '· ' + changed.join(', ') : '';
       $('capture-startup-help').textContent = {
         fast: 'A picture about 3 seconds sooner, with less video held in reserve: more likely to pause on a weak network or a busy machine.',
@@ -317,6 +327,10 @@ environment:
       const vendor = /intel/i.test(enc.driver || '') ? 'Intel' : /amd|radeon/i.test(enc.driver || '') ? 'AMD'
         : /nvidia/i.test(enc.driver || '') ? 'NVIDIA' : '';
       const onGpu = enc.kind === 'vaapi' || enc.kind === 'nvenc';
+      $('capture-smooth-help').textContent = $('capture-smooth').value !== '1'
+        ? 'Try this if sports or scrolling text stutters every few seconds.'
+        : !/60$/.test($('capture-quality').value) ? 'Has no effect at 30 fps. Pick a 60 fps quality to use it.'
+        : 'Evens out stutter in sports and scrolling text. From the next channel start.';
       const gpuFailed = !onGpu && /failed/i.test(enc.reason || '');
       $('capture-encoder-status').textContent = !tunersRunning(s) ? ''
         : onGpu ? `Using your GPU${vendor ? ' (' + vendor + ')' : ''}`
@@ -389,7 +403,9 @@ environment:
       rows.push(['Source', src ? `${src.width}×${src.height} · ${num(src.fps, 2)} fps · ${mbps(src.kbps)}` : 'not reported']);
       rows.push(['Chrome', `${num(st.decoded_fps)} fps decoded · ${num(st.dropped_per_min)} dropped/min`
                  + (st.buffer_s != null ? ` · ${num(st.buffer_s)} s buffered` : '')]);
-      rows.push(['Capture', `${num(st.capture_fps)} of ${num(st.target_fps)} fps · ${num(st.dup_pct)}% repeated frames`]);
+      rows.push(['Capture', st.smooth_motion
+        ? `${num(st.painted_fps)} pictures a second from Chrome · ${num(st.lost_per_min)} lost/min · smoother motion on`
+        : `${num(st.capture_fps)} of ${num(st.target_fps)} fps · ${num(st.dup_pct)}% filled in`]);
       rows.push(['Encoder', `${onGpu ? 'GPU (' + (enc.kind === 'nvenc' ? 'NVENC' : 'VA-API') + ')' : 'CPU (x264)'}`
                  + ` · ${mbps(st.out_kbps)}` + (st.speed ? ` · ${st.speed}x speed` : '')]);
       rows.push(['Session', `${sess.reloads || 0} page reload${sess.reloads === 1 ? '' : 's'} · player last asked ${sess.idle_s}s ago`]);
@@ -730,6 +746,7 @@ environment:
         startup: $('capture-startup').value,
         stream_format: $('capture-format').value,
         captions: $('capture-captions').value === '1',
+        smooth_motion: $('capture-smooth').value === '1',
       };
       const r = await fetch('/api/capture/config', {method: 'POST', headers: {'Content-Type': 'application/json'},
                                                     body: JSON.stringify(body)});
