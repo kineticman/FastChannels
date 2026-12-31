@@ -16,7 +16,7 @@ from ...guide_cache import station_programs
 from ...network_choices import KNOWN_KEY, join_keys, new_networks, split_keys
 from ._common import UA, EmptyPlaylistError, NetChannel
 from . import (
-    adultswim, aetn, aljazeera, amasian, arirang, ballysports, beond, bloomberg, cbn, cbsnews, cgtn, cineverse, cowboyplus, cw, dw, ewtn,
+    adultswim, aetn, akc, aljazeera, amasian, arirang, ballysports, beond, bloomberg, cbn, cbsnews, cgtn, cineverse, cowboyplus, cw, dw, ewtn,
     freetv, fstv, fuse, gameandfish, gizmott, glewed, hallmark, heartland, hsn,
     i24news, jtv, ksl, mansa, newsmax, newsnation, nexstar, nhk, nwsl, og_network, olympics, outside, positiv, qvc, redbull, revry, scripps, shift, simple,
     sinclair, shout, sotal_partners, sportstv, tastemade, tbn, triller, trt, vsin, websites, yahoo, youtube_live,
@@ -28,7 +28,7 @@ NETWORKS = [
     sinclair.Sinclair(), dw.DW(), aljazeera.AlJazeera(), i24news.I24News(), trt.TRT(), nhk.NHK(),
     arirang.Arirang(), bloomberg.Bloomberg(), cbsnews.CBSNews(), scripps.Scripps(),
     newsmax.Newsmax(), newsnation.NewsNation(), nexstar.Nexstar(), fstv.FreeSpeechTV(), ewtn.EWTN(), positiv.PosiTV(), tbn.TBN(),
-    hsn.HSN(), qvc.QVC(), tastemade.Tastemade(), aetn.AETN(), ksl.KSL(), cbn.CBN(),
+    hsn.HSN(), qvc.QVC(), tastemade.Tastemade(), aetn.AETN(), akc.AKC(), ksl.KSL(), cbn.CBN(),
     gameandfish.GameAndFish(), outside.OutsideTV(), cw.CW(), cineverse.Cineverse(), og_network.OGNetwork(),
     *sotal_partners.NETWORKS, beond.BeOND(), mansa.Mansa(), freetv.FreeTV(), freetv.KidsFlix(), freetv.Kartoon(), freetv.ToonGoggles(), nwsl.NWSL(), triller.Triller(), heartland.Heartland(), shout.Shout(),
     yahoo.Yahoo(), cgtn.CGTN(), shift.Shift(), jtv.JTV(), vsin.VSiN(), redbull.RedBull(),
@@ -186,7 +186,7 @@ class FreeNetworksScraper(BaseScraper):
     SHIFT TV, Red Bull TV's nine channels), faith (EWTN, PosiTV, TBN, CBN, NRB, theDove, 3ABN's ten networks), shopping
     (HSN, QVC, JTV, Shop LC), BEATMAG's music channels, Sinclair's diginets (Comet, Charge!, TheNest), Tastemade, A+E's
     FAST channels, The CW's FAST lineup, Cineverse's channels, OG Network, TrueTVplus, Flou TV, FreeTV, BeOND, Mansa, Outside TV, Game & Fish TV, NWSL+ 24/7, Bowling TV, TrillerTV's free channels, Heartland+, Shout! TV, Christmas Plus, Documentary+, NASA's ISS streams, NASASpaceflight's pad cams,
-    Toon Goggles' kids' channels, Kartoon Channel!, Revry, Animation+, Creator TV, NHL, Porchlight, Adult Swim,
+    Toon Goggles' kids' channels, Kartoon Channel!, Revry, AKC.tv, Animation+, Creator TV, NHL, Porchlight, Adult Swim,
     Bally Sports Live, Hallmark and a few singles.
 
     Adult Swim, Bally Sports Live and Hallmark were sources of their own; their
