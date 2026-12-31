@@ -4544,6 +4544,8 @@ def watch(channel_id):
         # Capture add-on (app/capture): unmuted, no overlay, exposes window.__fcCapture.
         capture_mode=request.args.get('capture') == '1',
         capture_height=request.args.get('h', type=int) or 0,
+        # Never offered to the capture itself: it would be capturing its own output.
+        capture_url='' if request.args.get('capture') == '1' else (info.get('capture_url') or ''),
     ))
     resp.headers['Cache-Control'] = 'no-store'
     return resp

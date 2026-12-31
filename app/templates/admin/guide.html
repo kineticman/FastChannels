@@ -1230,7 +1230,7 @@
           : (detecting
               ? `<button class="preview-action-btn secondary" disabled>Detecting stream…</button>`
               : (previewUrl
-                  ? `<button class="preview-action-btn secondary" onclick="loadGuidePlayer('${escapeHtml(previewUrl)}','${escapeHtml(mode)}','${escapeHtml(streamType)}','${escapeHtml(licenseUrl)}')">Play Here</button>`
+                  ? `<button class="preview-action-btn secondary" onclick="loadGuidePlayer('${escapeHtml(previewUrl)}','${escapeHtml(mode)}','${escapeHtml(streamType)}','${escapeHtml(licenseUrl)}','${escapeHtml(data.capture_url || '')}')">Play Here</button>`
                   : ''));
         const watchBtn = (playUrl && !isMuxed) ? `<a class="preview-action-btn secondary" href="/watch/${ch.id}" target="_blank" rel="noopener">Watch Fullscreen</a>` : '';
         const extBtn  = (playUrl && !isMuxed && !bridgeOnly) ? `<a class="preview-action-btn secondary" href="${escapeHtml(playUrl)}" target="_blank" rel="noopener">Open in New Tab</a>` : '';
@@ -1302,7 +1302,7 @@
     }
 
     // ── Player (Shaka for HLS + DASH) ────────────────────────────────
-    function loadGuidePlayer(url, mode, type, licenseUrl = '') {
+    function loadGuidePlayer(url, mode, type, licenseUrl = '', captureUrl = '') {
       const wrap   = document.getElementById('gm-player-wrap');
       const video  = document.getElementById('gm-player');
       const status = document.getElementById('gm-player-status');
@@ -1319,8 +1319,9 @@
         mode,
         type,
         license: licenseUrl,
+        captureUrl,
         onStatus: (text) => { if (status) status.textContent = text; },
-        onError:  (info) => FCPlayer.showError(status, info),
+        onError:  (info) => FCPlayer.showError(status, info, (u) => loadGuidePlayer(u, 'hls', 'hls')),
       });
       if (_guideShaka && _guideStatsVisible) _startGuideStatsLoop();
     }
@@ -1437,7 +1438,7 @@
           ? `<div class="gm-note" style="flex-basis:100%">Browser playback isn't supported for HDHomeRun (MPEG-TS) channels yet. Use <strong>Open in VLC</strong>, or play it through Channels DVR.</div>`
           : '';
         const playBtn = (previewUrl && !isMuxed)
-          ? `<button class="preview-action-btn secondary" onclick="loadGuidePlayer('${escapeHtml(previewUrl)}','${escapeHtml(mode)}','${escapeHtml(type)}','${escapeHtml(licenseUrl)}')">Play Here</button>`
+          ? `<button class="preview-action-btn secondary" onclick="loadGuidePlayer('${escapeHtml(previewUrl)}','${escapeHtml(mode)}','${escapeHtml(type)}','${escapeHtml(licenseUrl)}','${escapeHtml(data.capture_url || '')}')">Play Here</button>`
           : '';
         const watchBtn = (playUrl && !isMuxed) ? `<a class="preview-action-btn secondary" href="/watch/${channelId}" target="_blank" rel="noopener">Watch Fullscreen</a>` : '';
         const extBtn  = (playUrl && !isMuxed && !bridgeOnly) ? `<a class="preview-action-btn secondary" href="${escapeHtml(playUrl)}" target="_blank" rel="noopener">Open in New Tab</a>` : '';

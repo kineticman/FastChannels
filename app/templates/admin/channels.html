@@ -2370,7 +2370,7 @@
         ? ''
         : (detecting
             ? `<button class="preview-action-btn secondary" disabled>Detecting stream…</button>`
-            : (previewUrl ? `<button class="preview-action-btn secondary" onclick="loadPreviewPlayer('${escapeHtml(previewUrl)}', '${escapeHtml(playbackMode)}', '${escapeHtml(streamType)}', '${escapeHtml(licenseUrl)}')">Play Here</button>` : ''));
+            : (previewUrl ? `<button class="preview-action-btn secondary" onclick="loadPreviewPlayer('${escapeHtml(previewUrl)}', '${escapeHtml(playbackMode)}', '${escapeHtml(streamType)}', '${escapeHtml(licenseUrl)}', '${escapeHtml(data.capture_url || '')}')">Play Here</button>` : ''));
       return `
         ${unsupportedNote}${muxedNote}${bridgeNote}${playbackNote}
         <div class="preview-actions">
@@ -2505,7 +2505,7 @@
       }
     }
 
-    function loadPreviewPlayer(playUrl, playbackMode = 'hls', streamType = '', licenseUrl = '') {
+    function loadPreviewPlayer(playUrl, playbackMode = 'hls', streamType = '', licenseUrl = '', captureUrl = '') {
       const wrap = document.getElementById('preview-player-wrap');
       const video = document.getElementById('preview-player');
       const status = document.getElementById('preview-player-status');
@@ -2527,8 +2527,9 @@
         mode: playbackMode,
         type: streamType,
         license: licenseUrl,
+        captureUrl,
         onStatus: (text) => { if (status) status.textContent = text; },
-        onError:  (info) => FCPlayer.showError(status, info),
+        onError:  (info) => FCPlayer.showError(status, info, (url) => loadPreviewPlayer(url)),
       });
     }
 

@@ -20,6 +20,11 @@
  * human-readable string; pages that want terse text can switch on phase/err.code.
  * `details` (Shaka errors only) is the full error as redacted JSON;
  * FCPlayer.showError(el, info) renders both with a Details/Copy toggle.
+ *
+ * Pass `captureUrl` (the preview API's capture_url) to offer Built-in Capture where
+ * the browser has no usable DRM: those errors then carry info.captureUrl, and
+ * showError(el, info, onCapture) adds a button that calls onCapture(captureUrl).
+ * Playing a capture URL can also fail with phase 'capture' (busy tuners, failed tune).
  */
 (function () {
   'use strict';
@@ -316,16 +321,85 @@
     captureHeld.clear();
   });
 
+  // Why a capture didn't play. The route answers in plain text ("All tuners are
+  // busy"), but a native player's error event carries none of it, so ask again.
+  async function captureFailure(url) {
+    try {
+      const r = await fetch(url, { cache: 'no-store' });
+      const text = (await r.text()).trim();
+      if (!r.ok && text) return text.slice(0, 300);
+    } catch (_) { /* fall through */ }
+    return 'Built-in Capture started, but this browser could not play it.';
+  }
+
+  const captureWatch = new WeakMap();   // <video> -> AbortController for the listeners below
+
+  // Status and errors for a capture, which is silent for ~10 s while it tunes.
+  function loadCapture(opts, id) {
+    const { video, url } = opts;
+    const onStatus = opts.onStatus || function () {};
+    const onError = opts.onError || function (info) { onStatus(info.message); };
+    const watch = new AbortController();
+    const { signal } = watch;
+    captureWatch.set(video, watch);
+    let failed = false;
+    const fail = (message, info) => {
+      if (signal.aborted) return;
+      failed = true;
+      onError({ err: null, ...info, phase: 'capture', message, captureUrl: url });
+    };
+    const player = loadStream({
+      ...opts,
+      onError: (info) => {
+        if (info.phase !== 'load') {
+          failed = true;
+          onError(info);
+          return;
+        }
+        // BAD_HTTP_STATUS: data is [uri, status, body, ...]
+        const err = info.err;
+        const reason = err && err.code === 1001 && err.data && typeof err.data[2] === 'string' ? err.data[2].trim() : '';
+        fail(reason.slice(0, 300) || info.message, info);
+      },
+    });
+    if (!failed) onStatus('Starting Built-in Capture. This takes about 10 seconds…');
+    video.addEventListener('playing', () => {
+      if (!failed) onStatus('Playing through Built-in Capture.');
+    }, { once: true, signal });
+    if (!player) {
+      // Native playback (Safari, iOS): no player object to report errors or to destroy.
+      video.addEventListener('error', () => {
+        if (failed || !video.getAttribute('src')) return;
+        failed = true;
+        captureFailure(url).then((message) => fail(message));
+      }, { signal });
+      // Pages end it by removing src and calling load(), which fires 'emptied'.
+      video.addEventListener('emptied', () => {
+        if (video.getAttribute('src')) return;
+        watch.abort();
+        if (captureHeld.get(video) === id) {
+          captureHeld.delete(video);
+          releaseCapture(id);
+        }
+      }, { signal });
+    }
+    return player;
+  }
+
   function load(opts) {
     const video = opts && opts.video;
     const m = video ? CAPTURE_URL.exec(String(opts.url || '')) : null;
+    if (video && captureWatch.has(video)) {
+      captureWatch.get(video).abort();
+      captureWatch.delete(video);
+    }
     if (video && captureHeld.has(video)) {
       // Native playback has no destroy(): a new load on the element ends the old one.
       const prev = captureHeld.get(video);
       captureHeld.delete(video);
       if (!m || m[1] !== prev) releaseCapture(prev);
     }
-    const player = loadStream(opts);
+    const player = m ? loadCapture(opts, m[1]) : loadStream(withCaptureOffer(opts));
     if (m) {
       captureHeld.set(video, m[1]);
       if (player) {
@@ -340,6 +414,18 @@
       }
     }
     return player;
+  }
+
+  // The two failures no setting on this page can fix for a DRM stream: tell the
+  // page it can play through Built-in Capture instead.
+  function withCaptureOffer(opts) {
+    if (!opts || !opts.captureUrl || !opts.onError) return opts;
+    return {
+      ...opts,
+      onError: (info) => opts.onError(
+        info.phase === 'drm-unsupported' || info.phase === 'drm-insecure'
+          ? { ...info, captureUrl: opts.captureUrl } : info),
+    };
   }
 
   function loadStream(opts) {
@@ -582,9 +668,28 @@
 
   // Render onError's info into a status element: the message, plus a
   // "Details" toggle revealing the full diagnostics dump with a Copy button.
-  function showError(el, info) {
+  function showError(el, info, onCapture) {
     if (!el) return;
     el.textContent = info.message;
+    if (info.captureUrl && onCapture) {
+      const row = document.createElement('div');
+      row.style.cssText = 'margin-top:10px';
+      const play = document.createElement('button');
+      play.type = 'button';
+      play.className = 'preview-action-btn secondary';
+      play.textContent = info.phase === 'capture' ? 'Try again' : 'Play with Built-in Capture';
+      play.addEventListener('click', () => onCapture(info.captureUrl));
+      row.append(play);
+      if (info.phase !== 'capture') {
+        const note = document.createElement('div');
+        note.style.cssText = 'margin-top:6px';
+        note.textContent = 'Takes about 10 seconds to start and uses a tuner.';
+        row.append(note);
+      }
+      el.append(row);
+      // The status line is under the player, often below the fold of the preview window.
+      row.scrollIntoView({ block: 'nearest' });
+    }
     if (!info.details) return;
     const btnStyle = 'margin-left:6px;padding:0 6px;font:inherit;font-size:11px;'
       + 'background:none;color:inherit;border:1px solid currentColor;border-radius:4px;'

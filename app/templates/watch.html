@@ -53,6 +53,19 @@
     #overlay .hint.error {
       color: #f88;
     }
+    #overlay .capture-btn {
+      margin-top: 1rem;
+      padding: 0.7rem 1.2rem;
+      font: inherit;
+      font-size: 1rem;
+      color: #fff;
+      background: rgba(255,255,255,0.14);
+      border: 1px solid rgba(255,255,255,0.45);
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    #overlay .capture-note { margin-top: 0.5rem; color: #aaa; }
+    #overlay .hint { text-align: center; max-width: 90vw; }
     #status {
       position: fixed;
       bottom: 0.75rem;
@@ -123,6 +136,7 @@
     const IS_FC_PLAYER_BRIDGE = {{ is_fc_player_bridge | default(false) | tojson }};
     const FC_PLAYER_SOURCE     = {{ (channel.source.name if channel.source else '') | tojson }};
     const FC_PLAYER_CHANNEL_ID = {{ (channel.source_channel_id or '') | tojson }};
+    const CAPTURE_URL = {{ capture_url | default('') | tojson }};
     const CAPTURE_MODE = {{ capture_mode | default(false) | tojson }};
     const CAPTURE_HEIGHT = {{ capture_height | default(0) | tojson }};
   </script>
@@ -286,6 +300,10 @@
         setError(info.message);
       } else if (phase === 'drm-insecure') {
         setError('DRM streams require a secure context (HTTPS or a browser-trusted origin).', true);
+      } else if (phase === 'capture') {
+        hint.textContent = info.message;
+        hint.className = 'hint error';
+        overlay.classList.remove('hidden');
       } else if (phase === 'event') {
         // Runtime error during playback — keep the fullscreen overlay clean, use the status line.
         const code = err && err.code;
@@ -301,17 +319,50 @@
           setError('Could not load stream: ' + (err && err.message || err));
         }
       }
+      if (info.captureUrl) offerCapture(info.captureUrl, phase === 'capture');
     }
 
-    function initPlayer() {
+    // This browser can't do the channel's DRM (or a capture just failed): play what
+    // Built-in Capture records instead. Only on a click, since it takes a tuner.
+    function offerCapture(url, again) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'capture-btn';
+      btn.textContent = again ? 'Try again' : 'Play with Built-in Capture';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        hint.textContent = 'Starting Built-in Capture. This takes about 10 seconds…';
+        hint.className = 'hint';
+        if (_shaka) { _shaka.destroy(); _shaka = null; }
+        initPlayer(url);
+        activateFullscreen();                 // needs this click: sound and fullscreen
+        overlay.classList.remove('hidden');   // but keep the message up until it plays
+        video.addEventListener('playing', () => {
+          overlay.classList.add('hidden');
+          hint.textContent = 'Click, Space, or F to play fullscreen';
+        }, { once: true });
+      });
+      const row = document.createElement('div');
+      row.append(btn);
+      if (!again) {
+        const note = document.createElement('div');
+        note.className = 'capture-note';
+        note.textContent = 'Takes about 10 seconds to start and uses a tuner.';
+        row.append(note);
+      }
+      hint.append(row);
+    }
+
+    function initPlayer(captureUrl) {
       emitWatchDebug('init', { viewport: `${window.innerWidth}x${window.innerHeight}`, mode: PLAYBACK_MODE, type: STREAM_TYPE, has_license: Boolean(LICENSE_URL), max_height: MAX_HEIGHT });
       if (PLAYBACK_MODE === 'unsupported' || !PLAY_URL) return;
       _shaka = FCPlayer.load({
         video,
-        url: PLAY_URL,
-        mode: PLAYBACK_MODE,
-        type: STREAM_TYPE,
-        license: LICENSE_URL,
+        url: captureUrl || PLAY_URL,
+        mode: captureUrl ? 'hls' : PLAYBACK_MODE,
+        type: captureUrl ? 'hls' : STREAM_TYPE,
+        license: captureUrl ? '' : LICENSE_URL,
+        captureUrl: CAPTURE_URL,
         // Capture: don't decode more than the capture keeps (720p capture of a
         // 1080p30 rung would lose to 720p60), and never let ABR pick a 30 fps rung.
         maxHeight: (CAPTURE_MODE && CAPTURE_HEIGHT) ? CAPTURE_HEIGHT : MAX_HEIGHT,

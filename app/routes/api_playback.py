@@ -880,8 +880,18 @@ def _get_playback_info(ch, fast_mode=True, browser=False):
         license_url = None
         needs_detection = is_fc_player_bridge = False
 
+    # The way out for a browser with no usable DRM (iPhone/iPad, Safari, plain
+    # http://): Built-in Capture plays the channel and the browser gets ordinary HLS.
+    # fc_player.js offers it as a button only once DRM playback turns out impossible.
+    capture_url = None
+    if (license_url and capture.is_active()
+            and not (ch.source and ch.source.name in capture.INCOMPATIBLE_SOURCES)
+            and ch.id not in capture.restricted_channel_ids()):
+        capture_url = f'/play/capture/{ch.id}.m3u8'
+
     return {
         'capture_only': capture_only,
+        'capture_url': capture_url,
         'stream_type': stream_type,
         'preview_url': preview_url,
         'play_url': play_url,
@@ -977,6 +987,7 @@ def preview_channel(channel_id):
 
     return jsonify({
         'capture_only': info['capture_only'],
+        'capture_url': info['capture_url'],
         'channel': {
             'id': ch.id,
             'name': ch.name,
