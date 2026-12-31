@@ -33,19 +33,26 @@
       background: var(--surface); border-bottom: 1px solid var(--border);
       padding: 0.6rem 1.5rem; display: flex; align-items: center; gap: 1rem;
     }
-    .toolbar label { font-size: 0.82rem; color: var(--text-soft); display: flex; align-items: center; gap: 0.4rem; cursor: pointer; }
-    .toolbar input[type=checkbox] { accent-color: var(--accent); }
-    .btn {
-      padding: 0.35rem 0.85rem; border-radius: 6px; font-size: 0.8rem; cursor: pointer;
-      border: none; font-weight: 500; background: var(--accent-strong); color: white; transition: background 0.15s;
+    .live { display: flex; align-items: center; gap: 0.45rem; font-size: 0.82rem; font-weight: 600; min-width: 5.2rem; }
+    .live-dot { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--text-muted); }
+    .live[data-state="live"] .live-dot { background: var(--success-strong); }
+    .live[data-state="offline"] .live-dot { background: var(--danger); }
+    .tools { display: flex; align-items: center; gap: 0.35rem; margin-left: auto; }
+    .icon-btn {
+      width: 2rem; height: 2rem; flex: none; display: grid; place-items: center; cursor: pointer;
+      border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-soft);
+      transition: background 0.15s, color 0.15s;
     }
-    .btn:hover { background: var(--accent-strong-hover); }
+    .icon-btn:hover { color: var(--text); background: var(--surface-4); }
+    .icon-btn[aria-pressed="true"] { color: var(--accent); border-color: var(--border); }
+    .icon-btn:focus-visible, .jump:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .icon-btn svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .filter-input {
       background: var(--bg); border: 1px solid var(--border); color: var(--text);
       border-radius: 6px; padding: 0.3rem 0.6rem; font-size: 0.8rem; width: 220px;
     }
     .filter-input:focus { outline: none; border-color: var(--accent); }
-    .status { font-size: 0.78rem; color: var(--text-muted); margin-left: auto; }
+    .status { font-size: 0.78rem; color: var(--text-soft); white-space: nowrap; margin-right: 0.4rem; }
 
     .level-group { display: flex; gap: 0.35rem; }
     .level-btn {
@@ -56,6 +63,7 @@
     .level-btn:hover { color: var(--text); }
     .level-btn.active { background: var(--accent-strong); border-color: var(--accent-strong); color: white; }
 
+    .log-wrap { position: relative; min-width: 0; min-height: 0; }
     #log-container {
       overflow: auto; padding: 0.75rem 1.5rem;
       font-family: 'SFMono-Regular', 'Consolas', 'Liberation Mono', monospace; font-size: 0.78rem; line-height: 1.55;
@@ -66,12 +74,34 @@
       touch-action: pan-x pan-y;
     }
     .line { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
-    .line-INFO    { color: var(--text-subtle); }
-    .line-WARNING { color: var(--warning); }
-    .line-ERROR   { color: var(--danger); }
-    .line-CRITICAL{ color: var(--danger); font-weight: 700; }
-    .line-DEBUG   { color: var(--text-soft); }
-    .line-other   { color: var(--text-soft); }
+    /* Date 11 + time 13 + level 9 + tag 24: wrapped text and tracebacks start under the message. */
+    #log-container { --hang: 57ch; }
+    .line { padding-left: var(--hang); text-indent: calc(-1 * var(--hang)); }
+    .line-other { text-indent: 0; }
+    .nowrap .line { white-space: pre; word-break: normal; overflow-wrap: normal; min-width: max-content; }
+
+    /* The message is what you read; time, level and module step back.
+       Warnings and errors keep their colour on the level and the message. */
+    #log-container { --quiet: color-mix(in srgb, var(--text-soft) 80%, var(--bg)); }
+    .t, .lv, .mod { color: var(--quiet); }
+    .line-INFO     { color: var(--text); }
+    .line-DEBUG    { color: var(--text-soft); }
+    .line-other    { color: var(--text-soft); }
+    .line-WARNING, .line-WARNING .lv { color: var(--warning); }
+    .line-ERROR, .line-ERROR .lv, .line-CRITICAL, .line-CRITICAL .lv { color: var(--danger); }
+    .line-WARNING .lv, .line-ERROR .lv, .line-CRITICAL { font-weight: 700; }
+
+    /* Tag colours: no red or amber, those mean trouble. */
+    .tag { font-weight: 700; color: hsl(var(--h) 75% 75%); }
+    :root[data-theme="light"] .tag { color: hsl(var(--h) 80% 26%); }
+    :root[data-theme="light"] #log-container { --quiet: color-mix(in srgb, var(--text-soft) 92%, var(--bg)); }
+
+    .jump {
+      position: absolute; right: 2rem; bottom: 1rem; padding: 0.4rem 0.85rem; border-radius: 999px; cursor: pointer;
+      border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font-size: 0.78rem; font-weight: 500;
+      box-shadow: var(--shadow-soft);
+    }
+    .jump[hidden] { display: none; }
     .line.hidden  { display: none; }
     @media (max-width: 760px) {
       html { font-size: 16px; }
@@ -90,15 +120,6 @@
         align-items: stretch;
         gap: 0.75rem;
       }
-      .toolbar label, .toolbar .btn {
-        min-height: 2.25rem;
-      }
-      .toolbar label {
-        width: calc(50% - 0.375rem);
-      }
-      .toolbar .btn {
-        width: 100%;
-      }
       .level-group {
         width: 100%;
       }
@@ -106,8 +127,14 @@
         flex: 1;
         min-height: 2.25rem;
       }
-      .filter-input { width: 100%; }
-      .status { margin-left: 0; width: 100%; }
+      .toolbar { gap: 0.6rem; }
+      .tools { display: contents; }
+      .live { order: 1; margin-right: auto; }
+      .status { order: 2; align-self: center; }
+      .icon-btn { order: 3; width: 2.25rem; height: 2.25rem; }
+      .level-group { order: 4; }
+      .filter-input { order: 5; width: 100%; }
+      .level-btn { padding: 0.3rem 0.35rem; }
       #log-container {
         min-height: 0;
         height: 100%;
@@ -116,13 +143,12 @@
         padding: 0.75rem 0.85rem 1.1rem;
         font-size: 0.72rem;
         line-height: 1.45;
+        --hang: 2ch;
       }
+      .date { display: none; }
       .line {
-        padding: 0.12rem 0;
-        white-space: pre;
-        word-break: normal;
-        overflow-wrap: normal;
-        min-width: max-content;
+        padding-top: 0.12rem;
+        padding-bottom: 0.12rem;
       }
     }
   </style>
@@ -133,9 +159,7 @@
   {% include 'admin/_nav.html' %}
 
   <div class="toolbar">
-    <button class="btn" onclick="refresh()">↺ Refresh</button>
-    <label><input type="checkbox" id="auto-refresh" onchange="toggleAuto()"> Auto (5s)</label>
-    <label><input type="checkbox" id="tail-mode" checked onchange="toggleTail()"> Tail</label>
+    <div class="live" id="live" data-state="live" role="status"><span class="live-dot"></span><span id="live-text">Live</span></div>
     <div class="level-group" id="level-group">
       <button class="level-btn active" data-level="ALL" onclick="setLevel('ALL')">All</button>
       <button class="level-btn" data-level="DEBUG" onclick="setLevel('DEBUG')">Debug</button>
@@ -144,20 +168,40 @@
       <button class="level-btn" data-level="ERROR" onclick="setLevel('ERROR')">Error</button>
       <button class="level-btn" data-level="CRITICAL" onclick="setLevel('CRITICAL')">Critical</button>
     </div>
-    <input class="filter-input" id="filter" type="text" placeholder="Filter…" oninput="applyFilter()">
-    <span class="status" id="status"></span>
+    <div class="tools">
+      <span class="status" id="status"></span>
+      <input class="filter-input" id="filter" type="text" placeholder="Filter…" aria-label="Filter log lines" oninput="render()">
+      <button class="icon-btn" id="wrap-btn" onclick="toggleWrap()" title="Wrap long lines" aria-label="Wrap long lines">
+        <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h15a3 3 0 0 1 0 6h-4M16 16l-2 2 2 2M3 18h7"/></svg>
+      </button>
+      <button class="icon-btn" id="pause-btn" onclick="togglePause()" title="Pause" aria-label="Pause">
+        <svg viewBox="0 0 24 24"><path id="pause-icon" d="M8 5v14M16 5v14"/></svg>
+      </button>
+      <button class="icon-btn" onclick="downloadShown()" title="Download the lines shown" aria-label="Download the lines shown">
+        <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>
+      </button>
+    </div>
   </div>
 
-  <div id="log-container"></div>
+  <div class="log-wrap">
+    <div id="log-container" tabindex="0" aria-label="Log lines"></div>
+    <button class="jump" id="jump" onclick="jumpToLatest()" hidden>↓ Latest</button>
+  </div>
 
   <script>
-    const APP_TIME_ZONE = {{ app_timezone_name|tojson }};
-    let _timer = null;
+    const MAX_LINES = 2500;      // a full load
+    const POLL_LINES = 300;      // a live check; a full load follows if it missed some
+    const POLL_MS = 5000;
+    const WRAP_KEY = 'fc.logs.wrap';
+    const LEVEL_KEY = 'fc.logs.level';
+
+    const box = document.getElementById('log-container');
     let _lines = [];
     let _level = 'ALL';
-    const AUTO_KEY = 'fc.logs.autoRefresh';
-    const TAIL_KEY = 'fc.logs.tail';
-    const LEVEL_KEY = 'fc.logs.level';
+    let _carry = null;           // level of the last record, for lines without one
+    let _paused = false;
+    let _following = true;       // at the bottom, so new lines scroll into view
+    let _busy = false;
 
     function savePref(key, value) {
       try { localStorage.setItem(key, value); } catch (e) { /* storage blocked */ }
@@ -168,17 +212,52 @@
 
     // The level field right after the timestamp (app/logfile.py's format),
     // so a traceback line that mentions ERROR isn't read as one.
-    const LEVEL_RE = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3}\s+(INFO|WARNING|ERROR|CRITICAL|DEBUG)\s/;
+    // Groups: timestamp, level (with its padding), module, message.
+    const RECORD_RE = /^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3}\s+)((INFO|WARNING|ERROR|CRITICAL|DEBUG)\s+)([^\s:]+: )?(.*)$/s;
 
     // Besides DEBUG-level lines, some opt-in diagnostics (app/debug_flag.py) are
     // written at INFO under a tag such as
     // [amazon-sports debug] or [audit-debug]; count those as Debug.
     const DEBUG_TAG_RE = /\[[^\]]*\bdebug\]/i;
 
-    function lineLevel(line) {
-      const m = line.match(LEVEL_RE);
-      if (m && m[1] === 'INFO' && DEBUG_TAG_RE.test(line)) return 'DEBUG';
-      return m ? m[1] : null;
+    function recordLevel(m, line) {
+      if (!m) return null;
+      return m[3] === 'INFO' && DEBUG_TAG_RE.test(line) ? 'DEBUG' : m[3];
+    }
+
+    const TAG_COLUMN = 24;       // characters; --hang in the CSS counts it too
+
+    // One colour per tag, the same everywhere: [discovery_tve], [discovery-tve]
+    // and [discovery-tve debug] match.
+    const TAG_HUES = [150, 172, 192, 212, 235, 262, 290, 322];
+    function tagHue(tag) {
+      const name = tag.toLowerCase().replace(/ debug$/, '').replace(/_/g, '-');
+      let h = 0;
+      for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+      return TAG_HUES[h % TAG_HUES.length];
+    }
+
+    function span(cls, text) {
+      const el = document.createElement('span');
+      el.className = cls;
+      el.textContent = text;
+      return el;
+    }
+
+    function buildLine(line, m, own) {
+      const div = document.createElement('div');
+      div.className = 'line line-' + (own || 'other');
+      if (!m) { div.textContent = line; return div; }
+      // Padded with spaces to fixed columns, so a copied selection lines up too.
+      const module = (m[4] || '').slice(0, -2);
+      const tag = m[5].match(/^\[([^\]]{1,40})\]/);
+      const label = tag ? tag[0] : module.split('.').pop().replace(/^__|__$/g, '');
+      const source = span(tag ? 'tag' : 'mod', label.padEnd(TAG_COLUMN - 1) + ' ');
+      source.title = module;
+      if (tag) source.style.setProperty('--h', tagHue(tag[1]));
+      div.append(span('t date', m[1].slice(0, 11)), span('t', m[1].slice(11)), span('lv', m[2]),
+                 source, span('msg', tag ? m[5].slice(tag[0].length).trimStart() : m[5]));
+      return div;
     }
 
     function setLevel(level) {
@@ -187,68 +266,140 @@
       document.querySelectorAll('#level-group .level-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.level === level);
       });
-      applyFilter();
+      render();
     }
 
-    async function refresh() {
-      const status = document.getElementById('status');
-      status.textContent = 'Loading…';
-      try {
-        const r = await fetch('/api/logs?n=2500');
-        const data = await r.json();
-        _lines = data.lines;
-        applyFilter();
-        status.textContent = `${_lines.length} lines · ${new Date().toLocaleTimeString([], { timeZone: APP_TIME_ZONE, timeZoneName: 'short' })}`;
-      } catch(e) {
-        status.textContent = 'Error: ' + e.message;
-      }
-    }
-
-    function applyFilter() {
+    function append(lines) {
       const query = document.getElementById('filter').value.toLowerCase();
-      const tail  = document.getElementById('tail-mode').checked;
-      const container = document.getElementById('log-container');
-
-      container.innerHTML = '';
       const frag = document.createDocumentFragment();
-      // A line with no level of its own (a traceback, a multi-line message)
-      // belongs to the record above it, so the Error filter keeps its traceback.
-      let current = null;
-      for (const line of _lines) {
-        const own = lineLevel(line);
-        if (own) current = own;
-        const lvl = own || current;
-        const div = document.createElement('div');
-        div.className = 'line ' + (own ? 'line-' + own : 'line-other');
-        div.textContent = line.trimEnd();
-        if (query && !line.toLowerCase().includes(query)) div.classList.add('hidden');
-        if (_level !== 'ALL' && lvl !== _level) div.classList.add('hidden');
+      for (const line of lines) {
+        const m = line.match(RECORD_RE);
+        const own = recordLevel(m, line);
+        // A line with no level of its own (a traceback, a multi-line message)
+        // belongs to the record above it, so the Error filter keeps its traceback.
+        if (own) _carry = own;
+        const div = buildLine(line, m, own);
+        if ((query && !line.toLowerCase().includes(query)) || (_level !== 'ALL' && _carry !== _level)) {
+          div.classList.add('hidden');
+        }
         frag.appendChild(div);
       }
-      container.appendChild(frag);
-
-      if (tail) container.scrollTop = container.scrollHeight;
+      box.appendChild(frag);
+      if (_following) box.scrollTop = box.scrollHeight;
     }
 
-    function toggleAuto() {
-      const on = document.getElementById('auto-refresh').checked;
-      clearInterval(_timer);
-      _timer = on ? setInterval(refresh, 5000) : null;
-      savePref(AUTO_KEY, on ? '1' : '0');
+    function render() {
+      box.textContent = '';
+      _carry = null;
+      append(_lines);
     }
 
-    function toggleTail() {
-      savePref(TAIL_KEY, document.getElementById('tail-mode').checked ? '1' : '0');
-      applyFilter();
+    // The lines of `chunk` (the end of the log) that come after what we have, or
+    // null when the two don't overlap.
+    function newLines(chunk) {
+      for (let add = 0; add < chunk.length; add++) {
+        const same = chunk.length - add;
+        const from = _lines.length - same;
+        if (from < 0) continue;
+        let i = same - 1;
+        while (i >= 0 && chunk[i] === _lines[from + i]) i--;
+        if (i < 0) return chunk.slice(same);
+      }
+      return null;
     }
 
-    // Restore the toolbar as it was left (per browser).
-    document.getElementById('auto-refresh').checked = loadPref(AUTO_KEY) === '1';
-    document.getElementById('tail-mode').checked = loadPref(TAIL_KEY) !== '0';
+    async function fetchLines(n) {
+      const r = await fetch('/api/logs?n=' + n);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return (await r.json()).lines.map(l => l.trimEnd());
+    }
+
+    async function poll() {
+      if (_busy || _paused || document.hidden) return;
+      _busy = true;
+      try {
+        let added = _lines.length ? newLines(await fetchLines(POLL_LINES)) : null;
+        const all = added ? null : await fetchLines(MAX_LINES);
+        if (_paused) return;
+        if (all) {
+          _lines = all;
+          render();
+        } else if (added.length) {
+          _lines.push(...added);
+          append(added);
+          // Drop old lines only while following, so nothing moves under a reader.
+          if (_following && _lines.length > MAX_LINES) {
+            const extra = _lines.length - MAX_LINES;
+            _lines.splice(0, extra);
+            for (let i = 0; i < extra; i++) box.firstChild.remove();
+            box.scrollTop = box.scrollHeight;
+          }
+        }
+        document.getElementById('status').textContent = `${_lines.length} lines`;
+        showState('live');
+      } catch (e) {
+        if (!_paused) showState('offline');
+      } finally {
+        _busy = false;
+      }
+    }
+
+    function showState(state) {
+      const live = document.getElementById('live');
+      if (live.dataset.state === state) return;
+      live.dataset.state = state;
+      document.getElementById('live-text').textContent = { live: 'Live', paused: 'Paused', offline: 'Offline' }[state];
+    }
+
+    function togglePause() {
+      _paused = !_paused;
+      const btn = document.getElementById('pause-btn');
+      btn.title = _paused ? 'Resume' : 'Pause';
+      btn.setAttribute('aria-label', btn.title);
+      document.getElementById('pause-icon').setAttribute('d', _paused ? 'M7 5l12 7-12 7z' : 'M8 5v14M16 5v14');
+      showState(_paused ? 'paused' : 'live');
+      poll();
+    }
+
+    function setWrap(on) {
+      box.classList.toggle('nowrap', !on);
+      document.getElementById('wrap-btn').setAttribute('aria-pressed', on);
+      if (_following) box.scrollTop = box.scrollHeight;
+    }
+    function toggleWrap() {
+      const on = box.classList.contains('nowrap');
+      savePref(WRAP_KEY, on ? '1' : '0');
+      setWrap(on);
+    }
+
+    function downloadShown() {
+      const text = _lines.filter((_, i) => !box.children[i].classList.contains('hidden')).map(line => line + '\n');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(text, { type: 'text/plain' }));
+      a.download = 'fastchannels.log';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+
+    function jumpToLatest() {
+      box.scrollTop = box.scrollHeight;
+    }
+
+    // Scrolling up stops following; coming back to the bottom resumes it.
+    box.addEventListener('scroll', () => {
+      _following = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+      document.getElementById('jump').hidden = _following;
+    });
+    window.addEventListener('resize', () => { if (_following) box.scrollTop = box.scrollHeight; });
+    document.addEventListener('visibilitychange', poll);
+
+    // Restore the toolbar as it was left (per browser). Phones start unwrapped.
+    const savedWrap = loadPref(WRAP_KEY);
+    setWrap(savedWrap === null ? !matchMedia('(max-width: 760px)').matches : savedWrap === '1');
     const savedLevel = loadPref(LEVEL_KEY);
     if (savedLevel && document.querySelector(`#level-group [data-level="${CSS.escape(savedLevel)}"]`)) setLevel(savedLevel);
-    toggleAuto();
-    refresh();
+    poll();
+    setInterval(poll, POLL_MS);
   </script>
   <script src="{{ url_for('static', filename='js/admin_theme.js') }}"></script>
   {% include 'admin/_update_modal.html' %}
