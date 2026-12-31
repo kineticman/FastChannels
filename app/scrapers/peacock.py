@@ -78,6 +78,21 @@ BASE_SKYOTT = {
 _TOKEN_REFRESH_MARGIN = 3600  # re-mint the userToken an hour before tokenExpiryTime
 _DASH_TTL = 60 * 60  # licenceToken lives for the one playout session; don't reuse stale entries
 
+# Content segments every scrape asks the guide and events rail for. Paid add-ons
+# (RSN_PHILADELPHIA, STARZ, ...) are left out by Peacock unless their own segment
+# is asked for too; those come from the account (_content_segments).
+BASE_SEGMENTS = ('ESSENTIALS', 'D2C', 'FREE', 'APPLETV')
+ADDON_SEGMENTS_CACHE_KEY = 'peacock_addon_segments'
+
+# Playout refusals about where the viewer is, not what they pay for. They can
+# clear on their own, so they must not disable the channel.
+_LOCATION_ERRORS = {
+    'OVP_00108': 'local sports restrictions block this game at your location',
+    'OVP_00113': 'streaming rights block this program at your location',
+    'OVP_00123': 'set your home ZIP code in your account on peacocktv.com to watch this',
+    'OVP_00124': 'this is only available in your home ZIP code area',
+}
+
 EVENT_CHANNEL_PREFIX = 'event:'
 EVENT_PREVIEW_CACHE_KEY = 'peacock_event_preview'
 EVENT_STARTS_CACHE_KEY = 'peacock_event_starts'
@@ -369,14 +384,41 @@ class PeacockScraper(BaseScraper):
 
     # ── Channels + EPG ───────────────────────────────────────────────────────
 
+    def _content_segments(self) -> str:
+        """BASE_SEGMENTS plus any add-ons the signed-in account has. Only adds to
+        the base list: a free account's own list is shorter than what we show."""
+        if getattr(self, '_segments', None):
+            return self._segments
+        addons = []
+        user_token = self.config.get('user_token')
+        if user_token:
+            try:
+                accept = 'application/vnd.userinfo.v2+json'
+                headers = {**BASE_SKYOTT, 'User-Agent': UA, 'X-SkyOTT-UserToken': user_token,
+                           'Accept': accept, 'Content-Type': accept}
+                headers['x-sky-signature'] = sky_signature('GET', '/auth/users/me', '', headers, '')
+                r = self.session.get(f'{OVP}/auth/users/me', headers=headers, timeout=15)
+                r.raise_for_status()
+                names = [x.get('name') for x in r.json()['segmentation']['content']]
+                addons = sorted({n for n in names if n and n.upper() not in BASE_SEGMENTS})
+                self._update_cache(ADDON_SEGMENTS_CACHE_KEY, addons)
+                if addons:
+                    logger.info('[peacock] account add-ons: %s', ', '.join(addons))
+            except Exception as e:
+                # Keep the last known add-ons, so one failed lookup doesn't drop their channels.
+                addons = self.cache.get(ADDON_SEGMENTS_CACHE_KEY) or []
+                logger.warning('[peacock] account add-on lookup failed, using last known %s: %s', addons, e)
+        self._segments = ','.join([*BASE_SEGMENTS, *addons])
+        return self._segments
+
     def _fetch_guide(self) -> dict:
         now = datetime.now(timezone.utc)
         now = now.replace(minute=now.minute - now.minute % 5, second=0, microsecond=0)
         start = now.strftime('%Y-%m-%dT%H:%MZ')
         r = self.session.get(f'{BFF}/bff/channel_guide', params={
             'startTime': start,
-            'playout_content_segments': 'ESSENTIALS,D2C,FREE,APPLETV',
-            'discovery_content_segments': 'ESSENTIALS,D2C,FREE,APPLETV',
+            'playout_content_segments': self._content_segments(),
+            'discovery_content_segments': self._content_segments(),
             'account_segments': 'UHD,PREMIUM,DOLBY,HD',
         }, headers={**BASE_SKYOTT, 'User-Agent': UA}, timeout=20)
         r.raise_for_status()
@@ -391,8 +433,8 @@ class PeacockScraper(BaseScraper):
         r = self.session.get(f'{BFF}/bff/browse/v2/rails/{LIVE_UPCOMING_RAIL_ID}', params={
             'page_id': HOME_PAGE_ID,
             'mode': 'GRID',
-            'discovery_content_segments': 'ESSENTIALS,D2C,FREE,APPLETV',
-            'playout_content_segments': 'ESSENTIALS,D2C,FREE,APPLETV',
+            'discovery_content_segments': self._content_segments(),
+            'playout_content_segments': self._content_segments(),
             'account_segments': 'UHD,PREMIUM,DOLBY,HD',
         }, headers={**BASE_SKYOTT, 'User-Agent': UA}, timeout=20)
         r.raise_for_status()
@@ -632,6 +674,9 @@ class PeacockScraper(BaseScraper):
             if 'OVP_00007' in r.text:
                 # token rejected despite a not-yet-expired stamp: force a re-mint next time
                 self._update_config('token_expiry', None)
+            for code, reason in _LOCATION_ERRORS.items():
+                if code in r.text:
+                    raise RuntimeError(f'Peacock: {reason} ({code})')
         if r.status_code == 403 and 'OVP_00005' in r.text:
             raise TVENotAuthorizedError('Peacock: this account is not entitled to this channel (plan too low)')
         r.raise_for_status()
