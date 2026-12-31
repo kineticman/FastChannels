@@ -64,6 +64,16 @@
     .level-btn.active { background: var(--accent-strong); border-color: var(--accent-strong); color: white; }
 
     .log-wrap { position: relative; min-width: 0; min-height: 0; }
+    .count { display: inline-block; min-width: 2ch; margin-left: 0.3rem; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text-soft); }
+    .count.some[data-count="WARNING"] { color: var(--warning); }
+    .count.some[data-count="ERROR"] { color: var(--danger); }
+    .level-btn.active .count.some, .level-btn.active .count { color: white; }
+    .tag-chip {
+      display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.65rem; border-radius: 6px; cursor: pointer;
+      border: 1px solid var(--accent); background: transparent; color: var(--text); font-size: 0.78rem; white-space: nowrap;
+    }
+    .tag-chip[hidden] { display: none; }
+
     #log-container {
       overflow: auto; padding: 0.75rem 1.5rem;
       font-family: 'SFMono-Regular', 'Consolas', 'Liberation Mono', monospace; font-size: 0.78rem; line-height: 1.55;
@@ -92,9 +102,11 @@
     .line-WARNING .lv, .line-ERROR .lv, .line-CRITICAL { font-weight: 700; }
 
     /* Tag colours: no red or amber, those mean trouble. */
-    .tag { font-weight: 700; color: hsl(var(--h) 75% 75%); }
+    .tag { cursor: pointer; font-weight: 700; color: hsl(var(--h) 75% 75%); }
     :root[data-theme="light"] .tag { color: hsl(var(--h) 80% 26%); }
     :root[data-theme="light"] #log-container { --quiet: color-mix(in srgb, var(--text-soft) 92%, var(--bg)); }
+
+    .tag:hover { text-decoration: underline; }
 
     .jump {
       position: absolute; right: 2rem; bottom: 1rem; padding: 0.4rem 0.85rem; border-radius: 999px; cursor: pointer;
@@ -124,7 +136,8 @@
         width: 100%;
       }
       .level-btn {
-        flex: 1;
+        flex: 1 1 auto;
+        white-space: nowrap;
         min-height: 2.25rem;
       }
       .toolbar { gap: 0.6rem; }
@@ -133,6 +146,7 @@
       .status { order: 2; align-self: center; }
       .icon-btn { order: 3; width: 2.25rem; height: 2.25rem; }
       .level-group { order: 4; }
+      .tag-chip { order: 6; min-height: 2.25rem; }
       .filter-input { order: 5; width: 100%; }
       .level-btn { padding: 0.3rem 0.35rem; }
       #log-container {
@@ -163,14 +177,14 @@
     <div class="level-group" id="level-group">
       <button class="level-btn active" data-level="ALL" onclick="setLevel('ALL')">All</button>
       <button class="level-btn" data-level="DEBUG" onclick="setLevel('DEBUG')">Debug</button>
-      <button class="level-btn" data-level="INFO" onclick="setLevel('INFO')">Info</button>
-      <button class="level-btn" data-level="WARNING" onclick="setLevel('WARNING')">Warning</button>
-      <button class="level-btn" data-level="ERROR" onclick="setLevel('ERROR')">Error</button>
-      <button class="level-btn" data-level="CRITICAL" onclick="setLevel('CRITICAL')">Critical</button>
+      <button class="level-btn" data-level="INFO" onclick="setLevel('INFO')" title="Everything except debug lines">Info</button>
+      <button class="level-btn" data-level="WARNING" onclick="setLevel('WARNING')" title="Warnings and errors">Warning<span class="count" data-count="WARNING">0</span></button>
+      <button class="level-btn" data-level="ERROR" onclick="setLevel('ERROR')" title="Errors and critical errors">Error<span class="count" data-count="ERROR">0</span></button>
     </div>
     <div class="tools">
+      <button class="tag-chip" id="tag-chip" onclick="setTag(null)" title="Show all tags" hidden><span id="tag-chip-name"></span><span aria-hidden="true">✕</span></button>
       <span class="status" id="status"></span>
-      <input class="filter-input" id="filter" type="text" placeholder="Filter…" aria-label="Filter log lines" oninput="render()">
+      <input class="filter-input" id="filter" type="text" placeholder="Filter…" aria-label="Filter log lines" oninput="refilter()">
       <button class="icon-btn" id="wrap-btn" onclick="toggleWrap()" title="Wrap long lines" aria-label="Wrap long lines">
         <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h15a3 3 0 0 1 0 6h-4M16 16l-2 2 2 2M3 18h7"/></svg>
       </button>
@@ -198,7 +212,8 @@
     const box = document.getElementById('log-container');
     let _lines = [];
     let _level = 'ALL';
-    let _carry = null;           // level of the last record, for lines without one
+    let _tag = null;             // show only this tag (see tagName)
+    let _record = {};            // level and tag of the last record, for lines without their own
     let _paused = false;
     let _following = true;       // at the bottom, so new lines scroll into view
     let _busy = false;
@@ -230,8 +245,10 @@
     // One colour per tag, the same everywhere: [discovery_tve], [discovery-tve]
     // and [discovery-tve debug] match.
     const TAG_HUES = [150, 172, 192, 212, 235, 262, 290, 322];
-    function tagHue(tag) {
-      const name = tag.toLowerCase().replace(/ debug$/, '').replace(/_/g, '-');
+    function tagName(tag) {
+      return tag.toLowerCase().replace(/ debug$/, '').replace(/_/g, '-');
+    }
+    function tagHue(name) {
       let h = 0;
       for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
       return TAG_HUES[h % TAG_HUES.length];
@@ -252,9 +269,10 @@
       const module = (m[4] || '').slice(0, -2);
       const tag = m[5].match(/^\[([^\]]{1,40})\]/);
       const label = tag ? tag[0] : module.split('.').pop().replace(/^__|__$/g, '');
+      if (tag) div._tag = tagName(tag[1]);
       const source = span(tag ? 'tag' : 'mod', label.padEnd(TAG_COLUMN - 1) + ' ');
-      source.title = module;
-      if (tag) source.style.setProperty('--h', tagHue(tag[1]));
+      source.title = tag ? `${module} (click to show only this tag)` : module;
+      if (tag) source.style.setProperty('--h', tagHue(tagName(tag[1])));
       div.append(span('t date', m[1].slice(0, 11)), span('t', m[1].slice(11)), span('lv', m[2]),
                  source, span('msg', tag ? m[5].slice(tag[0].length).trimStart() : m[5]));
       return div;
@@ -266,31 +284,80 @@
       document.querySelectorAll('#level-group .level-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.level === level);
       });
-      render();
+      refilter();
+    }
+
+    // A level shows itself and anything worse. Debug is only debug: with
+    // everything worse it would be the same as All.
+    const RANK = { DEBUG: 0, INFO: 1, WARNING: 2, ERROR: 3, CRITICAL: 4 };
+    function levelShown(level) {
+      if (_level === 'ALL') return true;
+      return _level === 'DEBUG' ? level === 'DEBUG' : RANK[level] >= RANK[_level];
+    }
+
+    // Hides what the filters leave out. The counts follow the tag and text filters
+    // but not the level: how many warnings and how many errors there are to look at.
+    function applyFilters() {
+      const query = document.getElementById('filter').value.toLowerCase();
+      const counts = { WARNING: 0, ERROR: 0 };
+      _lines.forEach((line, i) => {
+        const el = box.children[i];
+        const match = (!_tag || el._record.tag === _tag) && (!query || line.toLowerCase().includes(query));
+        el.classList.toggle('hidden', !(match && levelShown(el._record.level)));
+        if (match && el._own) {
+          if (el._own === 'WARNING') counts.WARNING++;
+          else if (RANK[el._own] >= RANK.ERROR) counts.ERROR++;
+        }
+      });
+      document.querySelectorAll('.count').forEach(el => {
+        const n = counts[el.dataset.count];
+        el.textContent = n;
+        el.classList.toggle('some', n > 0);
+      });
+    }
+
+    // Filters changed: stay at the bottom if there, else keep the line being read
+    // (or `anchor`, the one clicked) where it is on screen.
+    function refilter(anchor) {
+      const top = el => el.getBoundingClientRect().top;
+      if (!anchor && !_following) {
+        const edge = top(box);
+        anchor = [...box.children].find(el => !el.classList.contains('hidden') && top(el) >= edge);
+      }
+      const before = anchor && top(anchor);
+      applyFilters();
+      while (anchor && anchor.classList.contains('hidden')) anchor = anchor.nextElementSibling;
+      box.scrollTop = anchor ? box.scrollTop + top(anchor) - before : box.scrollHeight;
+    }
+
+    function setTag(name, anchor) {
+      _tag = name;
+      document.getElementById('tag-chip').hidden = !name;
+      document.getElementById('tag-chip-name').textContent = name ? `[${name}]` : '';
+      refilter(anchor);
     }
 
     function append(lines) {
-      const query = document.getElementById('filter').value.toLowerCase();
       const frag = document.createDocumentFragment();
       for (const line of lines) {
         const m = line.match(RECORD_RE);
         const own = recordLevel(m, line);
+        const div = buildLine(line, m, own);
         // A line with no level of its own (a traceback, a multi-line message)
         // belongs to the record above it, so the Error filter keeps its traceback.
-        if (own) _carry = own;
-        const div = buildLine(line, m, own);
-        if ((query && !line.toLowerCase().includes(query)) || (_level !== 'ALL' && _carry !== _level)) {
-          div.classList.add('hidden');
-        }
+        if (own) _record = { level: own, tag: div._tag };
+        div._own = own;
+        div._record = _record;
         frag.appendChild(div);
       }
       box.appendChild(frag);
+      applyFilters();
       if (_following) box.scrollTop = box.scrollHeight;
     }
 
     function render() {
       box.textContent = '';
-      _carry = null;
+      _record = {};
       append(_lines);
     }
 
@@ -332,6 +399,7 @@
             const extra = _lines.length - MAX_LINES;
             _lines.splice(0, extra);
             for (let i = 0; i < extra; i++) box.firstChild.remove();
+            applyFilters();
             box.scrollTop = box.scrollHeight;
           }
         }
@@ -385,6 +453,14 @@
       box.scrollTop = box.scrollHeight;
     }
 
+    // Click a tag to show only its lines, again to show all. Not after selecting text.
+    box.addEventListener('click', e => {
+      const tag = e.target.closest('.tag');
+      if (!tag || !getSelection().isCollapsed) return;
+      const line = tag.parentElement;
+      setTag(line._tag === _tag ? null : line._tag, line);
+    });
+
     // Scrolling up stops following; coming back to the bottom resumes it.
     box.addEventListener('scroll', () => {
       _following = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
@@ -396,7 +472,7 @@
     // Restore the toolbar as it was left (per browser). Phones start unwrapped.
     const savedWrap = loadPref(WRAP_KEY);
     setWrap(savedWrap === null ? !matchMedia('(max-width: 760px)').matches : savedWrap === '1');
-    const savedLevel = loadPref(LEVEL_KEY);
+    const savedLevel = loadPref(LEVEL_KEY) === 'CRITICAL' ? 'ERROR' : loadPref(LEVEL_KEY);   // Critical is now part of Error
     if (savedLevel && document.querySelector(`#level-group [data-level="${CSS.escape(savedLevel)}"]`)) setLevel(savedLevel);
     poll();
     setInterval(poll, POLL_MS);
