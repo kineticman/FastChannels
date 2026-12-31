@@ -1345,7 +1345,13 @@ def _autofill_spectrum_sso_confirm(page) -> bool:
             except Exception:  # noqa: BLE001
                 continue
         if btn is None:
-            logger.debug('[mvpd-login] spectrum SSO-confirm: no Continue element found url=%s', _safe_page_url(page))
+            # Checked every tick while the screen is up: once per page load is enough.
+            try:
+                first = page.evaluate("() => !window.__fcNoContinueLogged && (window.__fcNoContinueLogged = true)")
+            except Exception:  # noqa: BLE001 - mid-navigation
+                first = False
+            if first:
+                logger.debug('[mvpd-login] spectrum SSO-confirm: no Continue element found url=%s', _safe_page_url(page))
             return False
         start_url = page.url
         btn.click(timeout=2000)

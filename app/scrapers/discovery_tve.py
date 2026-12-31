@@ -427,8 +427,9 @@ class DiscoveryTVEScraper(BaseScraper):
         if _invalid_token(r) and self._refresh_token():
             r = self._playback_request(edit_id)
         if not r.ok:
-            logger.warning('[discovery-tve] playbackInfo refused for %s: HTTP %s code=%r body=%.300s',
-                           edit_id, r.status_code, _err(r), (r.text or '').replace('\n', ' '))
+            # The error raised below carries the status and code, and is logged by the caller.
+            logger.debug('[discovery-tve] playbackInfo refused for %s: HTTP %s code=%r body=%.300s',
+                         edit_id, r.status_code, _err(r), (r.text or '').replace('\n', ' '))
         if _invalid_token(r) or (r.status_code == 403 and 'anonymous' in _err(r)):
             logger.warning('[discovery-tve] session rejected (HTTP %s %s); re-auth needed',
                            r.status_code, _err(r))

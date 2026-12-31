@@ -36,8 +36,10 @@ from ..matchups import (MATCHUP_CACHE_KEY, MatchupResolver, event_label, matchup
 from ..sports import infer_sport, normalize_sport, sport_for_league
 from .base import BaseScraper, ChannelData, ProgramData, ScrapeRetrySoonError, EVENT_CHANNEL_TAG
 from ..debug_flag import debug_logging_enabled
+from ..logfile import opted_in_logger
 
 logger = logging.getLogger(__name__)
+_debug_logger = opted_in_logger(logger)   # its switch: FC_AMAZON_SPORTS_DEBUG
 
 ACCOUNT_SOURCE = 'amazon_prime_free'
 # Each carousel's event list from the last scrape, for explaining listing gaps
@@ -73,11 +75,11 @@ def _log_page(response, containers: list[dict]) -> None:
     """What Amazon served, when it isn't the page this source expects."""
     html = response.text or ''
     page_title = re.search(r'<title[^>]*>([^<]*)', html)
-    logger.info('[amazon-sports debug] sports page: HTTP %s at %s, %d bytes, title %r, %d row(s)',
-                response.status_code, (response.url or '').split('?')[0], len(html),
-                page_title.group(1).strip()[:120] if page_title else None, len(containers))
+    _debug_logger.debug('[amazon-sports] sports page: HTTP %s at %s, %d bytes, title %r, %d row(s)',
+                        response.status_code, (response.url or '').split('?')[0].split('://')[-1], len(html),
+                        page_title.group(1).strip()[:120] if page_title else None, len(containers))
     for number, container in enumerate(containers, 1):
-        logger.info('[amazon-sports debug]   row %d: %s', number, _row_line(container))
+        _debug_logger.debug('[amazon-sports]   row %d: %s', number, _row_line(container))
 
 
 # What this source borrows from the Amazon Free source's config.
@@ -485,7 +487,7 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
                         _log_page(response, containers)
                     raise RuntimeError(f'Amazon sports pagination seed missing for {title!r}')
                 if debug and container in main:
-                    logger.info('[amazon-sports debug] no more pages for %s', _row_line(container))
+                    _debug_logger.debug('[amazon-sports] no more pages for %s', _row_line(container))
                 continue
             def tail_count(query, at):
                 """Ask for index `at` with the carousel's first token, which
@@ -543,11 +545,11 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
                         # retry brought back anything not already listed.
                         new_events = sum(1 for e in entities if e.get('entityType') == 'EVENT'
                                          and e.get('titleID') not in listed)
-                        logger.info('[amazon-sports debug] %s @%d try %d: %d entities (%d new events), '
-                                    'hasMoreItems=%s nextIndex=%s estimatedTotal=%s listed=%d metadata=%s',
-                                    title, index, attempt, len(entities), new_events, data.get('hasMoreItems'),
-                                    data.get('startIndex'), container.get('estimatedTotal'), len(listed),
-                                    json.dumps(data.get('metadata'))[:600])
+                        _debug_logger.debug('[amazon-sports] %s @%d try %d: %d entities (%d new events), '
+                                            'hasMoreItems=%s nextIndex=%s estimatedTotal=%s listed=%d metadata=%s',
+                                            title, index, attempt, len(entities), new_events, data.get('hasMoreItems'),
+                                            data.get('startIndex'), container.get('estimatedTotal'), len(listed),
+                                            json.dumps(data.get('metadata'))[:600])
                     # Keep every event any try listed; page on from the
                     # complete answer, or failing that the fullest one.
                     add_entities(entities)
@@ -606,8 +608,8 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
             else:
                 raise RuntimeError('Amazon sports pagination exceeded page limit')
             if debug:
-                logger.info('[amazon-sports debug] %s pages %s, %d events, estimatedTotal=%s',
-                            title, ' '.join(steps), len(listed), container.get('estimatedTotal'))
+                _debug_logger.debug('[amazon-sports] %s pages %s, %d events, estimatedTotal=%s',
+                                    title, ' '.join(steps), len(listed), container.get('estimatedTotal'))
         if not events:
             if debug:
                 _log_page(response, containers)
@@ -626,9 +628,9 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
                     if title in found:
                         _log_page(response, containers)
                     lost = [(asin, item) for asin, item in before[title].items() if asin not in events]
-                    logger.info('[amazon-sports debug] %d event(s) were only in %s', len(lost), title)
+                    _debug_logger.debug('[amazon-sports] %d event(s) were only in %s', len(lost), title)
                     for asin, item in lost[:20]:
-                        logger.info('[amazon-sports debug]   only there: %s', _listing_line(asin, item))
+                        _debug_logger.debug('[amazon-sports]   only there: %s', _listing_line(asin, item))
         if debug:
             self._log_listing_changes(listing, gap_titles)
         self._update_cache(LISTING_CACHE_KEY, {'at': int(time.time()), 'gap': gap_titles, 'carousels': listing})
@@ -648,16 +650,16 @@ class AmazonSportsScraper(AmazonPrimeFreeScraper, BaseScraper):
                 continue
             if title in gap_titles:
                 gone = sorted(set(old) - set(listed))
-                logger.info('[amazon-sports debug] %s gap: %d event(s) gone since the scrape %dm ago',
-                            title, len(gone), age // 60)
+                _debug_logger.debug('[amazon-sports] %s gap: %d event(s) gone since the scrape %dm ago',
+                                    title, len(gone), age // 60)
                 for asin in gone:
-                    logger.info('[amazon-sports debug]   gone: %s', _listing_line(asin, old[asin]))
+                    _debug_logger.debug('[amazon-sports]   gone: %s', _listing_line(asin, old[asin]))
             if title in (previous.get('gap') or []):
                 new = sorted(set(listed) - set(old))
-                logger.info('[amazon-sports debug] %s after last scrape\'s gap: %d event(s) back or new since %dm ago',
-                            title, len(new), age // 60)
+                _debug_logger.debug('[amazon-sports] %s after last scrape\'s gap: %d event(s) back or new since %dm ago',
+                                    title, len(new), age // 60)
                 for asin in new:
-                    logger.info('[amazon-sports debug]   back/new: %s', _listing_line(asin, listed[asin]))
+                    _debug_logger.debug('[amazon-sports]   back/new: %s', _listing_line(asin, listed[asin]))
 
     def _fetch_detail(self, asin: str) -> tuple[dict, list[dict]] | None:
         for attempt in range(3):

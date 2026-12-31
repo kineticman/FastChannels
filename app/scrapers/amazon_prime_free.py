@@ -1129,8 +1129,6 @@ class AmazonPrimeFreeScraper(BaseScraper):
                 break
 
             entities = payload.get("entities", []) or []
-            logger.debug("[%s] page startIndex=%s: %d entities, hasMoreItems=%s",
-                         self.source_name, start_index, len(entities), payload.get("hasMoreItems"))
             for entity in entities:
                 station = entity.get("station") or {}
                 station_id = self._station_id(station)
@@ -1158,7 +1156,8 @@ class AmazonPrimeFreeScraper(BaseScraper):
                         break
             page_no += 1
 
-        logger.debug("[%s] extracted %d stations from pagination (%d pages)", self.source_name, len(stations), page_no)
+        logger.debug("[%s] extracted %d stations from pagination (%d pages%s)", self.source_name, len(stations), page_no,
+                     f", stopped early at startIndex={start_index}" if self._listing_cut_short else "")
         return stations
 
     @staticmethod

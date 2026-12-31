@@ -72,7 +72,7 @@ class _DebugGate(logging.Filter):
     def filter(self, record):
         if record.levelno >= logging.INFO:
             return True
-        if not debug_logging_cached():
+        if not (getattr(record, 'opted_in', False) or debug_logging_cached()):
             return False
         try:
             record.msg, record.args = redact(record.getMessage()), ()
@@ -85,6 +85,13 @@ class _DebugGate(logging.Filter):
 
 
 _DEBUG_GATE = _DebugGate()
+
+
+def opted_in_logger(logger: logging.Logger) -> logging.LoggerAdapter:
+    """For a module with its own debug switch (e.g. FC_WHALE_DEBUG): .debug() lines
+    are written even while debug logging is off, so check the switch first.
+    Secrets are still stripped."""
+    return logging.LoggerAdapter(logger, {'opted_in': True})
 
 
 class _SharedRotatingFileHandler(RotatingFileHandler):

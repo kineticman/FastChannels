@@ -37,6 +37,7 @@ _EARLY_TUNE_SECONDS = 45 * 60
 # Each network's last good event list, used when its fetch fails: a refresh
 # that leaves an event out hides its channel at once (hide_missing_event_channels).
 _LAST_GOOD_MAX_AGE = 6 * 3600
+_SLOW_FETCH_SECONDS = 5   # worth a debug line even with no events
 
 
 # While one of a network's events is live or starts within this window, the
@@ -197,7 +198,6 @@ class FreeEventsScraper(BaseScraper):
             if not _fetch_due(net, kept, now):
                 events = [event_from_dict(d) for d in kept.get('events') or []]
                 skipped += 1
-                logger.debug('[%s] %s: %d event(s) from its last fetch', self.source_name, net.name, len(events))
                 counts.append((net.name, len(events)))
                 out.extend((net, e) for e in events if e.end > now and e.start < now + _LOOKAHEAD)
                 continue
@@ -213,8 +213,9 @@ class FreeEventsScraper(BaseScraper):
                 events = [event_from_dict(d) for d in kept.get('events') or []] if fresh else []
                 logger.warning('[%s] %s events failed: %s%s', self.source_name, net.name, exc,
                                f' (keeping its last {len(events)})' if events else '')
-            logger.debug('[%s] %s: %d event(s) (%.1fs)', self.source_name, net.name,
-                         len(events), time.monotonic() - t0)
+            took = time.monotonic() - t0
+            if events or took >= _SLOW_FETCH_SECONDS:
+                logger.debug('[%s] %s: %d event(s) (%.1fs)', self.source_name, net.name, len(events), took)
             counts.append((net.name, len(events)))
             out.extend((net, e) for e in events if e.end > now and e.start < now + _LOOKAHEAD)
         if changed:

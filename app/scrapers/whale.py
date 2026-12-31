@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 
 from requests.adapters import HTTPAdapter
 
+from ..logfile import opted_in_logger
 from .base import BaseScraper, ChannelData, ProgramData
 from .category_utils import category_for_channel
 
@@ -74,6 +75,7 @@ _DETAIL_DEADLINE = 150     # s of wall-clock spent on enrichment per scrape
 _rate_lock  = threading.Lock()
 _rate_times: list[float] = []
 _throttle_waited = [0.0]   # total seconds spent waiting in _throttle() (debug summary)
+_debug_logger = opted_in_logger(logger)
 _dbg = {'on': False}       # per-run debug flag, see _debug_start()
 
 
@@ -89,7 +91,7 @@ def _debug_start() -> None:
 
 def _debug(msg: str, *args) -> None:
     if _dbg['on']:
-        logger.info('[whale][debug] ' + msg, *args)
+        _debug_logger.debug('[whale] ' + msg, *args)
 
 
 # ── Detail cache ──────────────────────────────────────────────────────────────

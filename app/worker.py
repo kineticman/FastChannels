@@ -211,7 +211,6 @@ def _enqueue_xml_refresh_job() -> None:
         except Exception:
             pass
         q.enqueue('app.worker.run_xml_refresh', job_timeout=1800, job_id=job_id)
-        logger.debug('[xml-cache] enqueued refresh job')
     except Exception:
         logger.exception('[xml-cache] could not enqueue refresh job')
 
@@ -378,7 +377,7 @@ def run_scraper(source_name: str, force_full: bool = False):
             return
 
         t0 = time.monotonic()
-        logger.info('[%s] Scrape job started', source_name)
+        logger.debug('[%s] Scrape job started', source_name)
         scraper = None
         channels = None
         programs = None
@@ -4833,9 +4832,7 @@ if __name__ == '__main__':
                 from app.gracenote_map import fetch_remote_gracenote_map
                 url = AppSettings.get().effective_gracenote_map_url()
                 ok, msg = fetch_remote_gracenote_map(url)
-                if ok:
-                    logger.debug('[gracenote-map] startup remote fetch: %s', msg)
-                else:
+                if not ok:
                     logger.warning('[gracenote-map] startup remote fetch failed: %s', msg)
             except Exception:
                 logger.exception('[gracenote-map] startup remote fetch error')
@@ -4844,9 +4841,7 @@ if __name__ == '__main__':
                 from app.gracenote_map import fetch_remote_gracenote_exclusions
                 url = AppSettings.get().effective_gracenote_exclusions_url()
                 ok, msg = fetch_remote_gracenote_exclusions(url)
-                if ok:
-                    logger.debug('[gracenote-exclusions] startup remote fetch: %s', msg)
-                else:
+                if not ok:
                     logger.warning('[gracenote-exclusions] startup remote fetch failed: %s', msg)
             except Exception:
                 logger.exception('[gracenote-exclusions] startup remote fetch error')

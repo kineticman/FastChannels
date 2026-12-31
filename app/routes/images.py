@@ -418,8 +418,6 @@ def prewarm_logo_cache(urls: list[str], progress_cb=None) -> tuple[int, int]:
         else:
             stale.append(u)
     total = len(urls)
-    logger.debug('[images] pre-warm starting: %d URLs — %d already fresh, %d to fetch (%d workers)',
-                total, skipped, len(stale), _PREWARM_WORKERS)
     if progress_cb:
         progress_cb(skipped, total)
     cached = failed = 0
@@ -437,9 +435,10 @@ def prewarm_logo_cache(urls: list[str], progress_cb=None) -> tuple[int, int]:
                 logger.info('[images] pre-warm progress: %d/%d fetched (cached=%d failed=%d)',
                             cached + failed, len(stale), cached, failed)
     # Routine caching is debug detail; only failures are worth reporting.
-    logger.log(logging.INFO if failed else logging.DEBUG,
-               '[images] pre-warm done: %d cached, %d already fresh, %d failed (of %d total)',
-               cached, skipped, failed, total)
+    if stale:
+        logger.log(logging.INFO if failed else logging.DEBUG,
+                   '[images] pre-warm done: %d cached, %d already fresh, %d failed (of %d total)',
+                   cached, skipped, failed, total)
     return cached, failed
 
 
