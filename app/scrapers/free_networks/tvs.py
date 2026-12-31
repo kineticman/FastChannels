@@ -1,10 +1,10 @@
 """TVS Television Network's free channels (watchyour.tv): old TV shows, films
 and music.
 
-The site needs no account and plays fixed clear HLS URLs, one quality each
-(360p to 720p). It lists 39 channels; these are the ones whose guide names the
-shows. Checked 2026-12-31. Left out: TVS Pinball Network (AES-128, its key
-server refuses us), Variety and Consumer Direct (infomercials), and 21
+The site needs no account and plays fixed HLS URLs, one quality each
+(288p to 720p). It lists 39 channels; these are the ones whose guide names the
+shows. Checked 2026-12-31. Pinball needs site headers for its HLS key.
+Left out: Variety and Consumer Direct (infomercials), and 21
 channels whose listings are empty or "teleup-event_..." placeholders.
 
 Guide: guide.php, every channel's current Eastern day in UTC, midnight to
@@ -28,6 +28,8 @@ _LOGO = _SITE + 'epg/channellogos/{}.png'
 
 # site id: (name, stream slug, logo, category, description)
 _CHANNELS = {
+    '837': ('TVS Pinball Network', 'TVSCartoonNetwork', 'tvs-cartoon-network', 'Kids',
+            'Classic animated cartoons.'),
     '820': ('TVS Classic Movies', 'tvsclassicmovies', 'tvs-classic-movies', 'Movies',
             'Hollywood films, mostly from the 1950s to the 1970s.'),
     '819': ('TVS Drive In Movie', 'tvsdriveinmovie', 'tvs-drive-in-movie', 'Movies',
@@ -59,6 +61,7 @@ _CHANNELS = {
     '841': ('TVS Today Home Entertainment Network', 'TVSTodayHomeEntertainment',
             'tvs-today-home-entertainment-network', 'Lifestyle', 'Mari, a cooking and talk show, on repeat.'),
 }
+_PINBALL = _STREAM.format(_CHANNELS['837'][1])
 _FILM_CHANNELS = {'820', '819', '842', '822'}
 # Mostly series, but a long entry with a year is a film.
 _MIXED_CHANNELS = {'817', '844'}
@@ -82,6 +85,19 @@ _FILE_NAMES = {
 class TVS(Network):
     key = 'tvs'
     name = 'TVS Television Network'
+
+    proxied = True
+
+    def proxies(self, url):
+        return url == _PINBALL
+
+    def proxy_allows(self, url):
+        return url == _PINBALL or bool(re.fullmatch(
+            re.escape(_PINBALL.removesuffix('index.m3u8')) +
+            r'tracks-v1a1/mono\.m3u8\?nimblesessionid=[0-9]+', url))
+
+    def proxy_headers(self):
+        return {'Origin': _SITE.rstrip('/'), 'Referer': _SITE}
 
     def channels(self, s):
         return [NetChannel(cid, name, _STREAM.format(slug), logo=_LOGO.format(logo), category=category,

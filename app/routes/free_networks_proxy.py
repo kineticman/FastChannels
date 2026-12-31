@@ -6,8 +6,7 @@ CloudFront signature reaches the variants only as cookies).
 and points each variant (and alternate rendition) at
 /play/free_networks/<id>/variant.m3u8?url=..., which fetches that playlist and
 makes every segment, key and map URI absolute through Network.child_url().
-Segments and keys load straight from the CDN; only playlist text comes
-through here. Playlists are fetched only from the network's proxy_hosts.
+Segments load directly. TVS Pinball also needs a server-side key request. Playlists are fetched only from the network's proxy_hosts.
 
 A signed URL expires while a player keeps polling the same variant URL, so a
 401/403 on a variant re-resolves the channel and swaps in the fresh query;
@@ -71,6 +70,8 @@ def _scraper_and_network(channel: Channel):
         return None, None
     scraper = scraper_cls(config=channel.source.config or {})
     net = scraper.network_for(channel.stream_url)
+    if net is not None and net.key == 'tvs' and channel.source_channel_id != 'tvs.837':
+        return scraper, None
     return scraper, (net if net is not None and getattr(net, 'proxied', False) else None)
 
 
@@ -187,6 +188,12 @@ def free_networks_variant_proxy(channel_id: str):
         logger.warning('[free_networks proxy] variant fetch failed for %s: %s', sid, exc)
         abort(502)
 
+    def media_uri(uri):
+        child = net.child_url(base, uri)
+        if sid == 'tvs.837' and child == 'https://gia.tv/aes/userkey.php?' + urlsplit(url).query:
+            return f'{request.host_url.rstrip("/")}/play/free_networks/tvs.837/key?{urlsplit(url).query}'
+        return child
+
     base = url if urlsplit(r.url).path == urlsplit(url).path else r.url
     lines = []
     for line in r.text.splitlines():
@@ -195,9 +202,29 @@ def free_networks_variant_proxy(channel_id: str):
             line = net.child_url(base, stripped)
         elif stripped.startswith(('#EXT-X-KEY', '#EXT-X-MAP', '#EXT-X-PART', '#EXT-X-PRELOAD-HINT')) \
                 and 'URI=' in stripped:
-            line = _URI_RE.sub(lambda m: f'URI="{net.child_url(base, m.group(1))}"', line)
+            line = _URI_RE.sub(lambda m: f'URI="{media_uri(m.group(1))}"', line)
         lines.append(line)
     return _playlist_response('\n'.join(lines) + '\n')
+
+
+@free_networks_proxy_bp.route('/play/free_networks/tvs.837/key')
+def tvs_pinball_key():
+    session = request.args.get('nimblesessionid', '')
+    if not re.fullmatch(r'[0-9]{1,20}', session):
+        abort(400)
+    channel = _channel('tvs.837')
+    _, net = _scraper_and_network(channel)
+    if net is None or net.key != 'tvs' or _channel_is_retired(channel):
+        abort(404)
+    try:
+        r = _HTTP.get('https://gia.tv/aes/userkey.php', params={'nimblesessionid': session},
+                      headers={'User-Agent': _UA, **net.proxy_headers()}, timeout=10, allow_redirects=False)
+    except _requests.RequestException:
+        abort(502)
+    if r.status_code != 200 or len(r.content) != 16:
+        abort(502)
+    return Response(r.content, mimetype='application/octet-stream',
+                    headers={'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*'})
 
 
 # ── Browser relay (admin preview only) ──────────────────────────────────────
