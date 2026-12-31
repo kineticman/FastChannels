@@ -141,6 +141,8 @@ DEFAULT_CONFIG = {
     # changing it restarts nothing.
     'site_streams': {},
 }
+# Settings whose default may change: saved only once someone has changed them.
+FOLLOW_DEFAULT = ('smooth_motion',)
 COLD_IDLE_SECONDS = int(os.environ.get('FC_CAPTURE_COLD_IDLE_SECONDS', '300'))  # env: testing only
 ENCODERS = ('auto', 'cpu')
 
@@ -478,7 +480,13 @@ def site_stream_limit(site: str, cfg: dict | None = None) -> int:
 
 def write_config(cfg: dict) -> dict:
     cfg = normalize_config(cfg)
-    _write_json(CONFIG_PATH, cfg)
+    saved = dict(cfg)
+    # The Bridge page sends every setting on each save. Keep one nobody has changed
+    # out of the file, so that install follows the default if it changes later.
+    for key in FOLLOW_DEFAULT:
+        if key not in _read_json(CONFIG_PATH) and cfg[key] == DEFAULT_CONFIG[key]:
+            del saved[key]
+    _write_json(CONFIG_PATH, saved)
     return cfg
 
 
