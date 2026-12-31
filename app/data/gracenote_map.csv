@@ -904,8 +904,8 @@ amcn_tve,wetv,16409,,WE tv
 discovery_tve,161,11158,,TLC
 discovery_tve,162,12574,,Food Network
 discovery_tve,163,56905,,Discovery
-discovery_tve,164,120450,,Discovery Life
-discovery_tve,165,62496,,Investigation Discovery
+discovery_tve,164,92204,,Discovery Life
+discovery_tve,165,65342,,Investigation Discovery
 discovery_tve,166,16616,,Science
 discovery_tve,167,57394,,Animal Planet
 discovery_tve,168,70387,,OWN
@@ -935,7 +935,7 @@ warner_tve,tnt-west,165200,,TNT West
 warner_tve,tru-east,10153,,truTV East
 warner_tve,tru-west,10153,,truTV West
 aenetworks_tve,fyi,20049,,FYI
-discovery_tve,175,17453,,Travel Channel
+discovery_tve,175,11180,,Travel Channel
 fox_one,tmz,149408,,TMZ
 nbc_tve,bravo_west,10057,,Bravo West (no distinct Gracenote feed found; reuses East)
 nbc_tve,bravo-vault,138400,,Bravo Vault
