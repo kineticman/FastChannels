@@ -14,7 +14,7 @@ with opaque errors, so resolve() checks for segments before handing it over.
 
 Guide: the web app shows none, but SDP serves the one OG's phone apps show
 to the same anonymous token. /epg-events?$expand=channel is every channel's
-schedule in one ~10 MB response (filters are ignored), keyed by an EPG id that
+schedule (~10 MB, filters are ignored, read in pages: see _EPG_PAGE), keyed by an EPG id that
 /assets?$expand=epg maps back to each channel's asset id. Checked 2026-10-27:
 83 of 84 channels carry rows (about a day and a half ahead), and the titles
 airing matched the playback URL's ads.content_title on all 10 sampled.
@@ -34,6 +34,11 @@ _SDP = 'https://discovery-ams.sotalcloud.com/sdp/v2'
 OG_TENANT = ('ognetwork', 'play.theognetwork.net')
 # Tokens carry no expiry; take a new one now and then, and on any 401.
 _TOKEN_MAX_AGE = 6 * 3600
+# Guide rows per /epg-events request. SDP keeps years of past rows, and with
+# $expand=channel it answers 500 ("Prepared statement contains too many
+# placeholders", MySQL's 65,535) once a response would hold more than that;
+# TrueTVplus passed it 2026-12-29 with 66,150 rows.
+_EPG_PAGE = 20000
 # Checked 2026-10-26 by matching the playback URL's ads.content_title against
 # tvtv's now-playing; fills holes in OG's own guide. Other name matches (Dark
 # Matter TV, Ghost Dimension, Viajar, Terra, The Family Channel, ...) air
@@ -155,6 +160,17 @@ def tenant_assets(s, tenant: tuple[str, str]) -> list[dict]:
         s, tenant, lambda tok: _get(s, tenant, tok, 'assets', {'$expand': 'epg,genres'}).get('data') or []))
 
 
+def _epg_events(s, tenant, token) -> list[dict]:
+    """Every guide row of a tenant, past ones included, page by page."""
+    rows: list[dict] = []
+    while True:
+        page = _get(s, tenant, token, 'epg-events', {
+            '$expand': 'channel', '$limit': str(_EPG_PAGE), '$offset': str(len(rows))}, timeout=60).get('data') or []
+        rows.extend(page)
+        if len(page) < _EPG_PAGE:
+            return rows
+
+
 def tenant_programs(s, tenant: tuple[str, str], channels, channel_id_for) -> list:
     """Guide rows for these channels from the tenant's /epg-events.
     channel_id_for(asset_id) maps an asset id to the NetChannel id."""
@@ -163,10 +179,10 @@ def tenant_programs(s, tenant: tuple[str, str], channels, channel_id_for) -> lis
         epg_id = (asset.get('epg') or {}).get('id')
         if epg_id and asset.get('id'):
             by_epg[epg_id] = channel_id_for(asset['id'])
-    data = with_token(s, tenant, lambda tok: _get(s, tenant, tok, 'epg-events', {'$expand': 'channel'}, timeout=60))
+    events = with_token(s, tenant, lambda tok: _epg_events(s, tenant, tok))
     wanted = {ch.id for ch in channels}
     rows: dict[tuple, dict] = {}
-    for row in data.get('data') or []:
+    for row in events:
         cid = by_epg.get((row.get('channel') or {}).get('id'))
         start = parse_iso(row.get('start_time'))
         if cid not in wanted or not start:
