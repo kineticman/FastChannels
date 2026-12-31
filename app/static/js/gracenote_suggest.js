@@ -778,7 +778,7 @@
     }
     const back = cur ? `<button class="xg-btn-ghost" data-xg="use-main">${cur.main && ownId ? `Use its tvg-id (${escHtml(ownId)}) instead` : 'Use the playlist guide instead'}</button>` : '';
     const gn = d.channel.gracenote_id
-      ? `<p class="xg-note">This channel also has Gracenote ID <strong>${escHtml(d.channel.gracenote_id)}</strong>. Your Gracenote playlist keeps using that; this choice sets the listings in FastChannels' own guide.</p>` : '';
+      ? `<p class="xg-note">This channel also has Gracenote ID <strong>${escHtml(d.channel.gracenote_id)}</strong>. Channels DVR keeps using that; this choice sets the listings in FastChannels' own guide.</p>` : '';
     const ev = d.channel.is_event
       ? `<p class="xg-note">${cur
           ? 'This is an event channel using a guide you picked, so it shows that channel\'s whole schedule instead of the game listing. Switch back to the playlist guide to get the game listing again.'
@@ -974,7 +974,7 @@
       else if (m.now) evidence = `now: ${escHtml(m.now.title)}`;
       return `<label class="xg-bulk-row">
         <input type="checkbox" data-row="${i}" ${r.suggested ? 'checked' : ''}>
-        <div><div class="xg-bulk-name">${escHtml(r.name)}${r.gracenote_id ? `<span class="xg-gn" title="Has Gracenote ID ${escHtml(r.gracenote_id)}: your Gracenote playlist already has proper listings for it.">GN</span>` : ''}</div>
+        <div><div class="xg-bulk-name">${escHtml(r.name)}${r.gracenote_id ? `<span class="xg-gn" title="Has Gracenote ID ${escHtml(r.gracenote_id)}: Channels DVR already has proper listings for it.">GN</span>` : ''}</div>
              <div class="xg-bulk-sub">${r.group ? escHtml(r.group) : '&nbsp;'}</div></div>
         <span class="xg-arrow">→</span>
         <div><div class="xg-bulk-name">${escHtml(m.name)} ${confPill(m.confidence)}</div>

@@ -65,11 +65,10 @@ services:
 
 Then, in the Threadfin UI (`http://<host>:34400/web/`):
 
-1. **Use the feed's `native` endpoints**, not the standard ones:
-   `…/feeds/<slug>/native/m3u` and `…/feeds/<slug>/native/epg.xml`. The native playlist includes
-   Gracenote-mapped channels (the standard M3U routes those to Channels DVR, so they'd silently
-   vanish in Plex) and strips channel descriptions (they otherwise bleed into the channel name in
-   Threadfin's M3U parser). Add the M3U as a **Playlist** and the EPG as an **XMLTV** source.
+1. **Add the feed's playlist and guide**: `…/feeds/<slug>/native/m3u` as a **Playlist** and
+   `…/feeds/<slug>/epg.xml` as an **XMLTV** source. The `native` playlist has the same channels as the
+   regular one without the channel descriptions, which otherwise bleed into the channel name in
+   Threadfin's M3U parser.
 2. **Set Buffer = FFmpeg on the playlist itself.** This is the #1 gotcha: Threadfin's buffer is
    *per-playlist*, not just global. With no buffer set on the source, streams connect but deliver
    **zero bytes** — Plex shows the channel and nothing plays.

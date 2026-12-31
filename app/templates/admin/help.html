@@ -112,7 +112,7 @@
         <ul>
           <li><a href="https://github.com/kineticman/FastChannels" target="_blank" rel="noopener noreferrer">FastChannels on GitHub</a></li>
           {% if ui.show_bridge %}<li><a href="{{ docs_url('bridge-methods.md') }}" target="_blank" rel="noopener noreferrer">Bridge guide: choosing and setting up a method</a></li>{% endif %}
-          <li><a href="{{ docs_url('gracenote-mixed-guide.md') }}" target="_blank" rel="noopener noreferrer">Moving from separate Gracenote playlists to mixed</a></li>
+          <li><a href="{{ docs_url('gracenote-mixed-guide.md') }}" target="_blank" rel="noopener noreferrer">One playlist per feed: what changed in 6.6.0</a></li>
           <li><a href="{{ docs_url('plex.md') }}" target="_blank" rel="noopener noreferrer">Plex Live TV (unsupported, for power users)</a></li>
           <li><a href="{{ docs_url('custom-playlists.md') }}" target="_blank" rel="noopener noreferrer">Custom playlists guide (your own M3U + XMLTV)</a></li>
           <li><a href="https://community.getchannels.com/" target="_blank" rel="noopener noreferrer">Channels Community Forum</a></li>
@@ -141,8 +141,8 @@
           <li>Create custom feeds to filter by source, category, language, country, or Gracenote, or pin hand-picked channels.</li>
           <li><code>Include</code> chooses events and 24/7 channels, events only, or 24/7 channels only. With events included, tick sports to keep only those. <code>Unknown sport</code> picks up events that couldn't be matched to a sport.</li>
           <li>Each feed has its own stable <code>/feeds/&lt;slug&gt;/m3u</code> and <code>/epg.xml</code> — cached for fast delivery.</li>
-          <li>The plain <code>/m3u</code> playlists leave out every channel that has a Gracenote ID. In Jellyfin, Emby, TiviMate and other players, use the feed's <code>/native/m3u</code> with <code>/native/epg.xml</code> to get every channel.</li>
-          <li>For Channels DVR (2026.08.25 or newer), a feed's <code>/m3u/mixed</code> playlist matches channels with a Gracenote ID to Gracenote and guides the rest from the feed's <code>epg.xml</code>. The separate <code>/m3u/gracenote</code> playlists are being retired.</li>
+          <li>Every channel that plays directly is in the feed's playlist, and its <code>epg.xml</code> covers all of them. Use that pair in any player.{% if ui.show_drm %} DRM channels are in the feed's bridge playlists.{% endif %}</li>
+          <li>Channels with a Gracenote ID carry it in the playlist. Channels DVR (2026.08.25 or newer) uses Gracenote for those and <code>epg.xml</code> for the rest.</li>
           <li><code>Add to Channels DVR</code> registers the feed directly in your DVR. Configure the DVR URL in <code>Settings</code> first.</li>
         </ul>
       </section>

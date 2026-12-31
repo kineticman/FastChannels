@@ -4346,7 +4346,7 @@ def _capture_can_take(channel, source_name: str) -> bool:
 def play_auto(source_name: str, channel_id: str):
     """
     One play URL per channel for the single-playlist output
-    (generate_combined_ah4c_m3u), routed when Channels DVR tunes rather than
+    (generate_combined_m3u), routed when Channels DVR tunes rather than
     when the playlist is built:
       - normal channel -> identical to /play/<source>/<id>.m3u8 (resolve + 302 to CDN)
       - bridge channel -> 302 to ah4c's /play/tuner/<source>:<id>. ah4c picks a

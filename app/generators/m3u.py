@@ -2,7 +2,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from urllib.parse import quote as _url_quote
+from urllib.parse import quote as _url_quote, urlencode
 from sqlalchemy import func
 from sqlalchemy.orm import contains_eager
 from ..extensions import db
@@ -65,9 +65,6 @@ _WIN1252_REMAP = str.maketrans({
 })
 
 _CHNUM_NAMESPACE_BLOCK = 10000
-# Passed as namespace_start (without a feed) to number a playlist from the
-# master Gracenote numbers; any value does, this one is the historical start.
-_MASTER_GRACENOTE_START = 100000
 _FEED_NAMESPACE_BASE = 200000
 _REGION_LABEL_SOURCES = {"pluto", "samsung", "tcl"}
 
@@ -107,7 +104,7 @@ def _parse_gracenote_id(ch) -> str | None:
                                   slug before the dedicated column existed; still honoured
                                   so existing data keeps working without a re-scrape.
     """
-    # Respect gracenote_mode — 'off' means never route to Gracenote M3U
+    # Respect gracenote_mode — 'off' means never guide it from Gracenote
     if getattr(ch, 'gracenote_mode', None) == 'off':
         return None
 
@@ -124,36 +121,6 @@ def _parse_gracenote_id(ch) -> str | None:
             return candidate
 
     return None
-
-
-def _has_gracenote_claim(ch) -> bool:
-    """
-    True if a channel should be excluded from the standard M3U partition.
-
-    Broader than _parse_gracenote_id only for the dedicated gracenote_id
-    column: any non-empty value there (even one that fails the format regex)
-    counts as a claim, so a malformed-but-deliberately-set gracenote_id
-    doesn't bleed into the standard M3U while it waits to be corrected.
-
-    The slug-based fallback must stay as strict as _parse_gracenote_id's own
-    check, though — a bare '|' in the slug isn't a reliable signal on its
-    own, since ordinary channel names containing a literal pipe (e.g. "FOX
-    LOCAL Dallas | Fort Worth") slugify to the same shape as the legacy Roku
-    "{play_id}|{gracenote_id}" encoding this fallback exists for. Without
-    requiring the part after '|' to actually look like a gracenote ID, such
-    a channel claims Gracenote here but fails to parse in
-    _parse_gracenote_id, falling through both partitions — dropped from the
-    M3U entirely, not just blank in the admin Ch# column.
-    """
-    if getattr(ch, 'gracenote_mode', None) == 'off':
-        return False
-    if (getattr(ch, 'gracenote_id', None) or '').strip():
-        return True
-    slug = (getattr(ch, 'slug', None) or '')
-    if '|' in slug:
-        candidate = slug.split('|', 1)[1].strip()
-        return bool(candidate and _GRACENOTE_PREFIX_RE.match(candidate))
-    return False
 
 
 def _format_region_label(country: str | None) -> str:
@@ -431,31 +398,27 @@ def _build_channel_stub_query(filters: dict):
     return query.order_by(Channel.number.asc().nullslast(), Channel.name.asc())
 
 
-def _apply_guide_partition(channels, gracenote, max_ch):
-    """Guide-partition + max_channels tail shared by _selected_channels and
-    _selected_channel_stubs.
+def _apply_channel_cap(channels, max_ch):
+    """A feed's max_channels, in the original order.
 
-    gracenote='mixed' is the union of the standard and Gracenote playlists, each
-    capped the way it is on its own, in the original order. Unlike gracenote=None
-    it leaves out a channel neither split playlist carries (a gracenote_id that
-    is set but malformed): the mixed playlist would give it a tvg-id our XMLTV
-    has no programmes for.
+    The cap counts channels with and without a Gracenote ID separately. Until
+    6.6.0 those were two playlists with the cap on each, and a mixed playlist
+    was the two together; counting them as one now would drop channels (and
+    their numbers) from every capped feed on upgrade.
     """
-    cap = int(max_ch) if max_ch else None
-    if gracenote == 'mixed':
-        std = [ch for ch in channels if not _has_gracenote_claim(ch)]
-        gn = [ch for ch in channels if _parse_gracenote_id(ch)]
-        keep = {ch.id for ch in std[:cap]} | {ch.id for ch in gn[:cap]}
-        return [ch for ch in channels if ch.id in keep]
-    if gracenote is True:
-        channels = [ch for ch in channels if _parse_gracenote_id(ch)]
-    elif gracenote is False:
-        channels = [ch for ch in channels if not _has_gracenote_claim(ch)]
-    return channels[:cap] if cap else channels
+    if not max_ch:
+        return channels
+    cap = int(max_ch)
+    with_id = [ch.id for ch in channels if _parse_gracenote_id(ch)]
+    with_id_set = set(with_id)
+    without = [ch.id for ch in channels if ch.id not in with_id_set]
+    keep = set(with_id[:cap]) | set(without[:cap])
+    return [ch for ch in channels if ch.id in keep]
 
 
-def _selected_channel_stubs(filters: dict | None = None, *, gracenote: bool | None = False):
-    """Return lightweight channel rows for overlap validation paths."""
+def _selected_channel_stubs(filters: dict | None = None, *, capped: bool = True):
+    """Lightweight rows for the channels _selected_channels returns, plus any
+    bridge-only ones the filters match: numbering and validation paths."""
     filters = filters or {}
     rows = _build_channel_stub_query(filters).all()
     channels = [
@@ -479,19 +442,12 @@ def _selected_channel_stubs(filters: dict | None = None, *, gracenote: bool | No
         )
         for row in rows
     ]
+    return _apply_channel_cap(channels, filters.get('max_channels')) if capped else channels
 
-    return _apply_guide_partition(channels, gracenote, filters.get('max_channels'))
 
-
-def _selected_channels(filters: dict | None = None, *, gracenote: bool | None = False):
-    """
-    Return the concrete channel list for playlist/XMLTV generation.
-
-    gracenote=False  -> channels for the standard XMLTV-backed M3U
-    gracenote=True   -> channels for the Gracenote-backed M3U
-    gracenote=None   -> all filtered channels without Gracenote partitioning
-    gracenote='mixed' -> the standard and Gracenote sets together (mixed M3U)
-    """
+def _selected_channels(filters: dict | None = None, *, capped: bool = True):
+    """The channels of a playlist and its XMLTV: every channel the filters
+    match that plays directly (bridge-only ones are in the bridge playlists)."""
     filters = filters or {}
     channels = _build_channel_query(filters).all()
 
@@ -502,7 +458,7 @@ def _selected_channels(filters: dict | None = None, *, gracenote: bool | None = 
         if extra_ids:
             channels = list(channels) + _build_channel_query({'channel_ids': extra_ids}).all()
 
-    return _apply_guide_partition(channels, gracenote, filters.get('max_channels'))
+    return _apply_channel_cap(channels, filters.get('max_channels')) if capped else channels
 
 
 def available_feed_start(feed: Feed) -> int:
@@ -522,8 +478,7 @@ def available_feed_start(feed: Feed) -> int:
 
     block = _CHNUM_NAMESPACE_BLOCK * 2
     filters = feed_to_query_filters(feed.filters or {})
-    span = max(1, len({ch.id for gracenote in (False, True)
-                       for ch in _selected_channel_stubs(filters, gracenote=gracenote)}))
+    span = max(1, len(_selected_channel_stubs(filters)))
 
     owned_blocks: list[tuple[int, int]] = []
     other_scopes: set[int] = set()
@@ -796,24 +751,19 @@ def _sort_by_assigned_chnum(channels, chnum_map: dict) -> None:
     """
     Sort a channel list in place by its resolved tvg-chno so playlist line
     order matches the numbers we emit.  Only used for feed-pool numbering
-    (feed_chnum_start / namespace_start), where a manual reorder can make the
+    (feed_chnum_start), where a manual reorder can make the
     assigned numbers diverge from master Channel.number order.
     """
     channels.sort(key=lambda c: chnum_sort_key(chnum_map.get(c.id)) + ((c.name or '').lower(),))
 
 
-def _resolve_chnum_map(channels, *, feed_chnum_start: int = None,
-                       namespace_start: int = None, feed_id: int = None,
-                       bridge: bool = False):
+def _resolve_chnum_map(channels, *, feed_chnum_start: int = None, feed_id: int = None) -> dict:
     """Resolved tvg-chno for output, including provider-native numbers."""
-    chnum_map, warnings = _resolve_app_chnum_map(
-        channels, feed_chnum_start=feed_chnum_start,
-        namespace_start=namespace_start, feed_id=feed_id, bridge=bridge,
-    )
+    chnum_map = _resolve_app_chnum_map(channels, feed_chnum_start=feed_chnum_start, feed_id=feed_id)
     from ..chnum import MASTER_SCOPE, feed_scope
     scope = feed_scope(feed_id) if feed_id is not None else (
         None if feed_chnum_start is not None else MASTER_SCOPE)
-    return shown_numbers(channels, chnum_map, scope), warnings
+    return shown_numbers(channels, chnum_map, scope)
 
 
 def feed_number_kwargs(feed: Feed) -> dict:
@@ -822,21 +772,19 @@ def feed_number_kwargs(feed: Feed) -> dict:
 
 
 def _resolve_app_chnum_map(channels, *, feed_chnum_start: int = None,
-                           namespace_start: int = None, feed_id: int = None,
-                           bridge: bool = False):
+                           feed_id: int = None) -> dict:
     """App-assigned numbers for a playlist's channels, read from channel_numbers
     (app.chnum): feed_id selects that feed's rows (the main numbers for the
     Default feed), otherwise the main numbers, which every master playlist
-    (standard, Gracenote, mixed, bridge) reads. namespace_start and bridge no
-    longer change anything. A channel without a row (turned on since the last
-    settle) goes unnumbered until the rebuild's settle step. feed_chnum_start
-    without feed_id numbers an unsaved feed for a preview, storing nothing."""
+    reads. A channel without a row (turned on since the last settle) goes
+    unnumbered until the rebuild's settle step. feed_chnum_start without
+    feed_id numbers an unsaved feed for a preview, storing nothing."""
     from ..chnum import MASTER_SCOPE, feed_scope, plan_numbers, read_scope
     if feed_id is None and feed_chnum_start is not None:
-        return plan_numbers(channels, feed_chnum_start), []
+        return plan_numbers(channels, feed_chnum_start)
     scope = feed_scope(feed_id) if feed_id is not None else MASTER_SCOPE
     stored = read_scope(scope)
-    return {ch.id: stored[ch.id] for ch in channels if ch.id in stored}, []
+    return {ch.id: stored[ch.id] for ch in channels if ch.id in stored}
 
 
 def get_global_chnum_overlaps() -> list[str]:
@@ -848,63 +796,16 @@ def get_global_chnum_overlaps() -> list[str]:
     not both).  Feed outputs are checked against each other so that a user who
     subscribes to multiple feeds doesn't see duplicate channel numbers.
     """
-    master_outputs: list[tuple[str, list, dict[int, int]]] = []
-    std_feed_outputs: list[tuple[str, list, dict[int, int]]] = []
-    gn_feed_outputs:  list[tuple[str, list, dict[int, int]]] = []
-    # std/gn output pairs for unified-pool (chnum_start) feeds, which DO share a
-    # single number range and so must be cross-checked against each other.
-    unified_pairs:  list[tuple[tuple, tuple]] = []
+    # Every channel in output: /m3u carries the ones that play directly, the
+    # master bridge playlists the rest, and clients add the two together.
+    master = _selected_channel_stubs({})
+    master_outputs = [('the main playlists', master, _resolve_chnum_map(master))]
 
-    # Bridge-only channels are in the bridge playlists, not /m3u.
-    bridge_ids = {cid for (cid,) in _build_channel_query({}, activity='drm_bridge')
-                  .with_entities(Channel.id).all()}
-    master_standard = [ch for ch in _selected_channel_stubs({}, gracenote=False)
-                       if ch.id not in bridge_ids]
-    master_standard_map, _ = _resolve_chnum_map(master_standard)
-    master_outputs.append(('master /m3u', master_standard, master_standard_map))
-
-    # The bridge playlists are added alongside these in split guide mode.
-    master_bridge = [ch for ch in _selected_channel_stubs({}, gracenote=False)
-                     if ch.id in bridge_ids]
-    master_bridge_map, _ = _resolve_chnum_map(master_bridge)
-    master_outputs.append(('master bridge playlists', master_bridge, master_bridge_map))
-    master_bridge_gn = [ch for ch in _selected_channel_stubs({}, gracenote=True)
-                        if ch.id in bridge_ids]
-    master_bridge_gn_map, _ = _resolve_chnum_map(
-        master_bridge_gn, namespace_start=_MASTER_GRACENOTE_START, bridge=True)
-    master_outputs.append(('master Gracenote bridge playlists', master_bridge_gn, master_bridge_gn_map))
-
-    master_gracenote = [ch for ch in _selected_channel_stubs({}, gracenote=True)
-                        if ch.id not in bridge_ids]
-    master_gracenote_map, _ = _resolve_chnum_map(
-        master_gracenote,
-        namespace_start=_MASTER_GRACENOTE_START,
-    )
-    master_outputs.append(('master /m3u/gracenote', master_gracenote, master_gracenote_map))
-
-    feeds = Feed.query.filter_by(is_enabled=True).order_by(Feed.slug).all()
-    for feed in feeds:
-        filters = feed_to_query_filters(feed.filters or {})
-
-        std_channels = _selected_channel_stubs(filters, gracenote=False)
-        std_map, _ = _resolve_chnum_map(std_channels, **feed_number_kwargs(feed))
-        std_out = (f'feed {feed.slug} /m3u', std_channels, std_map)
-
-        gn_channels = _selected_channel_stubs(filters, gracenote=True)
-        gn_map, _ = _resolve_chnum_map(gn_channels, **feed_number_kwargs(feed))
-        gn_out = (f'feed {feed.slug} /m3u/gracenote', gn_channels, gn_map)
-        if getattr(feed, 'guide_mode', None) == 'mixed':
-            # One playlist carries both halves, so each half has to stay clear
-            # of every other feed's standard AND Gracenote numbers.
-            mixed_out = (f'feed {feed.slug} /m3u/mixed',
-                         std_channels + gn_channels, {**std_map, **gn_map})
-            std_feed_outputs.append(mixed_out)
-            gn_feed_outputs.append(mixed_out)
-        else:
-            std_feed_outputs.append(std_out)
-            gn_feed_outputs.append(gn_out)
-
-        unified_pairs.append((std_out, gn_out))
+    feed_outputs: list[tuple[str, list, dict]] = []
+    for feed in Feed.query.filter_by(is_enabled=True).order_by(Feed.slug).all():
+        channels = _selected_channel_stubs(feed_to_query_filters(feed.filters or {}))
+        feed_outputs.append((f'feed {feed.slug} /m3u', channels,
+                             _resolve_chnum_map(channels, **feed_number_kwargs(feed))))
 
     warnings: list[str] = []
 
@@ -932,16 +833,7 @@ def get_global_chnum_overlaps() -> list[str]:
                     seen[chnum] = (output_name, ch.name, ch.id)
 
     _check(master_outputs)
-    # Across different feeds, check std feeds against each other and gracenote
-    # feeds against each other.  Don't compare a std feed against an unrelated
-    # gracenote feed — for namespace-numbered feeds the two live in separate
-    # 10k blocks and a user adds both halves of a feed, not halves of two feeds.
-    _check(std_feed_outputs)
-    _check(gn_feed_outputs)
-    # Within a feed, std and gracenote channels DO share one
-    # unified pool, so a number used on both sides is a real collision.
-    for std_out, gn_out in unified_pairs:
-        _check([std_out, gn_out])
+    _check(feed_outputs)
 
     # Two channels locked (number_pinned) to the same number never show up as
     # a literal duplicate above — the allocator (app.chnum)
@@ -1076,58 +968,69 @@ def _ah4c_play_url(ch, ah4c_base_url: str) -> str:
     channel_id = _url_quote(ch.source_channel_id, safe="")
     return f'{ah4c_base_url}/play/tuner/{source_name}:{channel_id}'
 
-def generate_m3u(filters: dict = None, base_url: str = None,
-                 feed_chnum_start: int = None, namespace_start: int = None,
-                 feed_id: int = None) -> str:
+def _guide_url(base_url: str, path: str, filters: dict | None = None) -> str:
+    """Our XMLTV guide for a playlist's header, with the request filters of a
+    live-built one (/m3u?source=x pairs with /epg.xml?source=x)."""
+    query = urlencode({k: v for k, v in (filters or {}).items() if v}, doseq=True)
+    return f'{base_url}{path}' + (f'?{query}' if query else '')
+
+
+def _render_playlist(channels, base_url: str, play_url, *, epg_url: str = None,
+                     feed_chnum_start: int = None, feed_id: int = None,
+                     station_ids: bool = True, descriptions: bool = True,
+                     stream_codecs: bool = True, kodi_props: bool = False) -> str:
+    """The one playlist writer: every M3U FastChannels serves comes from here.
+
+    Each entry has a tvg-id, which our XMLTV covers for every channel, and also
+    a tvc-guide-stationid when the channel has a Gracenote ID. Channels DVR
+    guides those from Gracenote when the source's guide_preference is
+    'gracenote' (what our push sets) and from our XMLTV otherwise; every other
+    client reads the tvg-id. So one playlist and one guide serve everyone.
+
+    channels      Channel rows, in the order to list them (a feed's are
+                  re-sorted by the feed's own numbers).
+    play_url      callable(ch) -> the entry's URL.
+    epg_url       advertised in the header (url-tvg / x-tvg-url) so generic
+                  IPTV players load the guide without a separate URL (#79).
+    station_ids   False leaves tvc-guide-stationid out (the old native URLs).
+    descriptions  False leaves the channel blurb out: Threadfin's parser bleeds
+                  the long comma-bearing value into the channel name.
+    stream_codecs / kodi_props: tvc-stream-*codec attributes and #KODIPROP
+                  lines, which only describe a stream the client opens itself.
     """
-    Standard XMLTV-backed playlist.
-    Excludes channels with a valid Gracenote ID — those belong in /m3u/gracenote
-    so Channels DVR doesn't mix EPG sources within a single M3U source.
+    settings = AppSettings.get()
+    image_proxy = settings.image_proxy_enabled if settings.image_proxy_enabled is not None else True
+    channels = list(channels)
 
-    Channel numbering (tvg-chno): read from channel_numbers (app.chnum), the
-    feed's rows with feed_id, else the main numbers (see _resolve_app_chnum_map).
-    """
-    filters  = filters or {}
-    base_url = (base_url or '').rstrip('/')
-
-    _s = AppSettings.get()
-    _image_proxy = _s.image_proxy_enabled if _s.image_proxy_enabled is not None else True
-
-    channels = _selected_channels(filters, gracenote=False)
-
-    chnum_map, warnings = _resolve_chnum_map(
+    chnum_map = _resolve_chnum_map(
         channels,
         feed_chnum_start=feed_chnum_start,
-        namespace_start=namespace_start,
         feed_id=feed_id if feed_chnum_start is not None else None,
     )
-    if feed_chnum_start is None and namespace_start is None:
-        for w in warnings:
-            log.warning('chnum overlap: %s', w)
-    else:
+    if feed_chnum_start is not None:
         _sort_by_assigned_chnum(channels, chnum_map)
 
     multi_country_map = _source_multi_country_map(channels)
-    _kodi_props_cache: dict[str, dict] = {}
-    lines = ['#EXTM3U']
+    kodi_cache: dict[str, dict] = {}
+    lines = [f'#EXTM3U url-tvg="{_esc(epg_url)}" x-tvg-url="{_esc(epg_url)}"' if epg_url else '#EXTM3U']
     for ch in channels:
         tvg_id = _tvg_id(ch)
         display_name = _channel_display_name(ch, multi_country_map)
-        attrs = [
-            f'channel-id="{tvg_id}"',
-            f'tvg-id="{tvg_id}"',
-            f'tvg-name="{_esc(display_name)}"',
-            f'group-title="{_esc(ch.category or ch.source.display_name)}"',
-        ]
+        attrs = [f'channel-id="{tvg_id}"', f'tvg-id="{tvg_id}"']
+        gracenote_id = _parse_gracenote_id(ch) if station_ids else None
+        if gracenote_id:
+            attrs.append(f'tvc-guide-stationid="{gracenote_id}"')
+        attrs.append(f'tvg-name="{_esc(display_name)}"')
+        attrs.append(f'group-title="{_esc(ch.category or ch.source.display_name)}"')
         if ch.logo_url:
-            attrs.append(f'tvg-logo="{proxy_logo_url(ch.logo_url, base_url, image_proxy_enabled=_image_proxy) or ch.logo_url}"')
+            attrs.append(f'tvg-logo="{proxy_logo_url(ch.logo_url, base_url, image_proxy_enabled=image_proxy) or ch.logo_url}"')
         chnum = chnum_map.get(ch.id)
         if chnum:
             attrs.append(f'tvg-chno="{chnum}"')
-        if ch.description:
+        if ch.description and descriptions:
             attrs.append(f'tvg-description="{_esc(ch.description)}"')
             attrs.append(f'tvc-guide-description="{_esc(ch.description)}"')
-        if ch.stream_info:
+        if ch.stream_info and stream_codecs:
             vcodec, acodec = _tvc_stream_codecs(ch.stream_info)
             if vcodec:
                 attrs.append(f'tvc-stream-vcodec="{vcodec}"')
@@ -1136,57 +1039,65 @@ def generate_m3u(filters: dict = None, base_url: str = None,
         guide_cat = _tvc_guide_category(ch)
         if guide_cat:
             attrs.append(f'tvc-guide-categories="{guide_cat}"')
-        src_name = ch.source.name
-        scraper_cls = _scraper_registry.get(src_name)
-        per_ch_props = None
-        if scraper_cls and ch.source_channel_id:
-            per_ch_props = scraper_cls.get_kodi_props_for_channel(base_url, ch.source_channel_id)
-        if per_ch_props is not None:
-            for prop_key, prop_val in per_ch_props.items():
-                lines.append(f'#KODIPROP:{prop_key}={prop_val}')
-        else:
-            if src_name not in _kodi_props_cache:
-                if scraper_cls and hasattr(scraper_cls, 'get_kodi_props'):
-                    try:
-                        _kodi_props_cache[src_name] = scraper_cls.get_kodi_props(base_url, ch.source.config or {})
-                    except TypeError:
-                        _kodi_props_cache[src_name] = scraper_cls.get_kodi_props(base_url)
-                else:
-                    _kodi_props_cache[src_name] = getattr(scraper_cls, 'kodi_props', {}) if scraper_cls else {}
-            for prop_key, prop_val in _kodi_props_cache[src_name].items():
-                lines.append(f'#KODIPROP:{prop_key}={prop_val}')
-        _append_experimental_stream_attrs(attrs, _s)
+        _append_experimental_stream_attrs(attrs, settings)
+        if kodi_props:
+            lines.extend(f'#KODIPROP:{k}={v}' for k, v in _kodi_props(ch, base_url, kodi_cache).items())
         lines.append(f'#EXTINF:-1 {" ".join(attrs)},{_sanitize(display_name)}')
-        lines.append(_channel_play_url(ch, base_url))
+        lines.append(play_url(ch))
 
     return '\n'.join(lines)
 
 
-def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
-                            feed_chnum_start: int = None, namespace_start: int = None,
-                            feed_id: int = None, gracenote: bool | None = False,
-                            ah4c_base_url: str = None, adbtuner_base_url: str = None,
-                            adbtuner_list_id: int = None, with_drm_matches: bool = False) -> str:
+def _kodi_props(ch, base_url: str, cache: dict[str, dict]) -> dict:
+    """The #KODIPROP lines a channel's scraper asks for: per channel if it has
+    any, else per source (cached in `cache` for the playlist)."""
+    src_name = ch.source.name
+    scraper_cls = _scraper_registry.get(src_name)
+    if scraper_cls and ch.source_channel_id:
+        props = scraper_cls.get_kodi_props_for_channel(base_url, ch.source_channel_id)
+        if props is not None:
+            return props
+    if src_name not in cache:
+        if scraper_cls and hasattr(scraper_cls, 'get_kodi_props'):
+            try:
+                cache[src_name] = scraper_cls.get_kodi_props(base_url, ch.source.config or {})
+            except TypeError:
+                cache[src_name] = scraper_cls.get_kodi_props(base_url)
+        else:
+            cache[src_name] = getattr(scraper_cls, 'kodi_props', {}) if scraper_cls else {}
+    return cache[src_name]
+
+
+def generate_m3u(filters: dict = None, base_url: str = None, *,
+                 feed_chnum_start: int = None, feed_id: int = None, epg_url: str = None,
+                 station_ids: bool = True, descriptions: bool = True) -> str:
+    """The playlist: every channel that plays directly, for every client. DRM
+    channels are in the bridge playlists, which are added alongside this one.
+    station_ids / descriptions: see _render_playlist (the old native URLs pass
+    False for both)."""
+    base_url = (base_url or '').rstrip('/')
+    return _render_playlist(
+        _selected_channels(filters), base_url, lambda ch: _channel_play_url(ch, base_url),
+        epg_url=epg_url, feed_chnum_start=feed_chnum_start, feed_id=feed_id,
+        station_ids=station_ids, descriptions=descriptions, kodi_props=station_ids)
+
+
+def generate_fc_player_m3u(filters: dict = None, base_url: str = None, *,
+                           feed_chnum_start: int = None, feed_id: int = None,
+                           epg_url: str = None, ah4c_base_url: str = None,
+                           adbtuner_base_url: str = None, adbtuner_list_id: int = None,
+                           with_drm_matches: bool = False) -> str:
     """
     FastChannels Player (app/fc_player/) DRM-bridge playlist.
 
     Bridge-only: exactly the requires_drm_bridge channels from DRM_BRIDGE_TRUSTED_SOURCES,
-    not the whole trusted source. Meant to be imported alongside the regular feed M3U,
+    not the whole trusted source. Meant to be imported alongside the regular M3U,
     not instead of it — the regular output already excludes anything requires_drm_bridge
     (_build_channel_query's default 'active' selection — see its docstring), so the two
-    are complementary sets with no overlap. An earlier version pulled in every channel
-    from a trusted source whether it needed the bridge or not, which meant duplicates for
-    anyone importing both; see git history if that wider behavior is ever wanted back.
+    are complementary sets with no overlap.
 
     No #KODIPROP lines — that's inputstream.adaptive-specific and irrelevant here;
     Channels DVR doesn't need them and never sees the raw manifest/license URLs.
-
-    gracenote=False — excludes channels with a Gracenote ID; emits tvg-id so the guide
-                       pairs with our XMLTV /epg.xml.
-    gracenote=True  — only channels with a Gracenote ID; emits tvc-guide-stationid so
-                       Channels DVR routes guide data through Gracenote.
-    gracenote=None  — both sets in one playlist (a feed in mixed guide mode);
-                       tvc-guide-stationid where there is a Gracenote ID, else tvg-id.
 
     ah4c_base_url — when set, every entry points at ah4c's own /play/tuner/<channel>
                     (see _ah4c_play_url) instead of our /play/fc-player/... route, so
@@ -1202,95 +1113,26 @@ def generate_fc_player_m3u(filters: dict = None, base_url: str = None,
                     to ADBTuner then (_drm_event_handoff), which can only play
                     keys it has polled.
     """
-    filters  = filters or {}
     base_url = (base_url or '').rstrip('/')
     ah4c_base_url = (ah4c_base_url or '').rstrip('/') or None
     adbtuner_base_url = (adbtuner_base_url or '').rstrip('/') or None
     if adbtuner_base_url and not adbtuner_list_id:
         raise ValueError('adbtuner_base_url needs adbtuner_list_id')
 
-    _s = AppSettings.get()
-    _image_proxy = _s.image_proxy_enabled if _s.image_proxy_enabled is not None else True
-
-    # requires_drm_bridge channels only — NOT the whole trusted source. The normal
-    # feed M3U already excludes these (_build_channel_query's default 'active'
-    # selection drops anything requires_drm_bridge — see its docstring), so this
-    # and that are complementary sets with zero overlap: import both and every
-    # channel from a trusted source appears exactly once. An earlier version of
-    # this pulled in every channel from a trusted source, bridge-eligible or not,
-    # which meant duplicates for anyone importing both — the non-bridge channels
-    # already have a home in the regular feed output.
-    channels = []
-    _seen = set()
-    for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
-        if ch.id in _seen or (ch.source.name if ch.source else None) not in DRM_BRIDGE_TRUSTED_SOURCES:
-            continue
-        if gracenote and not _parse_gracenote_id(ch):
-            continue
-        if gracenote is False and _has_gracenote_claim(ch):
-            continue
-        if gracenote is None and _has_gracenote_claim(ch) and not _parse_gracenote_id(ch):
-            continue
-        channels.append(ch)
-        _seen.add(ch.id)
+    channels = _fc_player_bridge_channels(filters or {})
     if with_drm_matches:
-        channels.extend(ch for ch in _paramount_match_channels() if ch.id not in _seen)
+        seen = {ch.id for ch in channels}
+        channels.extend(ch for ch in _paramount_match_channels() if ch.id not in seen)
 
-    chnum_map, warnings = _resolve_chnum_map(
-        channels,
-        feed_chnum_start=feed_chnum_start,
-        namespace_start=namespace_start,
-        feed_id=feed_id if feed_chnum_start is not None else None,
-        bridge=True,
-    )
-    if feed_chnum_start is None and namespace_start is None:
-        for w in warnings:
-            log.warning('chnum overlap (fc-player): %s', w)
+    if adbtuner_base_url:
+        from ..adbtuner import stream_url as adbtuner_stream_url
+        play_url = lambda ch: adbtuner_stream_url(adbtuner_base_url, adbtuner_list_id, _tvg_id(ch))  # noqa: E731
+    elif ah4c_base_url:
+        play_url = lambda ch: _ah4c_play_url(ch, ah4c_base_url)  # noqa: E731
     else:
-        _sort_by_assigned_chnum(channels, chnum_map)
-
-    multi_country_map = _source_multi_country_map(channels)
-    lines = ['#EXTM3U']
-    for ch in channels:
-        tvg_id = _tvg_id(ch)
-        display_name = _channel_display_name(ch, multi_country_map)
-        gracenote_id = _parse_gracenote_id(ch) if gracenote is not False else None
-        guide_attr = (f'tvc-guide-stationid="{gracenote_id}"'
-                      if gracenote_id else f'tvg-id="{tvg_id}"')
-        attrs = [
-            f'channel-id="{tvg_id}"',
-            guide_attr,
-            f'tvg-name="{_esc(display_name)}"',
-            f'group-title="{_esc(ch.category or ch.source.display_name)}"',
-        ]
-        if ch.logo_url:
-            attrs.append(f'tvg-logo="{proxy_logo_url(ch.logo_url, base_url, image_proxy_enabled=_image_proxy) or ch.logo_url}"')
-        chnum = chnum_map.get(ch.id)
-        if chnum:
-            attrs.append(f'tvg-chno="{chnum}"')
-        if ch.description:
-            attrs.append(f'tvg-description="{_esc(ch.description)}"')
-            attrs.append(f'tvc-guide-description="{_esc(ch.description)}"')
-        if ch.stream_info:
-            vcodec, acodec = _tvc_stream_codecs(ch.stream_info)
-            if vcodec:
-                attrs.append(f'tvc-stream-vcodec="{vcodec}"')
-            if acodec:
-                attrs.append(f'tvc-stream-acodec="{acodec}"')
-        guide_cat = _tvc_guide_category(ch)
-        if guide_cat:
-            attrs.append(f'tvc-guide-categories="{guide_cat}"')
-        _append_experimental_stream_attrs(attrs, _s)
-        lines.append(f'#EXTINF:-1 {" ".join(attrs)},{_sanitize(display_name)}')
-        if adbtuner_base_url:
-            from ..adbtuner import stream_url as _adbtuner_stream_url
-            lines.append(_adbtuner_stream_url(adbtuner_base_url, adbtuner_list_id, tvg_id))
-        elif ah4c_base_url:
-            lines.append(_ah4c_play_url(ch, ah4c_base_url))
-        else:
-            lines.append(_fc_player_play_url(ch, base_url))
-
-    return '\n'.join(lines)
+        play_url = lambda ch: _fc_player_play_url(ch, base_url)  # noqa: E731
+    return _render_playlist(channels, base_url, play_url, epg_url=epg_url,
+                            feed_chnum_start=feed_chnum_start, feed_id=feed_id)
 
 
 def _paramount_match_channels() -> list:
@@ -1303,130 +1145,98 @@ def _paramount_match_channels() -> list:
             .all())
 
 
-def _fc_player_bridge_channels(filters: dict) -> list:
-    """A feed's FastChannels Player bridge channels, both guide types: the
-    requires_drm_bridge channels from DRM_BRIDGE_TRUSTED_SOURCES, minus any
-    with a gracenote_id that is set but malformed (same rule as the mixed
-    playlist — see _apply_guide_partition)."""
+def _bridge_channels(filters: dict, keep) -> list:
+    """The bridge-only channels the filters match that `keep` accepts."""
     channels, seen = [], set()
     for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
-        if ch.id in seen or (ch.source.name if ch.source else None) not in DRM_BRIDGE_TRUSTED_SOURCES:
-            continue
-        if _has_gracenote_claim(ch) and not _parse_gracenote_id(ch):
-            continue
-        channels.append(ch)
-        seen.add(ch.id)
+        if ch.id not in seen and keep(ch):
+            channels.append(ch)
+            seen.add(ch.id)
     return channels
+
+
+def _fc_player_bridge_channels(filters: dict) -> list:
+    """FastChannels Player bridge channels: the requires_drm_bridge channels
+    from DRM_BRIDGE_TRUSTED_SOURCES."""
+    return _bridge_channels(
+        filters, lambda ch: (ch.source.name if ch.source else None) in DRM_BRIDGE_TRUSTED_SOURCES)
+
+
+def _prismcast_bridge_channels(filters: dict) -> list:
+    """PrismCast's channels: the DRM ones its Chrome can play, minus the sites
+    only Built-in Capture signs in to. A Charon server (a real Chrome on
+    Windows) carries the same set, the sources Linux Chrome can't play included."""
+    from ..capture import SITE_SOURCES
+    return _bridge_channels(filters, lambda ch: _prismcast_capturable(ch)
+                            and not (ch.source and ch.source.name in SITE_SOURCES))
 
 
 def _capture_bridge_channels(filters: dict) -> list:
-    """A feed's channels for the built-in capture add-on, both guide types: the
-    bridge-only channels Chrome can play (_prismcast_capturable), minus sources
-    whose license servers refuse Linux Chrome (capture.INCOMPATIBLE_SOURCES) and
-    any malformed gracenote_id (same rule as _fc_player_bridge_channels)."""
+    """Channels for the built-in capture add-on: the bridge-only channels Chrome
+    can play (_prismcast_capturable), minus sources whose license servers refuse
+    Linux Chrome (capture.INCOMPATIBLE_SOURCES) and output-restricted channels."""
     from .. import capture
     restricted = capture.restricted_channel_ids()
-    channels, seen = [], set()
-    for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
-        if ch.id in seen or not _prismcast_capturable(ch) or ch.id in restricted:
-            continue
-        if ch.source and ch.source.name in capture.INCOMPATIBLE_SOURCES:
-            continue
-        if _has_gracenote_claim(ch) and not _parse_gracenote_id(ch):
-            continue
-        channels.append(ch)
-        seen.add(ch.id)
-    return channels
+    return _bridge_channels(filters, lambda ch: _prismcast_capturable(ch) and ch.id not in restricted
+                            and not (ch.source and ch.source.name in capture.INCOMPATIBLE_SOURCES))
 
 
-def generate_capture_m3u(filters: dict = None, base_url: str = None, *,
-                         gracenote: bool | None = False, **number_kwargs) -> str:
-    """Bridge-only playlist for the built-in capture add-on (app/capture): the
-    PrismCast playlist's channels and guide partition, with each DRM entry at
-    /play/capture/<id>.m3u8 and the sources Linux Chrome can't play left out.
-    gracenote False/True/None as in generate_prismcast_m3u."""
+def _browser_bridge_url(bridge_url, base_url: str):
+    """Entry URLs for a browser-capture playlist: bridge_url(ch), except that a
+    channel not itself flagged as DRM (one listed only because its whole source
+    is) goes straight to the /play proxy until an audit flags it."""
+    return lambda ch: bridge_url(ch) if _needs_prismcast_bridge(ch) else _channel_play_url(ch, base_url)
+
+
+def generate_capture_m3u(filters: dict = None, base_url: str = None, *, epg_url: str = None,
+                         **number_kwargs) -> str:
+    """Bridge-only playlist for the built-in capture add-on (app/capture), each
+    entry at /play/capture/<id>.m3u8."""
     from .. import capture
     base = (base_url or '').rstrip('/')
     # Bridge-only playlists follow the Bridge page's Stream format. The combined
     # playlist (_auto_capture_play_url) stays HLS: it shares a Channels DVR source
     # with standard HLS channels.
     ext = 'ts' if capture.read_config()['stream_format'] == 'ts' else 'm3u8'
-    return generate_prismcast_m3u(
-        filters, base_url=base_url, prismcast_url='', gracenote=gracenote,
-        bridge_url_for=lambda ch: _capture_play_url(ch, base, ext),
-        exclude_sources=capture.INCOMPATIBLE_SOURCES,
-        exclude_channel_ids=capture.restricted_channel_ids(), **number_kwargs)
+    return _render_playlist(_capture_bridge_channels(filters or {}), base,
+                            _browser_bridge_url(lambda ch: _capture_play_url(ch, base, ext), base),
+                            epg_url=epg_url, stream_codecs=False, **number_kwargs)
 
 
-def _charon_bridge_channels(filters: dict) -> list:
-    """A feed's channels for a Charon server, both guide types: the PrismCast
-    playlist's channels (a real Chrome on Windows plays what PrismCast's does, the
-    sources Linux Chrome can't included), minus the sites only Built-in Capture
-    signs in to, and any malformed gracenote_id."""
-    from ..capture import SITE_SOURCES
-    channels, seen = [], set()
-    for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
-        if ch.id in seen or not _prismcast_capturable(ch):
-            continue
-        if ch.source and ch.source.name in SITE_SOURCES:
-            continue
-        if _has_gracenote_claim(ch) and not _parse_gracenote_id(ch):
-            continue
-        channels.append(ch)
-        seen.add(ch.id)
-    return channels
-
-
-def generate_charon_m3u(filters: dict = None, base_url: str = None, *,
-                        gracenote: bool | None = False, **number_kwargs) -> str:
-    """Bridge-only playlist for a Charon server: the PrismCast playlist's channels
-    and guide partition, each DRM entry at /play/charon/<id>.ts. MPEG-TS, so its
-    Channels DVR source must be MPEG-TS. gracenote False/True/None as in
-    generate_prismcast_m3u."""
-    from ..capture import SITE_SOURCES
+def generate_charon_m3u(filters: dict = None, base_url: str = None, *, epg_url: str = None,
+                        **number_kwargs) -> str:
+    """Bridge-only playlist for a Charon server, each entry at
+    /play/charon/<id>.ts. MPEG-TS, so its Channels DVR source must be MPEG-TS."""
     base = (base_url or '').rstrip('/')
-    return generate_prismcast_m3u(
-        filters, base_url=base_url, prismcast_url='', gracenote=gracenote,
-        bridge_url_for=lambda ch: _charon_play_url(ch, base),
-        exclude_sources=SITE_SOURCES, **number_kwargs)
+    return _render_playlist(_prismcast_bridge_channels(filters or {}), base,
+                            _browser_bridge_url(lambda ch: _charon_play_url(ch, base), base),
+                            epg_url=epg_url, stream_codecs=False, **number_kwargs)
 
 
 _COMBINED_BRIDGES = {
     # via: (bridge channel selector, per-channel play URL)
     'ah4c': (_fc_player_bridge_channels, _auto_play_url),
     'capture': (_capture_bridge_channels, _auto_capture_play_url),
-    'charon': (_charon_bridge_channels, _auto_charon_play_url),
+    'charon': (_prismcast_bridge_channels, _auto_charon_play_url),
 }
+
+
+def _combined_channels(filters: dict, via: str) -> list:
+    bridge = _COMBINED_BRIDGES[via][0](filters)
+    bridge_ids = {ch.id for ch in bridge}
+    return [ch for ch in _selected_channels(filters) if ch.id not in bridge_ids] + bridge
 
 
 def combined_channel_count(filters: dict, via: str = 'ah4c') -> int:
     """How many channels generate_combined_m3u emits for these filters."""
-    filters = filters or {}
-    select, _url = _COMBINED_BRIDGES[via]
-    bridge_ids = {ch.id for ch in select(filters)}
-    standard = [ch for ch in _selected_channels(filters, gracenote='mixed') if ch.id not in bridge_ids]
-    return len(standard) + len(bridge_ids)
-
-
-def combined_ah4c_channel_count(filters: dict) -> int:
-    """How many channels generate_combined_ah4c_m3u emits for these filters."""
-    return combined_channel_count(filters, 'ah4c')
-
-
-def generate_combined_ah4c_m3u(filters: dict = None, base_url: str = None, *,
-                               feed_chnum_start: int = None, namespace_start: int = None,
-                               feed_id: int = None) -> str:
-    """The whole feed in one playlist with its bridge channels through ah4c; see
-    generate_combined_m3u."""
-    return generate_combined_m3u(filters, base_url, via='ah4c', feed_chnum_start=feed_chnum_start,
-                                 namespace_start=namespace_start, feed_id=feed_id)
+    return len(_combined_channels(filters or {}, via))
 
 
 def generate_combined_m3u(filters: dict = None, base_url: str = None, *, via: str = 'ah4c',
-                          feed_chnum_start: int = None, namespace_start: int = None,
+                          epg_url: str = None, feed_chnum_start: int = None,
                           feed_id: int = None) -> str:
     """
-    One playlist for a whole feed: the mixed-guide standard channels plus the
+    One playlist for a whole feed: the regular playlist's channels plus the
     bridge channels, so Channels DVR needs a single Custom Source. Every entry is
     an "auto" URL decided when the DVR tunes — a bridge channel goes through the
     bridge, anything else straight to its stream — so a channel keeps its URL if
@@ -1448,294 +1258,13 @@ def generate_combined_m3u(filters: dict = None, base_url: str = None, *, via: st
     transport stream in an HLS-type source ("Detected MPEG-TS instead of HLS
     playlist") but plays HLS channels fine in an MPEG-TS-type one.
 
-    Guide and numbering follow generate_mixed_m3u — tvc-guide-stationid where
-    there is a Gracenote ID, else tvg-id, one number pool — so it pairs with
-    the feed's regular /epg.xml. No #KODIPROP lines, as in the bridge playlists.
+    No #KODIPROP lines, as in the bridge playlists.
     """
-    filters  = filters or {}
     base_url = (base_url or '').rstrip('/')
-
-    _s = AppSettings.get()
-    _image_proxy = _s.image_proxy_enabled if _s.image_proxy_enabled is not None else True
-
-    select_bridge, play_url = _COMBINED_BRIDGES[via]
-    bridge_channels = select_bridge(filters)
-    bridge_ids = {ch.id for ch in bridge_channels}
-    channels = [ch for ch in _selected_channels(filters, gracenote='mixed') if ch.id not in bridge_ids]
-    channels += bridge_channels
-
-    chnum_map, warnings = _resolve_chnum_map(
-        channels,
-        feed_chnum_start=feed_chnum_start,
-        namespace_start=namespace_start,
-        feed_id=feed_id if feed_chnum_start is not None else None,
-    )
-    if feed_chnum_start is None and namespace_start is None:
-        for w in warnings:
-            log.warning('chnum overlap (combined %s): %s', via, w)
-    else:
-        _sort_by_assigned_chnum(channels, chnum_map)
-
-    multi_country_map = _source_multi_country_map(channels)
-    lines = ['#EXTM3U']
-    for ch in channels:
-        tvg_id = _tvg_id(ch)
-        gracenote_id = _parse_gracenote_id(ch)
-        display_name = _channel_display_name(ch, multi_country_map)
-        guide_attr = (f'tvc-guide-stationid="{gracenote_id}"'
-                      if gracenote_id else f'tvg-id="{tvg_id}"')
-        attrs = [
-            f'channel-id="{tvg_id}"',
-            guide_attr,
-            f'tvg-name="{_esc(display_name)}"',
-            f'group-title="{_esc(ch.category or ch.source.display_name)}"',
-        ]
-        if ch.logo_url:
-            attrs.append(f'tvg-logo="{proxy_logo_url(ch.logo_url, base_url, image_proxy_enabled=_image_proxy) or ch.logo_url}"')
-        chnum = chnum_map.get(ch.id)
-        if chnum:
-            attrs.append(f'tvg-chno="{chnum}"')
-        if ch.description:
-            attrs.append(f'tvg-description="{_esc(ch.description)}"')
-            attrs.append(f'tvc-guide-description="{_esc(ch.description)}"')
-        if ch.stream_info:
-            vcodec, acodec = _tvc_stream_codecs(ch.stream_info)
-            if vcodec:
-                attrs.append(f'tvc-stream-vcodec="{vcodec}"')
-            if acodec:
-                attrs.append(f'tvc-stream-acodec="{acodec}"')
-        guide_cat = _tvc_guide_category(ch)
-        if guide_cat:
-            attrs.append(f'tvc-guide-categories="{guide_cat}"')
-        _append_experimental_stream_attrs(attrs, _s)
-        lines.append(f'#EXTINF:-1 {" ".join(attrs)},{_sanitize(display_name)}')
-        lines.append(play_url(ch, base_url))
-
-    return '\n'.join(lines)
-
-
-def generate_native_m3u(filters: dict = None, base_url: str = None,
-                        feed_chnum_start: int = None, namespace_start: int = None,
-                        feed_id: int = None, include_description: bool = True,
-                        epg_url: str = None) -> str:
-    """
-    Native (scraped-only) playlist — all feed channels, standard play URLs.
-
-    Includes channels regardless of Gracenote status; uses scraped EPG data.
-    Intended to be paired with the native XMLTV endpoint, not the Gracenote
-    or standard split variants.
-
-    include_description=False omits the tvg-description/tvc-guide-description
-    attributes entirely (the blurb is channel-level only; program data rides in
-    the EPG XML). Threadfin/Plex bridges bleed that long comma-bearing value into
-    the channel name, so the native artifact is generated without it — cleaner than
-    emitting-then-stripping the rendered text.
-
-    epg_url, when given, is advertised in the header (url-tvg / x-tvg-url) so
-    generic IPTV players load the guide without a separate EPG URL (#79). Only
-    the native pair gets this: every native line carries a tvg-id the native
-    XMLTV covers, while the split and mixed variants rely on Gracenote ids.
-    """
-    filters  = filters or {}
-    base_url = (base_url or '').rstrip('/')
-
-    _s = AppSettings.get()
-    _image_proxy = _s.image_proxy_enabled if _s.image_proxy_enabled is not None else True
-
-    channels = _selected_channels(filters, gracenote=None)
-
-    chnum_map, warnings = _resolve_chnum_map(
-        channels,
-        feed_chnum_start=feed_chnum_start,
-        namespace_start=namespace_start,
-        feed_id=feed_id if feed_chnum_start is not None else None,
-    )
-    if feed_chnum_start is None and namespace_start is None:
-        for w in warnings:
-            log.warning('chnum overlap (native): %s', w)
-    else:
-        _sort_by_assigned_chnum(channels, chnum_map)
-
-    multi_country_map = _source_multi_country_map(channels)
-    lines = [f'#EXTM3U url-tvg="{_esc(epg_url)}" x-tvg-url="{_esc(epg_url)}"' if epg_url else '#EXTM3U']
-    for ch in channels:
-        tvg_id = _tvg_id(ch)
-        display_name = _channel_display_name(ch, multi_country_map)
-        attrs = [
-            f'channel-id="{tvg_id}"',
-            f'tvg-id="{tvg_id}"',
-            f'tvg-name="{_esc(display_name)}"',
-            f'group-title="{_esc(ch.category or ch.source.display_name)}"',
-        ]
-        if ch.logo_url:
-            attrs.append(f'tvg-logo="{proxy_logo_url(ch.logo_url, base_url, image_proxy_enabled=_image_proxy) or ch.logo_url}"')
-        chnum = chnum_map.get(ch.id)
-        if chnum:
-            attrs.append(f'tvg-chno="{chnum}"')
-        if ch.description and include_description:
-            attrs.append(f'tvg-description="{_esc(ch.description)}"')
-            attrs.append(f'tvc-guide-description="{_esc(ch.description)}"')
-        if ch.stream_info:
-            vcodec, acodec = _tvc_stream_codecs(ch.stream_info)
-            if vcodec:
-                attrs.append(f'tvc-stream-vcodec="{vcodec}"')
-            if acodec:
-                attrs.append(f'tvc-stream-acodec="{acodec}"')
-        guide_cat = _tvc_guide_category(ch)
-        if guide_cat:
-            attrs.append(f'tvc-guide-categories="{guide_cat}"')
-        _append_experimental_stream_attrs(attrs, _s)
-        lines.append(f'#EXTINF:-1 {" ".join(attrs)},{_sanitize(display_name)}')
-        lines.append(_channel_play_url(ch, base_url))
-
-    return '\n'.join(lines)
-
-
-def generate_gracenote_m3u(filters: dict = None, base_url: str = None,
-                            feed_chnum_start: int = None, namespace_start: int = None,
-                            feed_id: int = None) -> str:
-    """
-    Gracenote-backed playlist for Channels DVR.
-
-    Only includes channels with a valid Gracenote ID (from channel.gracenote_id
-    or the legacy "{play_id}|{gracenote_id}" slug encoding).
-    Uses tvc-guide-stationid so Channels DVR routes guide data through Gracenote
-    rather than our XMLTV — the two cannot be mixed per source.
-
-    Channel numbering follows the same rules as generate_m3u.
-    """
-    filters  = filters or {}
-    base_url = (base_url or '').rstrip('/')
-
-    _s = AppSettings.get()
-    _image_proxy = _s.image_proxy_enabled if _s.image_proxy_enabled is not None else True
-
-    channels = _selected_channels(filters, gracenote=True)
-
-    chnum_map, warnings = _resolve_chnum_map(
-        channels,
-        feed_chnum_start=feed_chnum_start,
-        namespace_start=namespace_start,
-        feed_id=feed_id if feed_chnum_start is not None else None,
-    )
-    if feed_chnum_start is None and namespace_start is None:
-        for w in warnings:
-            log.warning('chnum overlap (gracenote): %s', w)
-    else:
-        _sort_by_assigned_chnum(channels, chnum_map)
-
-    multi_country_map = _source_multi_country_map(channels)
-    lines = ['#EXTM3U']
-    for ch in channels:
-        gracenote_id = _parse_gracenote_id(ch)
-        display_name = _channel_display_name(ch, multi_country_map)
-        attrs = [
-            f'channel-id="{_tvg_id(ch)}"',
-            f'tvc-guide-stationid="{gracenote_id}"',
-            f'tvg-name="{_esc(display_name)}"',
-            f'group-title="{_esc(ch.category or ch.source.display_name)}"',
-        ]
-        if ch.logo_url:
-            attrs.append(f'tvg-logo="{proxy_logo_url(ch.logo_url, base_url, image_proxy_enabled=_image_proxy) or ch.logo_url}"')
-        chnum = chnum_map.get(ch.id)
-        if chnum:
-            attrs.append(f'tvg-chno="{chnum}"')
-        if ch.description:
-            attrs.append(f'tvg-description="{_esc(ch.description)}"')
-            attrs.append(f'tvc-guide-description="{_esc(ch.description)}"')
-        if ch.stream_info:
-            vcodec, acodec = _tvc_stream_codecs(ch.stream_info)
-            if vcodec:
-                attrs.append(f'tvc-stream-vcodec="{vcodec}"')
-            if acodec:
-                attrs.append(f'tvc-stream-acodec="{acodec}"')
-        guide_cat = _tvc_guide_category(ch)
-        if guide_cat:
-            attrs.append(f'tvc-guide-categories="{guide_cat}"')
-        _append_experimental_stream_attrs(attrs, _s)
-        lines.append(f'#EXTINF:-1 {" ".join(attrs)},{_sanitize(display_name)}')
-        lines.append(_channel_play_url(ch, base_url))
-
-    return '\n'.join(lines)
-
-
-def generate_mixed_m3u(filters: dict = None, base_url: str = None,
-                       feed_chnum_start: int = None, namespace_start: int = None,
-                       feed_id: int = None) -> str:
-    """
-    EXPERIMENTAL: single-source playlist mixing Gracenote and XMLTV guide
-    mappings, per Channels DVR's beta "mixed mappings" Custom Source support
-    (community.getchannels.com/t/46907). Older Channels DVR builds treat a
-    Custom Source's guide data as all-Gracenote or all-XMLTV, which is why
-    generate_m3u / generate_gracenote_m3u exist as a hard split; on a server
-    with the beta enabled, this single playlist can replace both.
-
-    Includes exactly the channels generate_m3u and generate_gracenote_m3u carry
-    between them (see _apply_guide_partition).
-    Per channel: tvc-guide-stationid when a Gracenote ID is present (mode !=
-    'off'), else tvg-id — so it pairs with the same /epg.xml the standard
-    M3U uses; that XMLTV output already omits program data for Gracenote-
-    claimed channels, which is exactly what a mixed source needs.
-
-    Channel numbering is a single pool (no std/gracenote namespace split) —
-    there's only one playlist now, so there's nothing to keep separate.
-    """
-    filters  = filters or {}
-    base_url = (base_url or '').rstrip('/')
-
-    _s = AppSettings.get()
-    _image_proxy = _s.image_proxy_enabled if _s.image_proxy_enabled is not None else True
-
-    channels = _selected_channels(filters, gracenote='mixed')
-
-    chnum_map, warnings = _resolve_chnum_map(
-        channels,
-        feed_chnum_start=feed_chnum_start,
-        namespace_start=namespace_start,
-        feed_id=feed_id if feed_chnum_start is not None else None,
-    )
-    if feed_chnum_start is None and namespace_start is None:
-        for w in warnings:
-            log.warning('chnum overlap (mixed): %s', w)
-    else:
-        _sort_by_assigned_chnum(channels, chnum_map)
-
-    multi_country_map = _source_multi_country_map(channels)
-    lines = ['#EXTM3U']
-    for ch in channels:
-        tvg_id = _tvg_id(ch)
-        gracenote_id = _parse_gracenote_id(ch)
-        display_name = _channel_display_name(ch, multi_country_map)
-        guide_attr = (f'tvc-guide-stationid="{gracenote_id}"'
-                      if gracenote_id else f'tvg-id="{tvg_id}"')
-        attrs = [
-            f'channel-id="{tvg_id}"',
-            guide_attr,
-            f'tvg-name="{_esc(display_name)}"',
-            f'group-title="{_esc(ch.category or ch.source.display_name)}"',
-        ]
-        if ch.logo_url:
-            attrs.append(f'tvg-logo="{proxy_logo_url(ch.logo_url, base_url, image_proxy_enabled=_image_proxy) or ch.logo_url}"')
-        chnum = chnum_map.get(ch.id)
-        if chnum:
-            attrs.append(f'tvg-chno="{chnum}"')
-        if ch.description:
-            attrs.append(f'tvg-description="{_esc(ch.description)}"')
-            attrs.append(f'tvc-guide-description="{_esc(ch.description)}"')
-        if ch.stream_info:
-            vcodec, acodec = _tvc_stream_codecs(ch.stream_info)
-            if vcodec:
-                attrs.append(f'tvc-stream-vcodec="{vcodec}"')
-            if acodec:
-                attrs.append(f'tvc-stream-acodec="{acodec}"')
-        guide_cat = _tvc_guide_category(ch)
-        if guide_cat:
-            attrs.append(f'tvc-guide-categories="{guide_cat}"')
-        _append_experimental_stream_attrs(attrs, _s)
-        lines.append(f'#EXTINF:-1 {" ".join(attrs)},{_sanitize(display_name)}')
-        lines.append(_channel_play_url(ch, base_url))
-
-    return '\n'.join(lines)
+    play_url = _COMBINED_BRIDGES[via][1]
+    return _render_playlist(_combined_channels(filters or {}, via), base_url,
+                            lambda ch: play_url(ch, base_url), epg_url=epg_url,
+                            feed_chnum_start=feed_chnum_start, feed_id=feed_id)
 
 
 # Sources FastChannels forces to native-HLS playback (AES-128; see
@@ -1821,139 +1350,41 @@ def _prismcast_bridge_ts_url(ch, base_url: str) -> str:
 
 
 def generate_prismcast_m3u(filters: dict = None, base_url: str = None, *,
-                           prismcast_url: str, inner_base_url: str = None,
-                           feed_chnum_start: int = None, namespace_start: int = None,
-                           feed_id: int = None, gracenote: bool | None = False, ts: bool = False,
-                           bridge_url_for=None, exclude_sources: frozenset = frozenset(),
-                           exclude_channel_ids: frozenset = frozenset()) -> str:
+                           prismcast_url: str, inner_base_url: str = None, epg_url: str = None,
+                           feed_chnum_start: int = None, feed_id: int = None,
+                           ts: bool = False) -> str:
     """
     Bridge-only PrismCast playlist: exactly the DRM channels a normal client can't
     play (browser/EME required), wrapped through PrismCast's `/play?url=` endpoint
     with a fullscreen profile, so its headless Chrome renders the /watch/<id> page
     fullscreen (decrypting via EME) and re-streams clean, full-frame HLS.
 
-    Not the whole catalog — meant to be imported alongside the regular feed M3U,
+    Not the whole catalog — meant to be imported alongside the regular M3U,
     not instead of it. The regular output already excludes anything
     requires_drm_bridge (_build_channel_query's 'active' selection — see its
-    docstring), so the two are complementary sets with no overlap. An earlier
-    version included every channel (DRM ones bridged, everything else at its
-    normal direct URL), which meant duplicates for anyone importing both.
-
-    Guide routing partitions the same way as generate_m3u / generate_gracenote_m3u:
-
-      * gracenote=False — excludes channels with a Gracenote ID; emits tvg-id so
-        the guide pairs with our XMLTV /epg.xml.
-      * gracenote=True  — only channels with a Gracenote ID; emits
-        tvc-guide-stationid so Channels DVR routes guide data through Gracenote.
-      * gracenote=None  — both sets in one playlist (a feed in mixed guide
-        mode); tvc-guide-stationid where there is a Gracenote ID, else tvg-id.
+    docstring), so the two are complementary sets with no overlap.
 
     prismcast_url   — PrismCast base, e.g. http://192.168.1.x:5589
     inner_base_url  — base URL PrismCast's Chrome uses to reach this server's
                       /watch pages; should be a secure context for DRM (loopback
                       or HTTPS). Falls back to base_url.
-    ts              — if True, DRM-bridged entries point at our own
-                      /play/prismcast/<id>.ts resolver (which 302s to PrismCast's
-                      raw MPEG-TS capture output) instead of PrismCast's HLS
-                      `/play?url=` trigger directly. Non-bridged entries are
-                      unaffected — they're already whatever container the direct
-                      /play proxy serves.
-    bridge_url_for  — callable(ch) -> URL for DRM-bridged entries, replacing the
-                      PrismCast URL; the built-in capture add-on uses this
-                      (app/routes/capture.py). prismcast_url is then unused.
-    exclude_sources — source names to leave out entirely (sources whose license
-                      servers refuse that capture method).
-    exclude_channel_ids — single channels to leave out (capture's output-restricted
-                      channels, capture.restricted_channel_ids()).
+    ts              — if True, entries point at our own /play/prismcast/<id>.ts
+                      resolver (which 302s to PrismCast's raw MPEG-TS capture
+                      output) instead of PrismCast's HLS `/play?url=` trigger.
     """
-    filters  = filters or {}
     base_url = (base_url or '').rstrip('/')
     prismcast_url  = (prismcast_url or '').rstrip('/')
     inner_base_url = (inner_base_url or base_url).rstrip('/')
 
-    _s = AppSettings.get()
-    _image_proxy = _s.image_proxy_enabled if _s.image_proxy_enabled is not None else True
+    def bridge_url(ch):
+        if ts:
+            return _prismcast_bridge_ts_url(ch, base_url)
+        return _prismcast_bridge_url(ch, prismcast_url, inner_base_url)
 
-    # Bridge-only: channels the audit disabled purely for DRM but which a browser can
-    # decrypt (DRM-capable source), NOT the whole catalog. They're absent from the
-    # standard feed by construction (_build_channel_query's 'active' selection excludes
-    # requires_drm_bridge — see its docstring), so this and that are complementary sets
-    # with no overlap — meant to be imported alongside the regular feed M3U, not instead
-    # of it. An earlier version unioned this in on top of the full standard selection,
-    # which duplicated every non-DRM channel for anyone importing both.
-    if bridge_url_for is None:      # PrismCast itself, not a caller with its own URLs
-        from ..capture import SITE_SOURCES
-        exclude_sources = exclude_sources | SITE_SOURCES
-    channels = []
-    _seen = set()
-    for ch in _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').all():
-        if ch.id in _seen or not _prismcast_capturable(ch):
-            continue
-        if exclude_sources and ch.source and ch.source.name in exclude_sources:
-            continue
-        if exclude_channel_ids and ch.id in exclude_channel_ids:
-            continue
-        if gracenote and not _parse_gracenote_id(ch):
-            continue
-        if gracenote is False and _has_gracenote_claim(ch):
-            continue
-        if gracenote is None and _has_gracenote_claim(ch) and not _parse_gracenote_id(ch):
-            continue
-        channels.append(ch)
-        _seen.add(ch.id)
-
-    chnum_map, warnings = _resolve_chnum_map(
-        channels,
-        feed_chnum_start=feed_chnum_start,
-        namespace_start=namespace_start,
-        feed_id=feed_id if feed_chnum_start is not None else None,
-        bridge=True,
-    )
-    if feed_chnum_start is None and namespace_start is None:
-        for w in warnings:
-            log.warning('chnum overlap (prismcast): %s', w)
-    else:
-        _sort_by_assigned_chnum(channels, chnum_map)
-
-    multi_country_map = _source_multi_country_map(channels)
-    lines = ['#EXTM3U']
-    for ch in channels:
-        tvg_id = _tvg_id(ch)
-        display_name = _channel_display_name(ch, multi_country_map)
-        # Guide routing: tvc-guide-stationid → Gracenote, tvg-id → our XMLTV.
-        gracenote_id = _parse_gracenote_id(ch) if gracenote is not False else None
-        guide_attr = (f'tvc-guide-stationid="{gracenote_id}"'
-                      if gracenote_id else f'tvg-id="{tvg_id}"')
-        attrs = [
-            f'channel-id="{tvg_id}"',
-            guide_attr,
-            f'tvg-name="{_esc(display_name)}"',
-            f'group-title="{_esc(ch.category or ch.source.display_name)}"',
-        ]
-        if ch.logo_url:
-            attrs.append(f'tvg-logo="{proxy_logo_url(ch.logo_url, base_url, image_proxy_enabled=_image_proxy) or ch.logo_url}"')
-        chnum = chnum_map.get(ch.id)
-        if chnum:
-            attrs.append(f'tvg-chno="{chnum}"')
-        if ch.description:
-            attrs.append(f'tvg-description="{_esc(ch.description)}"')
-            attrs.append(f'tvc-guide-description="{_esc(ch.description)}"')
-        guide_cat = _tvc_guide_category(ch)
-        if guide_cat:
-            attrs.append(f'tvc-guide-categories="{guide_cat}"')
-        _append_experimental_stream_attrs(attrs, _s)
-        lines.append(f'#EXTINF:-1 {" ".join(attrs)},{_sanitize(display_name)}')
-        if _needs_prismcast_bridge(ch) and _prismcast_capturable(ch):
-            if bridge_url_for is not None:
-                lines.append(bridge_url_for(ch))
-            else:
-                lines.append(_prismcast_bridge_ts_url(ch, base_url) if ts
-                             else _prismcast_bridge_url(ch, prismcast_url, inner_base_url))
-        else:
-            # Non-DRM → direct play proxy, same URL the standard M3U emits.
-            lines.append(_channel_play_url(ch, base_url))
-
-    return '\n'.join(lines)
+    return _render_playlist(_prismcast_bridge_channels(filters or {}), base_url,
+                            _browser_bridge_url(bridge_url, base_url),
+                            epg_url=epg_url, feed_chnum_start=feed_chnum_start, feed_id=feed_id,
+                            stream_codecs=False)
 
 
 def _tvg_id(ch) -> str:

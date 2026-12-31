@@ -30,7 +30,7 @@ SESSION_LIFETIME = timedelta(days=30)
 # stay open. Everything not listed here — including any route added later —
 # requires a session.
 _PUBLIC_PREFIXES = (
-    '/m3u',          # master playlists (/m3u, /m3u/gracenote, /m3u/fc-player/...)
+    '/m3u',          # master playlists (/m3u, /m3u/capture, /m3u/fc-player/...)
     '/epg.xml',
     '/feeds/',       # per-feed playlists/guides; the feeds admin API is /api/feeds
     '/play/',        # stream resolve + manifest/segment/key/license proxies

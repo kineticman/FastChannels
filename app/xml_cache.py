@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import logging
 import os
 import tempfile
 import time
@@ -16,6 +18,16 @@ ARTIFACT_IDLE_SECONDS = 7 * 86400
 # ...and after this long it is deleted, usage marker included, so passes stop
 # tracking it until a client requests it again (built on that request).
 ARTIFACT_PURGE_SECONDS = 30 * 86400
+
+# The /gracenote playlists were retired in 6.6.0 (#122): see
+# gracenote_playlist_answer. _CLIENTS_DIR holds one empty file per client and
+# playlist, whose mtime is when that client last fetched it.
+_CLIENTS_DIR = _CACHE_ROOT / 'clients'
+_SINGLE_PLAYLIST_MARKER = _CACHE_ROOT / '.single-playlist-since'
+CLIENT_FETCH_SECONDS = 7 * 86400
+GRACENOTE_CHANGEOVER_SECONDS = 3 * 86400
+
+log = logging.getLogger(__name__)
 
 
 def _ensure_cache_dir() -> None:
@@ -197,11 +209,11 @@ def sweep_unused_artifacts(live_keys: set[str], *, min_age_seconds: int = 600,
         for ext in ('xml', 'm3u', 'xml.stale', 'xml.lock', 'used'):
             live_names.add(_cache_path(key, ext=ext).name)
     now = time.time() if since is None else min(time.time(), since)
+    _sweep_client_fetches(now)
     removed = freed = 0
     for path in _CACHE_ROOT.iterdir():
         name = path.name
-        # A native request marker records real client use, independently of the
-        # auto-seeded .used marker. Keep the history while the feed exists.
+        # Who still reads the retired /gracenote playlists.
         if name.endswith('.requested'):
             continue
         if not name.startswith(('master', 'feed-')) or name in live_names:
@@ -227,36 +239,138 @@ def sweep_unused_artifacts(live_keys: set[str], *, min_age_seconds: int = 600,
 _gracenote_fetch_logged: dict[str, float] = {}
 
 
-def _note_client_fetch(cache_key: str, now: float) -> None:
-    """Stamp the .requested marker, which only client fetches set."""
-    requested = _requested_path(cache_key)
-    try:
-        last_request = requested.stat().st_mtime
-    except OSError:
-        last_request = 0
-    if now - last_request > 60:
-        _touch(requested)
-    # About once a day per playlist (per worker process), so the Logs page
-    # shows who still uses the separate Gracenote playlists being retired (#122).
-    if cache_key.endswith('-gracenote-m3u') and now - _gracenote_fetch_logged.get(cache_key, 0) > 86400:
-        _gracenote_fetch_logged[cache_key] = now
-        import logging
-        logging.getLogger(__name__).info(
-            '[gracenote] separate Gracenote playlist fetched: %s (being retired; '
-            'switch to one mixed playlist)', gracenote_playlist_path(cache_key) or cache_key)
-
-
-def note_filtered_gracenote_request(cache_key: str) -> None:
-    """Record a client fetch of a main /gracenote playlist with filters
-    (/m3u/gracenote?source=...). Those are generated live, with no artifact, so
-    note_artifact_request never sees them. All filters of one playlist share a
-    marker: 'master-gracenote-m3u' is recorded as 'master-filtered-gracenote-m3u'.
-    Never fails the request it is recording."""
+def note_gracenote_request(variant: str, slug: str | None, filtered: bool = False) -> None:
+    """Record a client fetch of a retired /gracenote playlist, for the notice on
+    the dashboard and the list in Settings. All filters of one main playlist
+    share a marker. Never fails the request it is recording."""
+    owner = f'feed-{slug}' if slug else 'master'
+    key = '-'.join(p for p in (owner, variant, 'filtered' if filtered else '', 'gracenote-m3u') if p)
+    now = time.time()
     try:
         _ensure_cache_dir()
-        _note_client_fetch(cache_key[:-len('gracenote-m3u')] + 'filtered-gracenote-m3u', time.time())
+        requested = _requested_path(key)
+        try:
+            last_request = requested.stat().st_mtime
+        except OSError:
+            last_request = 0
+        if now - last_request > 60:
+            _touch(requested)
+    except OSError:
+        return
+    # About once a day per playlist (per worker process), for the Logs page.
+    if now - _gracenote_fetch_logged.get(key, 0) > 86400:
+        _gracenote_fetch_logged[key] = now
+        log.info('[gracenote] retired Gracenote playlist fetched: %s (its channels are in the '
+                 'main playlist; remove this source from the DVR)', gracenote_playlist_path(key) or key)
+
+
+def _client_fetch_path(client: str, playlist: str) -> Path:
+    digest = hashlib.sha256(f'{client}\n{playlist}'.encode('utf-8', 'replace')).hexdigest()[:32]
+    return _CLIENTS_DIR / digest
+
+
+def note_playlist_fetch(client: str, playlist: str) -> None:
+    """Record that a client was served a playlist. Best effort."""
+    path = _client_fetch_path(client, playlist)
+    try:
+        try:
+            if time.time() - path.stat().st_mtime < 60:
+                return
+        except OSError:
+            pass
+        _touch(path)
     except OSError:
         pass
+
+
+def gracenote_playlist_answer(client: str, playlists) -> str:
+    """What a retired /gracenote URL serves this client. `playlists` are the
+    ones that now carry its channels.
+
+    'empty'  the client also reads one of those, so the DVR drops the old
+             source's channels instead of showing each one twice. (An error
+             would make it keep them.)
+    'full'   it reads only this URL: serve the whole playlist, so nothing it
+             has is lost.
+    'wait'   too soon after the upgrade to tell: a DVR reads its sources once a
+             day, and emptying this one before it has re-read the other would
+             lose the channels until then. Answered with a 503, which leaves
+             the DVR's channel list as it is.
+    """
+    now = time.time()
+    for playlist in playlists:
+        try:
+            if now - _client_fetch_path(client, playlist).stat().st_mtime < CLIENT_FETCH_SECONDS:
+                return 'empty'
+        except OSError:
+            continue
+    try:
+        since = _SINGLE_PLAYLIST_MARKER.stat().st_mtime
+    except OSError:
+        return 'full'
+    return 'wait' if now - since < GRACENOTE_CHANGEOVER_SECONDS else 'full'
+
+
+def _sweep_client_fetches(now: float) -> None:
+    if not _CLIENTS_DIR.is_dir():
+        return
+    for path in _CLIENTS_DIR.iterdir():
+        try:
+            if now - path.stat().st_mtime > CLIENT_FETCH_SECONDS:
+                path.unlink()
+        except OSError:
+            continue
+
+
+def migrate_to_single_playlists(feed_slugs) -> bool:
+    """Once, at the first boot of 6.6.0: make the cache fit one playlist per output.
+
+    Until then '<output>-m3u' held only the channels without a Gracenote ID,
+    '<output>-gracenote-m3u' the rest and '<output>-mixed-m3u' both. The old
+    '-m3u' files must not be served under the new meaning: a DVR on the mixed
+    URL would drop every Gracenote channel until its next daily read. So the
+    mixed file takes the '-m3u' name, and a '-m3u' with no mixed file goes
+    (the next request builds it). Usage markers go too, so the first request
+    for each output builds it fresh rather than being served the old file.
+
+    Leftover split files mean 6.5.x ran again (a downgrade), so they trigger it
+    as well as the missing marker. Returns whether it did anything.
+    """
+    # Also with no cache folder yet (a new install): unmarked, its second boot
+    # would take the playlists built meanwhile for 6.5.x ones.
+    _ensure_cache_dir()
+    # A feed can be called "sports-mixed": its own '-m3u' is not a mixed file.
+    own = {f'feed-{slug}-m3u' for slug in feed_slugs}
+
+    def split_file(path):
+        return path.stem not in own and path.stem.endswith(('-mixed-m3u', '-gracenote-m3u'))
+
+    playlists = [p for p in _CACHE_ROOT.glob('*-m3u.m3u') if p.name.startswith(('master', 'feed-'))]
+    if _SINGLE_PLAYLIST_MARKER.exists() and not any(split_file(p) for p in playlists):
+        return False
+
+    mixed = {p.stem[:-len('-mixed-m3u')] + '-m3u': p for p in playlists
+             if split_file(p) and p.stem.endswith('-mixed-m3u')}
+    for path in playlists:
+        # Single-source (combined), native and ADBTuner source playlists
+        # already held every channel.
+        whole = '-combined-' in path.stem or path.stem.endswith(('-native-m3u', '-adbtuner-source-m3u'))
+        if not split_file(path) and not whole and path.stem not in mixed:
+            path.unlink(missing_ok=True)
+    for key, path in mixed.items():
+        path.replace(_cache_path(key, 'm3u'))
+    for path in _CACHE_ROOT.glob('*-gracenote-m3u.m3u'):
+        if split_file(path):
+            path.unlink(missing_ok=True)
+    for path in _CACHE_ROOT.glob('*.used'):
+        path.unlink(missing_ok=True)
+    for path in _CACHE_ROOT.glob('feed-*-native*.requested'):
+        path.unlink(missing_ok=True)
+    mark_xml_stale()     # the guides lack the Gracenote channels' programmes
+    _touch(_SINGLE_PLAYLIST_MARKER)
+    if not playlists:    # a new install: nothing is moving over
+        os.utime(_SINGLE_PLAYLIST_MARKER, (0, 0))
+    return True
 
 
 def note_artifact_request(cache_key: str) -> bool:
@@ -270,11 +384,6 @@ def note_artifact_request(cache_key: str) -> bool:
     _ensure_cache_dir()
     marker = _used_path(cache_key)
     now = time.time()
-    # Native outputs and the split-mode Gracenote playlists get a marker only
-    # client requests stamp (.used is also stamped when an output is first
-    # built). The Gracenote one feeds the dashboard's split-retirement notice.
-    if cache_key.endswith(('-native', '-native-m3u', '-gracenote-m3u')):
-        _note_client_fetch(cache_key, now)
     try:
         age = now - marker.stat().st_mtime
     except FileNotFoundError:
@@ -293,24 +402,7 @@ def note_artifact_request(cache_key: str) -> bool:
     return age > ARTIFACT_IDLE_SECONDS
 
 
-def main_gracenote_playlists_requested(within: float = ARTIFACT_IDLE_SECONDS) -> bool:
-    """Whether a client fetched a main Gracenote playlist (/m3u/gracenote or a
-    main bridge /gracenote one) in the last `within` seconds. Those belong to
-    the split guide mode being retired, and have no feed setting that shows
-    they're in use, so the dashboard asks the user to move off them."""
-    if not _CACHE_ROOT.is_dir():
-        return False
-    cutoff = time.time() - within
-    for path in _CACHE_ROOT.glob('master-*gracenote-m3u.requested'):
-        try:
-            if path.stat().st_mtime >= cutoff:
-                return True
-        except OSError:
-            continue
-    return False
-
-
-# Gracenote-half playlist artifact: the part of its key between the master/feed
+# A retired Gracenote playlist: the part of its key between the master/feed
 # prefix and '-gracenote-m3u', mapped to its URL below /m3u.
 _GRACENOTE_PLAYLIST_SUFFIXES = {
     '': '/gracenote',
@@ -324,7 +416,7 @@ _GRACENOTE_PLAYLIST_SUFFIXES = {
 
 
 def gracenote_playlist_path(cache_key: str) -> str | None:
-    """The URL path of a Gracenote-half playlist artifact, or None.
+    """The URL path of a retired Gracenote playlist, or None.
     master-prismcast-gracenote-m3u → /m3u/prismcast/gracenote,
     feed-sports-gracenote-m3u → /feeds/sports/m3u/gracenote."""
     if not cache_key.endswith('-gracenote-m3u'):
@@ -332,7 +424,7 @@ def gracenote_playlist_path(cache_key: str) -> str | None:
     stem = cache_key[:-len('-gracenote-m3u')]
     if stem == 'master' or stem.startswith('master-'):
         part = stem[len('master-'):] if stem != 'master' else ''
-        # See note_filtered_gracenote_request.
+        # See note_gracenote_request.
         filtered = part == 'filtered' or part.endswith('-filtered')
         if filtered:
             part = part[:-len('filtered')].rstrip('-')
@@ -349,7 +441,7 @@ def gracenote_playlist_path(cache_key: str) -> str | None:
 
 
 def gracenote_playlist_requests(within: float = 30 * 86400) -> list[dict]:
-    """The separate Gracenote playlists a client fetched in the last `within`
+    """The retired Gracenote playlists a client fetched in the last `within`
     seconds, newest first: [{'path', 'last_requested_at'}]. Only real client
     fetches count (the .requested marker)."""
     if not _CACHE_ROOT.is_dir():
@@ -367,29 +459,6 @@ def gracenote_playlist_requests(within: float = 30 * 86400) -> list[dict]:
         rows.append({'path': gracenote_playlist_path(key) or key, 'last_requested_at': mtime})
     rows.sort(key=lambda r: -r['last_requested_at'])
     return rows
-
-
-def native_output_activity(active_slugs=None) -> dict:
-    """Real last native request and the current seven-day XML refresh window."""
-    if not _CACHE_ROOT.is_dir():
-        return {'last_requested_at': None, 'auto_refresh_until': None}
-    def mtimes(paths):
-        for path in paths:
-            try:
-                yield path.stat().st_mtime
-            except OSError:
-                continue
-
-    requested = list(mtimes(_CACHE_ROOT.glob('feed-*-native*.requested')))
-    if active_slugs is None:
-        used_paths = _CACHE_ROOT.glob('feed-*-native.used')
-    else:
-        used_paths = (_used_path(f'feed-{slug}-native') for slug in active_slugs)
-    used = list(mtimes(used_paths))
-    return {
-        'last_requested_at': max(requested) if requested else None,
-        'auto_refresh_until': max(used) + ARTIFACT_IDLE_SECONDS if used else None,
-    }
 
 
 def artifact_usage(cache_key: str, *, now: float | None = None) -> str:

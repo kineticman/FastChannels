@@ -199,17 +199,13 @@
       Their channels won't play until you sign in — use "Sign in" on each (signing in on your phone works too).
     </div>
     {% endif %}
-    {% if split_feeds or main_gracenote_in_use %}
+    {% if old_gracenote_playlists %}
     <div style="background:color-mix(in srgb, var(--warning-bg) 70%, var(--surface));border:1px solid var(--warning-border);border-radius:8px;padding:0.85rem 1.25rem;margin:0 0 1rem;color:var(--warning-soft)">
-      <strong>⚠ Separate Gracenote playlists stop working in FastChannels 6.6.0.</strong>
-      {% if split_feeds %}
-      Still using them: {% for f in split_feeds %}<a href="/admin/feeds#card-{{ f.id }}" style="color:inherit;text-decoration:underline">{{ f.name }}</a>{{ ', ' if not loop.last }}{% endfor %}.
-      On the Feeds page, click <strong>Switch to one mixed playlist</strong> on each, then click Add to Channels DVR in each section you use.
-      {% endif %}
-      {% if main_gracenote_in_use %}
-      Channels DVR is still fetching <code>/m3u/gracenote</code> or another main <code>/gracenote</code> playlist. Replace that pair of sources with one mixed playlist.
-      {% endif %}
-      <a href="https://github.com/kineticman/FastChannels/blob/main/docs/gracenote-mixed-guide.md" target="_blank" rel="noopener noreferrer" style="color:var(--warning-soft);font-weight:600">Why, and how to prepare ↗</a>
+      <strong>⚠ Channels DVR still has {{ 'a source' if old_gracenote_playlists|length == 1 else 'sources' }} you no longer need.</strong>
+      Gracenote channels are now in the same playlist as the rest, but it still reads
+      {% for row in old_gracenote_playlists %}<code>{{ row.path }}</code>{{ ', ' if not loop.last }}{% endfor %}.
+      Click Add to Channels DVR on that feed's card on the <a href="/admin/feeds" style="color:inherit;text-decoration:underline">Feeds page</a> and it offers to remove the old source. If you added the playlist by hand, delete that source in Channels DVR.
+      <a href="https://github.com/kineticman/FastChannels/blob/main/docs/gracenote-mixed-guide.md" target="_blank" rel="noopener noreferrer" style="color:var(--warning-soft);font-weight:600">What changed ↗</a>
     </div>
     {% endif %}
     {% if server_country and server_country != 'US' %}

@@ -1970,9 +1970,8 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
     those artifacts — the on-request path — with no idle check or sweep.
     """
     started_at = time.monotonic()
-    from app.generators.m3u import generate_gracenote_m3u, generate_m3u, generate_native_m3u, generate_mixed_m3u, generate_combined_ah4c_m3u, generate_combined_m3u, generate_prismcast_m3u, generate_capture_m3u, generate_charon_m3u, generate_fc_player_m3u, feed_number_kwargs, feed_to_query_filters, _MASTER_GRACENOTE_START
-    from app import fc_player_bridge as _fc_player_bridge
-    from app import capture as _capture
+    from app.generators.m3u import feed_to_query_filters
+    from app.generators.playlists import BridgeMethods, playlist_builders, playlist_key
     from app.generators.xmltv import feed_xml_artifact_key, write_xmltv
 
     for attempt in range(2):
@@ -1990,325 +1989,29 @@ def _refresh_xml_artifacts(only_keys: set[str] | None = None) -> None:
         xml_artifacts: list[tuple[str, Callable]] = [
             ('master', lambda fp: write_xmltv(fp, {}, base_url=base_url)),
         ]
-        # Method-specific artifacts only exist while their bridge method and the
-        # global Bridge policy are both enabled.
-        prismcast_url = (_settings.effective_prismcast_url() or '').strip().rstrip('/')
-        prismcast_inner = (_settings.effective_prismcast_inner_url() or base_url).strip().rstrip('/')
-        prismcast_ready = _settings.prismcast_capture_configured()
-        fc_player_ready = _fc_player_bridge.hdmi_bridge_active(_settings)
-        ah4c_url = ((_settings.effective_fc_player_bridge_ah4c_url() or '').strip().rstrip('/')
-                    if _fc_player_bridge.ah4c_bridge_active(_settings) else '')
-        # ADBTuner: the playlist it polls exists as soon as the method is on (Set up
-        # needs it to create the list); the DVR playlists also need that list's id.
-        adbtuner_source_ready = bool(_settings.bridge_enabled and _settings.fc_player_bridge_enabled
-                                     and _settings.effective_adbtuner_url())
-        adbtuner_url = (_settings.effective_adbtuner_url() or ''
-                        if _fc_player_bridge.adbtuner_bridge_active(_settings) else '')
-        adbtuner_kw = {'adbtuner_base_url': adbtuner_url, 'adbtuner_list_id': _settings.adbtuner_list_id}
-        # Built-in capture add-on: installed, switched on, and Bridge mode on.
-        capture_ready = bool(_settings.bridge_enabled) and _capture.is_active()
-        # Charon (a Windows Chrome capture server): enabled, has a URL, Bridge mode on.
-        charon_ready = _settings.charon_capture_configured()
-        m3u_artifacts: list[tuple[str, Callable]] = [
-            ('master-m3u', lambda fp: fp.write(generate_m3u({}, base_url=base_url))),
-            # EXPERIMENTAL: mixed Gracenote/XMLTV single-source playlist — see
-            # generate_mixed_m3u docstring.
-            ('master-mixed-m3u', lambda fp: fp.write(generate_mixed_m3u({}, base_url=base_url))),
-        ]
-        if prismcast_ready:
-            m3u_artifacts.append((
-                'master-prismcast-m3u',
-                lambda fp: fp.write(generate_prismcast_m3u(
-                    {}, base_url=base_url, prismcast_url=prismcast_url, inner_base_url=prismcast_inner)),
-            ))
-        if fc_player_ready:
-            m3u_artifacts.append((
-                'master-fc-player-m3u',
-                lambda fp: fp.write(generate_fc_player_m3u({}, base_url=base_url)),
-            ))
-        if capture_ready:
-            m3u_artifacts.append((
-                'master-capture-m3u',
-                lambda fp: fp.write(generate_capture_m3u({}, base_url=base_url)),
-            ))
-        if charon_ready:
-            m3u_artifacts.append((
-                'master-charon-m3u',
-                lambda fp: fp.write(generate_charon_m3u({}, base_url=base_url)),
-            ))
-        if adbtuner_source_ready:
-            m3u_artifacts.append((
-                'master-fc-player-adbtuner-source-m3u',
-                lambda fp: fp.write(generate_fc_player_m3u({}, base_url=base_url, gracenote=None,
-                                                       with_drm_matches=True)),
-            ))
-        if ah4c_url:
-            m3u_artifacts.append((
-                'master-fc-player-ah4c-m3u',
-                lambda fp: fp.write(generate_fc_player_m3u({}, base_url=base_url, ah4c_base_url=ah4c_url)),
-            ))
-        # namespace_start without a feed numbers from the master Gracenote rows.
-        default_gn_start = _MASTER_GRACENOTE_START
-        m3u_artifacts.append((
-            'master-gracenote-m3u',
-            lambda fp: fp.write(generate_gracenote_m3u({}, base_url=base_url, namespace_start=default_gn_start)),
-        ))
-        if prismcast_ready:
-            m3u_artifacts.append((
-                'master-prismcast-gracenote-m3u',
-                lambda fp: fp.write(generate_prismcast_m3u(
-                    {}, base_url=base_url, prismcast_url=prismcast_url, inner_base_url=prismcast_inner,
-                    namespace_start=default_gn_start, gracenote=True)),
-            ))
-        if fc_player_ready:
-            m3u_artifacts.append((
-                'master-fc-player-gracenote-m3u',
-                lambda fp: fp.write(generate_fc_player_m3u(
-                    {}, base_url=base_url, namespace_start=default_gn_start, gracenote=True)),
-            ))
-        if capture_ready:
-            m3u_artifacts.append((
-                'master-capture-gracenote-m3u',
-                lambda fp: fp.write(generate_capture_m3u(
-                    {}, base_url=base_url, namespace_start=default_gn_start, gracenote=True)),
-            ))
-        if charon_ready:
-            m3u_artifacts.append((
-                'master-charon-gracenote-m3u',
-                lambda fp: fp.write(generate_charon_m3u(
-                    {}, base_url=base_url, namespace_start=default_gn_start, gracenote=True)),
-            ))
-        if ah4c_url:
-            m3u_artifacts.append((
-                'master-fc-player-ah4c-gracenote-m3u',
-                lambda fp: fp.write(generate_fc_player_m3u(
-                    {}, base_url=base_url, namespace_start=default_gn_start, gracenote=True, ah4c_base_url=ah4c_url)),
-            ))
+        # A bridge method's playlists only exist while the method and Bridge
+        # mode are both on.
+        methods = BridgeMethods.read(_settings, base_url)
+        m3u_artifacts: list[tuple[str, Callable]] = []
+
+        def _add_playlists(feed):
+            for variant, build in playlist_builders(feed, base_url, methods).items():
+                m3u_artifacts.append((playlist_key(variant, feed.slug if feed else None),
+                                      lambda fp, build=build: fp.write(build())))
+
+        _add_playlists(None)
         default_uses_master = False
         for feed in Feed.query.filter_by(is_enabled=True).order_by(Feed.slug).all():
-            filters = feed_to_query_filters(feed.filters or {})
+            _add_playlists(feed)
             xml_key = feed_xml_artifact_key(feed)
             if xml_key == 'master':
                 default_uses_master = True
-            else:
-                xml_artifacts.append((
-                    xml_key,
-                    lambda fp, filters=filters, feed_name=feed.name: write_xmltv(
-                        fp,
-                        filters,
-                        base_url=base_url,
-                        feed_name=feed_name,
-                    ),
-                ))
-            if _settings.native_output_enabled:
-                xml_artifacts.append((
-                    f'feed-{feed.slug}-native',
-                    lambda fp, filters=filters, feed_name=feed.name: write_xmltv(
-                        fp,
-                        filters,
-                        base_url=base_url,
-                        feed_name=feed_name,
-                        native=True,
-                    ),
-                ))
-            std_kw = feed_number_kwargs(feed)
-            m3u_artifacts.append((
-                f'feed-{feed.slug}-m3u',
-                lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                    generate_m3u(filters, base_url=base_url, **std_kw)
-                ),
+                continue
+            xml_artifacts.append((
+                xml_key,
+                lambda fp, filters=feed_to_query_filters(feed.filters or {}), feed_name=feed.name: write_xmltv(
+                    fp, filters, base_url=base_url, feed_name=feed_name),
             ))
-            # The native playlist carries all channels (incl. Gracenote-mapped ones
-            # Plex ignores) and is description-stripped: Threadfin's M3U parser bleeds
-            # the long, comma-bearing channel blurb into the channel name. The blurb is
-            # a channel-level attribute only — program data still rides in the EPG XML —
-            # so stripping it is lossless for guides and makes the native M3U import
-            # cleanly into Threadfin/Plex and other bridges.
-            if _settings.native_output_enabled:
-                m3u_artifacts.append((
-                    f'feed-{feed.slug}-native-m3u',
-                    lambda fp, filters=filters, std_kw=std_kw, slug=feed.slug: fp.write(
-                        generate_native_m3u(filters, base_url=base_url, include_description=False,
-                                            epg_url=f'{base_url}/feeds/{slug}/native/epg.xml', **std_kw)
-                    ),
-                ))
-            # EXPERIMENTAL: mixed Gracenote/XMLTV single-source playlist, pairs with
-            # this feed's regular /epg.xml — see generate_mixed_m3u docstring.
-            m3u_artifacts.append((
-                f'feed-{feed.slug}-mixed-m3u',
-                lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                    generate_mixed_m3u(filters, base_url=base_url, **std_kw)
-                ),
-            ))
-            if prismcast_ready:
-                m3u_artifacts.append((
-                    f'feed-{feed.slug}-prismcast-m3u',
-                    lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                        generate_prismcast_m3u(
-                            filters, base_url=base_url, prismcast_url=prismcast_url,
-                            inner_base_url=prismcast_inner, **std_kw)
-                    ),
-                ))
-            if fc_player_ready:
-                m3u_artifacts.append((
-                    f'feed-{feed.slug}-fc-player-m3u',
-                    lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                        generate_fc_player_m3u(filters, base_url=base_url, **std_kw)
-                    ),
-                ))
-            if capture_ready:
-                m3u_artifacts.append((
-                    f'feed-{feed.slug}-capture-m3u',
-                    lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                        generate_capture_m3u(filters, base_url=base_url, **std_kw)
-                    ),
-                ))
-            if charon_ready:
-                m3u_artifacts.append((
-                    f'feed-{feed.slug}-charon-m3u',
-                    lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                        generate_charon_m3u(filters, base_url=base_url, **std_kw)
-                    ),
-                ))
-            if ah4c_url:
-                m3u_artifacts.append((
-                    f'feed-{feed.slug}-fc-player-ah4c-m3u',
-                    lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                        generate_fc_player_m3u(filters, base_url=base_url, ah4c_base_url=ah4c_url, **std_kw)
-                    ),
-                ))
-            if adbtuner_url:
-                m3u_artifacts.append((
-                    f'feed-{feed.slug}-fc-player-adbtuner-m3u',
-                    lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                        generate_fc_player_m3u(filters, base_url=base_url, **adbtuner_kw, **std_kw)
-                    ),
-                ))
-            # Mixed guide mode: one bridge playlist per method instead of a
-            # standard + Gracenote pair (see generate_mixed_m3u).
-            if (feed.guide_mode or 'split') == 'mixed':
-                if prismcast_ready:
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-prismcast-mixed-m3u',
-                        lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                            generate_prismcast_m3u(
-                                filters, base_url=base_url, prismcast_url=prismcast_url,
-                                inner_base_url=prismcast_inner, gracenote=None, **std_kw)
-                        ),
-                    ))
-                if fc_player_ready:
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-fc-player-mixed-m3u',
-                        lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                            generate_fc_player_m3u(filters, base_url=base_url, gracenote=None, **std_kw)
-                        ),
-                    ))
-                if ah4c_url:
-                    # Whole feed in one playlist — see generate_combined_ah4c_m3u.
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-combined-ah4c-m3u',
-                        lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                            generate_combined_ah4c_m3u(filters, base_url=base_url, **std_kw)
-                        ),
-                    ))
-                if capture_ready:
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-capture-mixed-m3u',
-                        lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                            generate_capture_m3u(filters, base_url=base_url, gracenote=None, **std_kw)
-                        ),
-                    ))
-                    # Whole feed in one playlist, DRM channels via capture.
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-combined-capture-m3u',
-                        lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                            generate_combined_m3u(filters, base_url=base_url, via='capture', **std_kw)
-                        ),
-                    ))
-                if charon_ready:
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-charon-mixed-m3u',
-                        lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                            generate_charon_m3u(filters, base_url=base_url, gracenote=None, **std_kw)
-                        ),
-                    ))
-                    # Whole feed in one playlist, DRM channels via Charon.
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-combined-charon-m3u',
-                        lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                            generate_combined_m3u(filters, base_url=base_url, via='charon', **std_kw)
-                        ),
-                    ))
-                if ah4c_url:
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-fc-player-ah4c-mixed-m3u',
-                        lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                            generate_fc_player_m3u(filters, base_url=base_url, gracenote=None,
-                                                   ah4c_base_url=ah4c_url, **std_kw)
-                        ),
-                    ))
-                if adbtuner_url:
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-fc-player-adbtuner-mixed-m3u',
-                        lambda fp, filters=filters, std_kw=std_kw: fp.write(
-                            generate_fc_player_m3u(filters, base_url=base_url, gracenote=None,
-                                                   **adbtuner_kw, **std_kw)
-                        ),
-                    ))
-            # Gracenote halves only exist for split guide mode: a mixed-mode feed's
-            # DVR sources use the mixed playlists, so building these is wasted work.
-            if (feed.guide_mode or 'split') != 'mixed':
-                gn_kw = feed_number_kwargs(feed)
-                m3u_artifacts.append((
-                    f'feed-{feed.slug}-gracenote-m3u',
-                    lambda fp, filters=filters, gn_kw=gn_kw: fp.write(
-                        generate_gracenote_m3u(filters, base_url=base_url, **gn_kw)
-                    ),
-                ))
-                if prismcast_ready:
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-prismcast-gracenote-m3u',
-                        lambda fp, filters=filters, gn_kw=gn_kw: fp.write(
-                            generate_prismcast_m3u(
-                                filters, base_url=base_url, prismcast_url=prismcast_url,
-                                inner_base_url=prismcast_inner, gracenote=True, **gn_kw)
-                        ),
-                    ))
-                if fc_player_ready:
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-fc-player-gracenote-m3u',
-                        lambda fp, filters=filters, gn_kw=gn_kw: fp.write(
-                            generate_fc_player_m3u(filters, base_url=base_url, gracenote=True, **gn_kw)
-                        ),
-                    ))
-                if capture_ready:
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-capture-gracenote-m3u',
-                        lambda fp, filters=filters, gn_kw=gn_kw: fp.write(
-                            generate_capture_m3u(filters, base_url=base_url, gracenote=True, **gn_kw)
-                        ),
-                    ))
-                if charon_ready:
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-charon-gracenote-m3u',
-                        lambda fp, filters=filters, gn_kw=gn_kw: fp.write(
-                            generate_charon_m3u(filters, base_url=base_url, gracenote=True, **gn_kw)
-                        ),
-                    ))
-                if ah4c_url:
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-fc-player-ah4c-gracenote-m3u',
-                        lambda fp, filters=filters, gn_kw=gn_kw: fp.write(
-                            generate_fc_player_m3u(filters, base_url=base_url, gracenote=True, ah4c_base_url=ah4c_url, **gn_kw)
-                        ),
-                    ))
-                if adbtuner_url:
-                    m3u_artifacts.append((
-                        f'feed-{feed.slug}-fc-player-adbtuner-gracenote-m3u',
-                        lambda fp, filters=filters, gn_kw=gn_kw: fp.write(
-                            generate_fc_player_m3u(filters, base_url=base_url, gracenote=True, **adbtuner_kw, **gn_kw)
-                        ),
-                    ))
 
         # Every key the routes can serve right now, idle or not.
         live_keys = {k for k, _w in xml_artifacts} | {k for k, _w in m3u_artifacts}

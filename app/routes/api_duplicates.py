@@ -144,8 +144,7 @@ def channel_feed_membership(channel_id):
         feed_channel_number = None
         if status != 'absent':
             q_filters = feed_to_query_filters(filters)
-            std_channels = _selected_channel_stubs(q_filters, gracenote=False)
-            chnum_map, _ = _resolve_chnum_map(std_channels, **feed_number_kwargs(feed))
+            chnum_map = _resolve_chnum_map(_selected_channel_stubs(q_filters), **feed_number_kwargs(feed))
             feed_channel_number = chnum_map.get(channel_id)
         result.append({
             'feed_id': feed.id,

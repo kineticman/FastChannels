@@ -1,6 +1,5 @@
 """Request-scoped UI preferences. Never use these to filter generated outputs."""
 
-import time
 from functools import wraps
 
 from flask import g
@@ -75,13 +74,6 @@ def drm_in_use() -> bool:
 
 
 @_per_request
-def native_in_use() -> bool:
-    from .xml_cache import native_output_activity
-    last_requested = native_output_activity()['last_requested_at']
-    return last_requested is not None and last_requested >= time.time() - 30 * 86400
-
-
-@_per_request
 def ui_context() -> dict:
     lite = lite_active()
     return {
@@ -89,5 +81,4 @@ def ui_context() -> dict:
         'show_bridge': not lite or bridge_in_use(),
         'show_tve': not lite or tve_in_use(),
         'show_drm': not lite or drm_in_use(),
-        'show_native': not lite or native_in_use(),
     }

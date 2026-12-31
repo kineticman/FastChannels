@@ -7,23 +7,18 @@ import requests as _req
 logger = logging.getLogger(__name__)
 
 from flask import Blueprint, jsonify, request
-from types import SimpleNamespace
-from sqlalchemy import or_
 from ..extensions import db
 from ..models import Source, Channel, AppSettings, Feed
 from ..scrapers import registry
 from ..scrapers.base import missing_audit_config
+from ..generators.m3u import feed_to_query_filters
 from ..url import public_base_url
 from .tasks import (
     held_auto_disable_reason,
     hold_auto_disable,
     trigger_xml_refresh,
 )
-from ..xml_cache import (
-    get_artifact,
-    get_xml_artifact,
-    note_artifact_request,
-)
+from ..xml_cache import note_artifact_request, write_artifact, write_xml_artifact
 from .admin import _feed_split_counts
 
 dvr_bp = Blueprint('api_dvr', __name__)
@@ -49,7 +44,7 @@ def _dvr_get_source(dvr_url: str, name: str, timeout: int = 15) -> dict:
 
 
 def _dvr_put_source(dvr_url: str, name: str, dvr_type: str, url: str, xmltv_url: str = '',
-                    *, mixed: bool = False, timeout: int = 30):
+                    *, timeout: int = 30):
     """Create or update a custom M3U source.
 
     PUT replaces the source's whole settings object, so start from what the
@@ -57,11 +52,12 @@ def _dvr_put_source(dvr_url: str, name: str, dvr_type: str, url: str, xmltv_url:
     start number, logo preference) would otherwise be wiped on every re-push.
     An existing source is then told to re-read its playlist.
 
-    mixed=True sets guide_preference='gracenote' ("Use Gracenote IDs from
-    playlist when present"), which is what lets one source carry both
-    tvc-guide-stationid and XMLTV-mapped channels. A source created before
-    Channels DVR 2026.08.14 has no guide_preference and is treated as XMLTV
-    only, so it has to be sent explicitly.
+    guide_preference='gracenote' ("Use Gracenote IDs from playlist when
+    present") is what guides a channel from Gracenote when it has an ID and
+    from our XMLTV when it doesn't. A source without one is treated as XMLTV
+    only, so it has to be sent explicitly. A source already on a playlist that
+    carries both keeps the preference it has: someone who prefers our guide
+    for every channel sets it in Channels DVR.
     """
     existing = _dvr_get_source(dvr_url, name, timeout=timeout)
     payload = dict(existing)
@@ -74,7 +70,9 @@ def _dvr_put_source(dvr_url: str, name: str, dvr_type: str, url: str, xmltv_url:
     else:
         payload.pop('xmltv_url', None)
         payload.pop('xmltv_refresh', None)
-    if mixed:
+    old_url = (existing.get('url') or '').split('?', 1)[0].rstrip('/')
+    if not (existing.get('guide_preference')
+            and (old_url.endswith('/mixed') or '/m3u/combined/' in old_url)):
         payload['guide_preference'] = 'gracenote'
     source_url = f"{dvr_url}/providers/m3u/sources/{_dvr_source_key(name)}"
     resp = _req.put(source_url, json=payload, timeout=timeout, verify=False)
@@ -102,15 +100,15 @@ def _parse_dvr_version(version: str) -> tuple[int, ...] | None:
 
 
 def _mixed_guide_unsupported(dvr_url: str):
-    """A 409 the user can override if this Channels DVR may not support a
-    mixed-guide source, else None. A server without the feature accepts the
+    """A 409 the user can override if this Channels DVR may not support
+    guiding one source from both Gracenote and XMLTV, else None. A server without the feature accepts the
     push but ignores the Gracenote IDs, leaving those channels with no guide
     and no error anywhere.
 
     Read from /status: a version older than _MIXED_GUIDE_MIN_DVR_VERSION
     doesn't have the feature. (Stable builds have carried it since the fall,
-    so the release track no longer matters.) The request can carry confirm_mixed=true to push anyway. If /status can't
-    be fetched or has an unfamiliar version string, carry on and let the push
+    so the release track no longer matters.) The request can carry
+    confirm_mixed=true to push anyway. If /status can't be fetched or has an unfamiliar version string, carry on and let the push
     itself report any connection problem.
     """
     if (request.get_json(silent=True) or {}).get('confirm_mixed'):
@@ -126,7 +124,7 @@ def _mixed_guide_unsupported(dvr_url: str):
     if parsed is None:
         return None
     if parsed < _MIXED_GUIDE_MIN_DVR_VERSION:
-        error = (f'Channels DVR {version} is too old for mixed guide mode, which needs '
+        error = (f'Channels DVR {version} is too old: FastChannels needs '
                  '2026.08.25 or newer. Gracenote channels in this feed would show no guide. '
                  'Update Channels DVR first.')
     else:
@@ -140,9 +138,9 @@ def _mixed_guide_unsupported(dvr_url: str):
 
 
 def _feed_gracenote_source_names(feed: Feed) -> dict[str, str]:
-    """The Gracenote-half DVR sources a split-mode push registers for a feed,
-    mapped to the playlist path each one points at. A mixed-mode push makes
-    them redundant (their channels now ride in the main source)."""
+    """The separate Gracenote DVR sources a push registered for a feed before
+    6.6.0, mapped to the playlist path each one points at. Their channels now
+    ride in the main source."""
     base = f'/feeds/{feed.slug}/m3u'
     return {
         f'FastChannels {feed.name} Gracenote':                       f'{base}/gracenote',
@@ -185,7 +183,7 @@ _COMBINED_PUSHES = (
 
 
 def _feed_combined_ah4c_redundant_sources(feed: Feed) -> dict[str, tuple[str, ...]]:
-    """DVR sources the single ah4c playlist (generate_combined_ah4c_m3u) makes
+    """DVR sources the single ah4c playlist (generate_combined_m3u) makes
     redundant, mapped to the playlist paths each may point at: the feed's
     Gracenote halves plus its separate ah4c bridge source."""
     base = f'/feeds/{feed.slug}/m3u'
@@ -217,757 +215,6 @@ def _stale_sources(dvr_url: str, candidates: dict) -> list[str]:
     return stale
 
 
-def _stale_gracenote_source(dvr_url: str, feed: Feed, name: str) -> list[str]:
-    """[name] if that split-mode Gracenote source is still registered in the
-    DVR after a mixed push, else []. Best-effort: the push already succeeded."""
-    try:
-        path = _feed_gracenote_source_names(feed)[name]
-        return [name] if _dvr_source_points_at(dvr_url, name, path) else []
-    except Exception:
-        logger.warning('[dvr] could not check for leftover source %r', name, exc_info=True)
-        return []
-
-
-def _ensure_feed_dvr_artifacts(feed: Feed, base_url: str, *, has_gracenote: bool,
-                               prismcast: bool = False, fc_player: bool = False,
-                               capture: bool = False, ah4c_url: str | None = None,
-                               force_refresh: bool = False, mixed: bool = False) -> None:
-    """Ensure feed artifacts exist before handing URLs to Channels DVR.
-
-    Normal output serving is allowed to keep stale M3U files on disk while the
-    async refresh job catches up. A DVR import is a user-triggered snapshot, so
-    force_refresh rebuilds this feed synchronously to reflect recent channel
-    enable/disable edits before Channels DVR fetches the URL.
-    """
-    from ..generators.xmltv import feed_xml_artifact_key
-    xml_key = feed_xml_artifact_key(feed)
-    if prismcast:
-        std_key = f'feed-{feed.slug}-prismcast-m3u'
-        gn_key  = f'feed-{feed.slug}-prismcast-gracenote-m3u'
-    elif capture:
-        std_key = f'feed-{feed.slug}-capture-m3u'
-        gn_key  = f'feed-{feed.slug}-capture-gracenote-m3u'
-    elif fc_player:
-        std_key = f'feed-{feed.slug}-fc-player-m3u'
-        gn_key  = f'feed-{feed.slug}-fc-player-gracenote-m3u'
-    else:
-        std_key = f'feed-{feed.slug}-m3u'
-        gn_key  = f'feed-{feed.slug}-gracenote-m3u'
-
-    # Channels DVR is about to fetch these, so count that as a request now:
-    # refresh passes skip idle artifacts, and _ready below waits on them. Once
-    # noted they're no longer idle, so an idle one's out-of-date file would be
-    # served as-is — rebuild this feed now instead.
-    idle = [note_artifact_request(key) for key in (xml_key, std_key, gn_key)]
-    if any(idle):
-        force_refresh = True
-
-    if force_refresh:
-        from ..generators.m3u import (
-            generate_gracenote_m3u,
-            generate_m3u,
-            generate_prismcast_m3u,
-            generate_capture_m3u,
-            generate_fc_player_m3u,
-            feed_number_kwargs,
-            feed_to_query_filters,
-        )
-        from ..generators.xmltv import write_xmltv
-        from ..xml_cache import write_artifact, write_xml_artifact
-
-        filters = feed_to_query_filters(feed.filters or {})
-        std_kw = gn_kw = feed_number_kwargs(feed)
-
-        write_xml_artifact(
-            xml_key,
-            lambda fp: write_xmltv(fp, {} if xml_key == 'master' else filters,
-                                   base_url=base_url, feed_name=None if xml_key == 'master' else feed.name),
-        )
-
-        if mixed:
-            # Mixed guide mode: one playlist per output instead of a std/Gracenote pair.
-            from ..generators.m3u import generate_mixed_m3u
-            if prismcast:
-                settings = AppSettings.get()
-                prismcast_url = (settings.effective_prismcast_url() or '').strip().rstrip('/') if settings.prismcast_capture_configured() else ''
-                prismcast_inner = (settings.effective_prismcast_inner_url() or base_url).strip().rstrip('/')
-                key, writer = f'feed-{feed.slug}-prismcast-mixed-m3u', lambda fp: fp.write(generate_prismcast_m3u(
-                    filters, base_url=base_url, prismcast_url=prismcast_url,
-                    inner_base_url=prismcast_inner, gracenote=None, **std_kw))
-            elif capture:
-                key, writer = f'feed-{feed.slug}-capture-mixed-m3u', lambda fp: fp.write(generate_capture_m3u(
-                    filters, base_url=base_url, gracenote=None, **std_kw))
-            elif fc_player and ah4c_url:
-                key, writer = f'feed-{feed.slug}-fc-player-ah4c-mixed-m3u', lambda fp: fp.write(generate_fc_player_m3u(
-                    filters, base_url=base_url, ah4c_base_url=ah4c_url, gracenote=None, **std_kw))
-            elif fc_player:
-                key, writer = f'feed-{feed.slug}-fc-player-mixed-m3u', lambda fp: fp.write(generate_fc_player_m3u(
-                    filters, base_url=base_url, gracenote=None, **std_kw))
-            else:
-                key, writer = f'feed-{feed.slug}-mixed-m3u', lambda fp: fp.write(generate_mixed_m3u(
-                    filters, base_url=base_url, **std_kw))
-            write_artifact(key, writer, ext='m3u')
-            return
-
-        if prismcast:
-            settings = AppSettings.get()
-            prismcast_url = (settings.effective_prismcast_url() or '').strip().rstrip('/') if settings.prismcast_capture_configured() else ''
-            prismcast_inner = (settings.effective_prismcast_inner_url() or base_url).strip().rstrip('/')
-            write_artifact(
-                std_key,
-                lambda fp: fp.write(generate_prismcast_m3u(
-                    filters,
-                    base_url=base_url,
-                    prismcast_url=prismcast_url,
-                    inner_base_url=prismcast_inner,
-                    **std_kw,
-                )),
-                ext='m3u',
-            )
-            if has_gracenote:
-                write_artifact(
-                    gn_key,
-                    lambda fp: fp.write(generate_prismcast_m3u(
-                        filters,
-                        base_url=base_url,
-                        prismcast_url=prismcast_url,
-                        inner_base_url=prismcast_inner,
-                        gracenote=True,
-                        **gn_kw,
-                    )),
-                    ext='m3u',
-                )
-        elif capture:
-            write_artifact(
-                std_key,
-                lambda fp: fp.write(generate_capture_m3u(filters, base_url=base_url, **std_kw)),
-                ext='m3u',
-            )
-            if has_gracenote:
-                write_artifact(
-                    gn_key,
-                    lambda fp: fp.write(generate_capture_m3u(filters, base_url=base_url, gracenote=True, **gn_kw)),
-                    ext='m3u',
-                )
-        elif fc_player:
-            write_artifact(
-                std_key,
-                lambda fp: fp.write(generate_fc_player_m3u(filters, base_url=base_url, **std_kw)),
-                ext='m3u',
-            )
-            if has_gracenote:
-                write_artifact(
-                    gn_key,
-                    lambda fp: fp.write(generate_fc_player_m3u(
-                        filters,
-                        base_url=base_url,
-                        gracenote=True,
-                        **gn_kw,
-                    )),
-                    ext='m3u',
-                )
-            if ah4c_url:
-                write_artifact(
-                    f'feed-{feed.slug}-fc-player-ah4c-m3u',
-                    lambda fp: fp.write(generate_fc_player_m3u(
-                        filters, base_url=base_url, ah4c_base_url=ah4c_url, **std_kw,
-                    )),
-                    ext='m3u',
-                )
-                if has_gracenote:
-                    write_artifact(
-                        f'feed-{feed.slug}-fc-player-ah4c-gracenote-m3u',
-                        lambda fp: fp.write(generate_fc_player_m3u(
-                            filters, base_url=base_url, ah4c_base_url=ah4c_url, gracenote=True, **gn_kw,
-                        )),
-                        ext='m3u',
-                    )
-        else:
-            write_artifact(
-                std_key,
-                lambda fp: fp.write(generate_m3u(filters, base_url=base_url, **std_kw)),
-                ext='m3u',
-            )
-            if has_gracenote:
-                write_artifact(
-                    gn_key,
-                    lambda fp: fp.write(generate_gracenote_m3u(
-                        filters,
-                        base_url=base_url,
-                        **gn_kw,
-                    )),
-                    ext='m3u',
-                )
-        return
-
-    def _ready() -> bool:
-        xml_path, _ = get_xml_artifact(xml_key)
-        if get_artifact(std_key, ext='m3u') is None:
-            return False
-        if xml_path is None:
-            return False
-        if has_gracenote and get_artifact(gn_key, ext='m3u') is None:
-            return False
-        return True
-
-    if _ready():
-        return
-
-    trigger_xml_refresh()
-    deadline = _time.time() + 20
-    while _time.time() < deadline:
-        if _ready():
-            return
-        _time.sleep(0.2)
-    raise TimeoutError(f'timed out waiting for feed artifacts: {feed.slug}')
-
-
-def _channel_query_summary(query, parse_gracenote) -> tuple[int, bool]:
-    """Return count and whether any channel in the query has a valid Gracenote ID."""
-    base_query = query.order_by(None)
-    count = base_query.count()
-    if count == 0:
-        return 0, False
-
-    candidates = (
-        base_query.with_entities(Channel.gracenote_id, Channel.slug, Channel.gracenote_mode)
-        .filter(
-            or_(
-                (Channel.gracenote_id != None) & (Channel.gracenote_id != ''),
-                Channel.slug.like('%|%'),
-            )
-        )
-        .limit(256)
-        .all()
-    )
-    has_gracenote = any(
-        parse_gracenote(SimpleNamespace(
-            gracenote_id=row.gracenote_id,
-            slug=row.slug,
-            gracenote_mode=row.gracenote_mode,
-        ))
-        for row in candidates
-    )
-    return count, has_gracenote
-
-
-def _dvr_stream_format(query) -> str:
-    """Channels DVR stream format (the source 'type') for an M3U built from `query`.
-
-    Returns 'MPEG-TS' when every channel is a raw transport stream (e.g. an
-    HDHomeRun OTA tuner, stream_type='mpegts') so Channels DVR ingests it via
-    ffmpeg without the user having to flip the format by hand. Otherwise 'HLS' —
-    the correct default for FAST sources whose /play endpoint serves HLS. A
-    source carries a single type, so a mixed feed stays 'HLS' (no regression).
-    """
-    rows = query.order_by(None).with_entities(Channel.stream_type).all()
-    types = {(r[0] or 'hls').lower() for r in rows}
-    return 'MPEG-TS' if types and types <= {'mpegts'} else 'HLS'
-
-
-@dvr_bp.route('/feeds/<int:feed_id>/push-to-dvr', methods=['POST'])
-def push_feed_to_dvr(feed_id):
-    """Register this feed as custom M3U source(s) in Channels DVR.
-
-    Registers up to two sources:
-    - Gracenote source (no EPG URL): only if the feed has channels with
-      Gracenote IDs — DVR fetches its own guide data via tvc-guide-stationid.
-    - Standard source (with our EPG XML): always registered.
-    """
-    from ..generators.m3u import _build_channel_query, _parse_gracenote_id, feed_to_query_filters
-
-    feed = Feed.query.get_or_404(feed_id)
-    settings = AppSettings.get()
-
-    dvr_url = (settings.effective_channels_dvr_url() or '').strip()
-    if not dvr_url:
-        return jsonify({'error': 'Channels DVR URL is not configured in Settings.'}), 400
-
-    base = public_base_url()
-
-    # Check if this feed has any channels with Gracenote IDs using the same
-    # logic as generate_gracenote_m3u() so we don't register an empty source.
-    feed_query = _build_channel_query(feed_to_query_filters(feed.filters or {}))
-    channel_count, has_gracenote = _channel_query_summary(feed_query, _parse_gracenote_id)
-    dvr_type = _dvr_stream_format(feed_query)
-    if channel_count == 0:
-        return jsonify({'error': 'This feed has no eligible channels to add to Channels DVR.'}), 400
-
-    # standard_count = channels that go into the regular M3U (non-gracenote channels)
-    split = _feed_split_counts(feed)
-    standard_count = split['standard_count']
-
-    force = bool((request.get_json(silent=True) or {}).get('force'))
-    if channel_count > _CHANNELS_DVR_RECOMMENDED_MAX and not force:
-        return jsonify({
-            'error': f'This feed has {channel_count} channels. Channels DVR usually works best at 750 or fewer.',
-            'requires_confirm': True,
-            'channel_count': channel_count,
-            'recommended_max': _CHANNELS_DVR_RECOMMENDED_MAX,
-        }), 409
-
-    mixed = (feed.guide_mode or 'split') == 'mixed'
-    if mixed and (blocked := _mixed_guide_unsupported(dvr_url)):
-        return blocked
-    try:
-        _ensure_feed_dvr_artifacts(feed, base, has_gracenote=has_gracenote, force_refresh=True, mixed=mixed)
-    except TimeoutError:
-        return jsonify({'error': 'Timed out waiting for feed artifacts to build. Try again in a moment.'}), 503
-
-    def _put(name, url, xmltv_url='', mixed=False):
-        return _dvr_put_source(dvr_url, name, dvr_type, url, xmltv_url, mixed=mixed)
-
-    gn_name  = f"FastChannels {feed.name} Gracenote"
-    epg_name = f"FastChannels {feed.name}"
-    sources_added = []
-
-    try:
-        if mixed:
-            # One source carries both guide types (see _dvr_put_source).
-            r0 = _put(epg_name, f"{base}/feeds/{feed.slug}/m3u/mixed", f"{base}/feeds/{feed.slug}/epg.xml", mixed=True)
-            r0.raise_for_status()
-            return jsonify({'ok': True, 'sources_added': [epg_name], 'mixed': True,
-                            'stale_sources': _stale_gracenote_source(dvr_url, feed, gn_name)})
-
-        if has_gracenote:
-            r1 = _put(gn_name, f"{base}/feeds/{feed.slug}/m3u/gracenote")
-            r1.raise_for_status()
-            sources_added.append(gn_name)
-
-        if standard_count > 0:
-            r2 = _put(epg_name, f"{base}/feeds/{feed.slug}/m3u", f"{base}/feeds/{feed.slug}/epg.xml")
-            r2.raise_for_status()
-            sources_added.append(epg_name)
-    except _req.exceptions.ConnectionError:
-        return jsonify({'error': f'Could not connect to Channels DVR at {dvr_url}'}), 502
-    except _req.exceptions.Timeout:
-        return jsonify({'error': 'Channels DVR timed out.'}), 504
-    except _req.exceptions.HTTPError as exc:
-        resp = exc.response
-        return jsonify({'error': f'DVR {resp.status_code}: {resp.text[:300]}'}), 502
-
-    return jsonify({'ok': True, 'sources_added': sources_added})
-
-
-@dvr_bp.route('/feeds/<int:feed_id>/push-native-to-dvr', methods=['POST'])
-def push_feed_native_to_dvr(feed_id):
-    """Register this feed's native (scraped-only) output as one custom M3U
-    source in Channels DVR: every standard channel on our own XMLTV, Gracenote
-    assignments ignored. Named "... Native" so it sits alongside the regular
-    push rather than overwriting it — it carries the same channels, so it is an
-    alternative to that source, not an addition.
-    """
-    from ..generators.m3u import (
-        _build_channel_query, feed_to_query_filters, feed_number_kwargs, generate_native_m3u,
-    )
-    from ..generators.xmltv import write_xmltv
-    from ..xml_cache import write_artifact, write_xml_artifact
-
-    feed = Feed.query.get_or_404(feed_id)
-    if not AppSettings.get().native_output_enabled:
-        return jsonify({'error': 'Native feed output is disabled in Settings.'}), 409
-    dvr_url = (AppSettings.get().effective_channels_dvr_url() or '').strip()
-    if not dvr_url:
-        return jsonify({'error': 'Channels DVR URL is not configured in Settings.'}), 400
-
-    base = public_base_url()
-    filters = feed_to_query_filters(feed.filters or {})
-    feed_query = _build_channel_query(filters)
-    channel_count = feed_query.order_by(None).count()
-    dvr_type = _dvr_stream_format(feed_query)
-    if channel_count == 0:
-        return jsonify({'error': 'This feed has no eligible channels to add to Channels DVR.'}), 400
-
-    force = bool((request.get_json(silent=True) or {}).get('force'))
-    if channel_count > _CHANNELS_DVR_RECOMMENDED_MAX and not force:
-        return jsonify({
-            'error': f'This feed has {channel_count} channels. Channels DVR usually works best at 750 or fewer.',
-            'requires_confirm': True,
-            'channel_count': channel_count,
-            'recommended_max': _CHANNELS_DVR_RECOMMENDED_MAX,
-        }), 409
-
-    # A DVR import is a user-triggered snapshot: rebuild this feed's native
-    # artifacts now so the DVR doesn't fetch a stale (or still-warming) file.
-    std_kw = feed_number_kwargs(feed)
-    write_xml_artifact(
-        f'feed-{feed.slug}-native',
-        lambda fp: write_xmltv(fp, filters, base_url=base, feed_name=feed.name, native=True),
-    )
-    write_artifact(
-        f'feed-{feed.slug}-native-m3u',
-        lambda fp: fp.write(generate_native_m3u(filters, base_url=base, include_description=False,
-                                                epg_url=f'{base}/feeds/{feed.slug}/native/epg.xml', **std_kw)),
-        ext='m3u',
-    )
-
-    name = f"FastChannels {feed.name} Native"
-    try:
-        r = _dvr_put_source(dvr_url, name, dvr_type,
-                            f"{base}/feeds/{feed.slug}/native/m3u", f"{base}/feeds/{feed.slug}/native/epg.xml")
-        r.raise_for_status()
-    except _req.exceptions.ConnectionError:
-        return jsonify({'error': f'Could not connect to Channels DVR at {dvr_url}'}), 502
-    except _req.exceptions.Timeout:
-        return jsonify({'error': 'Channels DVR timed out.'}), 504
-    except _req.exceptions.HTTPError as exc:
-        resp = exc.response
-        return jsonify({'error': f'DVR {resp.status_code}: {resp.text[:300]}'}), 502
-
-    return jsonify({'ok': True, 'sources_added': [name]})
-
-
-@dvr_bp.route('/feeds/<int:feed_id>/push-prismcast-to-dvr', methods=['POST'])
-def push_feed_prismcast_to_dvr(feed_id):
-    """Register this feed's PrismCast (DRM-bridge) output as custom M3U source(s)
-    in Channels DVR.
-
-    Registers up to two sources, named distinctly from the standard push so they
-    sit alongside it rather than overwriting it (Channels DVR keys a source by its
-    alphanumeric-stripped name):
-    - "… PrismCast Gracenote" (no EPG URL): only if the feed has Gracenote channels
-      that PrismCast carries — DVR fetches guide data via tvc-guide-stationid.
-    - "… PrismCast" (with our EPG XML): the standard-guide DRM-bridge playlist.
-    """
-    from ..generators.m3u import _build_channel_query, feed_to_query_filters
-
-    feed = Feed.query.get_or_404(feed_id)
-    settings = AppSettings.get()
-
-    dvr_url = (settings.effective_channels_dvr_url() or '').strip()
-    if not dvr_url:
-        return jsonify({'error': 'Channels DVR URL is not configured in Settings.'}), 400
-    if not settings.prismcast_capture_configured():
-        return jsonify({'error': 'PrismCast bridge mode is disabled or not configured. Enable it in Bridge settings.'}), 400
-
-    base = public_base_url()
-
-    feed_query = _build_channel_query(feed_to_query_filters(feed.filters or {}))
-    dvr_type = _dvr_stream_format(feed_query)
-
-    # PrismCast partitions the same way as the standard feed; use the same counts.
-    split = _feed_split_counts(feed)
-    std_count = split.get('prismcast_count', 0)
-    gn_count  = split.get('prismcast_gracenote_count', 0)
-    has_gracenote = gn_count > 0
-    if std_count == 0 and gn_count == 0:
-        return jsonify({'error': 'This feed has no eligible PrismCast channels to add to Channels DVR.'}), 400
-
-    # Each partition registers as its own DVR source, so gate the recommended-max
-    # warning on the larger of the two.
-    mixed = (feed.guide_mode or 'split') == 'mixed'
-    if mixed and (blocked := _mixed_guide_unsupported(dvr_url)):
-        return blocked
-    largest = (std_count + gn_count) if mixed else max(std_count, gn_count)
-    force = bool((request.get_json(silent=True) or {}).get('force'))
-    if largest > _CHANNELS_DVR_RECOMMENDED_MAX and not force:
-        return jsonify({
-            'error': f'This PrismCast feed has {largest} channels in one source. Channels DVR usually works best at 750 or fewer.',
-            'requires_confirm': True,
-            'channel_count': largest,
-            'recommended_max': _CHANNELS_DVR_RECOMMENDED_MAX,
-        }), 409
-
-    try:
-        _ensure_feed_dvr_artifacts(feed, base, has_gracenote=has_gracenote, prismcast=True, force_refresh=True, mixed=mixed)
-    except TimeoutError:
-        return jsonify({'error': 'Timed out waiting for PrismCast feed artifacts to build. Try again in a moment.'}), 503
-
-    def _put(name, url, xmltv_url='', mixed=False):
-        return _dvr_put_source(dvr_url, name, dvr_type, url, xmltv_url, mixed=mixed)
-
-    gn_name  = f"FastChannels {feed.name} PrismCast Gracenote"
-    std_name = f"FastChannels {feed.name} PrismCast"
-    sources_added = []
-
-    try:
-        if mixed:
-            r0 = _put(std_name, f"{base}/feeds/{feed.slug}/m3u/prismcast/mixed", f"{base}/feeds/{feed.slug}/epg.xml", mixed=True)
-            r0.raise_for_status()
-            return jsonify({'ok': True, 'sources_added': [std_name], 'mixed': True,
-                            'stale_sources': _stale_gracenote_source(dvr_url, feed, gn_name)})
-
-        if has_gracenote:
-            r1 = _put(gn_name, f"{base}/feeds/{feed.slug}/m3u/prismcast/gracenote")
-            r1.raise_for_status()
-            sources_added.append(gn_name)
-
-        if std_count > 0:
-            r2 = _put(std_name, f"{base}/feeds/{feed.slug}/m3u/prismcast", f"{base}/feeds/{feed.slug}/epg.xml")
-            r2.raise_for_status()
-            sources_added.append(std_name)
-    except _req.exceptions.ConnectionError:
-        return jsonify({'error': f'Could not connect to Channels DVR at {dvr_url}'}), 502
-    except _req.exceptions.Timeout:
-        return jsonify({'error': 'Channels DVR timed out.'}), 504
-    except _req.exceptions.HTTPError as exc:
-        resp = exc.response
-        return jsonify({'error': f'DVR {resp.status_code}: {resp.text[:300]}'}), 502
-
-    return jsonify({'ok': True, 'sources_added': sources_added})
-
-
-@dvr_bp.route('/feeds/<int:feed_id>/push-fc-player-to-dvr', methods=['POST'])
-def push_feed_fc_player_to_dvr(feed_id):
-    """Register this feed's FastChannels Android Bridge Channels (FastChannels
-    Player DRM bridge) output, routed through the single fixed encoder_url, as
-    custom M3U source(s) in Channels DVR.
-
-    Registers up to two sources, named distinctly from the standard push so they
-    sit alongside it rather than overwriting it:
-    - "... Android Bridge Gracenote" (no EPG URL): only if the feed has trusted
-      bridge channels with a Gracenote ID.
-    - "... Android Bridge" (with our EPG XML): the standard-guide bridge playlist.
-
-    See push_feed_fc_player_ah4c_to_dvr for the ah4c-routed sibling — kept as a
-    separate route/button/UI section rather than folded into this one so someone
-    not using ah4c never sees it.
-    """
-    from .. import fc_player_bridge
-
-    feed = Feed.query.get_or_404(feed_id)
-    settings = AppSettings.get()
-
-    dvr_url = (settings.effective_channels_dvr_url() or '').strip()
-    if not dvr_url:
-        return jsonify({'error': 'Channels DVR URL is not configured in Settings.'}), 400
-    if not fc_player_bridge.hdmi_bridge_active(settings):
-        return jsonify({'error': 'FastChannels Player bridge mode is disabled or not configured. Enable it in Bridge settings.'}), 400
-
-    base = public_base_url()
-
-    # Every channel here plays through the HDMI encoder's capture URL (raw
-    # transport stream, e.g. Channels DVR's own capture:// stream.mpg), not
-    # through the original DRM source's own stream type — so unlike the other
-    # push-to-dvr routes, this is never derived from the channels' stream_type.
-    dvr_type = 'MPEG-TS'
-
-    split = _feed_split_counts(feed)
-    std_count = split.get('drm_bridge_count', 0)
-    gn_count  = split.get('drm_bridge_gracenote_count', 0)
-    has_gracenote = gn_count > 0
-    if std_count == 0 and gn_count == 0:
-        return jsonify({'error': 'This feed has no eligible FastChannels Android Bridge channels to add to Channels DVR.'}), 400
-
-    mixed = (feed.guide_mode or 'split') == 'mixed'
-    if mixed and (blocked := _mixed_guide_unsupported(dvr_url)):
-        return blocked
-    largest = (std_count + gn_count) if mixed else max(std_count, gn_count)
-    force = bool((request.get_json(silent=True) or {}).get('force'))
-    if largest > _CHANNELS_DVR_RECOMMENDED_MAX and not force:
-        return jsonify({
-            'error': f'This FastChannels Android Bridge feed has {largest} channels in one source. Channels DVR usually works best at 750 or fewer.',
-            'requires_confirm': True,
-            'channel_count': largest,
-            'recommended_max': _CHANNELS_DVR_RECOMMENDED_MAX,
-        }), 409
-
-    try:
-        _ensure_feed_dvr_artifacts(feed, base, has_gracenote=has_gracenote, fc_player=True, force_refresh=True, mixed=mixed)
-    except TimeoutError:
-        return jsonify({'error': 'Timed out waiting for FastChannels Android Bridge feed artifacts to build. Try again in a moment.'}), 503
-
-    def _put(name, url, xmltv_url='', mixed=False):
-        return _dvr_put_source(dvr_url, name, dvr_type, url, xmltv_url, mixed=mixed)
-
-    gn_name  = f"FastChannels {feed.name} Android Bridge Gracenote"
-    std_name = f"FastChannels {feed.name} Android Bridge"
-    sources_added = []
-
-    try:
-        if mixed:
-            r0 = _put(std_name, f"{base}/feeds/{feed.slug}/m3u/fc-player/mixed", f"{base}/feeds/{feed.slug}/epg.xml", mixed=True)
-            r0.raise_for_status()
-            return jsonify({'ok': True, 'sources_added': [std_name], 'mixed': True,
-                            'stale_sources': _stale_gracenote_source(dvr_url, feed, gn_name)})
-
-        if has_gracenote:
-            r1 = _put(gn_name, f"{base}/feeds/{feed.slug}/m3u/fc-player/gracenote")
-            r1.raise_for_status()
-            sources_added.append(gn_name)
-
-        if std_count > 0:
-            r2 = _put(std_name, f"{base}/feeds/{feed.slug}/m3u/fc-player", f"{base}/feeds/{feed.slug}/epg.xml")
-            r2.raise_for_status()
-            sources_added.append(std_name)
-    except _req.exceptions.ConnectionError:
-        return jsonify({'error': f'Could not connect to Channels DVR at {dvr_url}'}), 502
-    except _req.exceptions.Timeout:
-        return jsonify({'error': 'Channels DVR timed out.'}), 504
-    except _req.exceptions.HTTPError as exc:
-        resp = exc.response
-        return jsonify({'error': f'DVR {resp.status_code}: {resp.text[:300]}'}), 502
-
-    return jsonify({'ok': True, 'sources_added': sources_added})
-
-
-@dvr_bp.route('/feeds/<int:feed_id>/push-fc-player-ah4c-to-dvr', methods=['POST'])
-def push_feed_fc_player_ah4c_to_dvr(feed_id):
-    """ah4c-routed sibling of push_feed_fc_player_to_dvr — same channel set, same
-    EPG, but every entry points at ah4c's /play/tuner/<channel> instead of our own
-    /play/fc-player/... route. Kept as its own route/button so the two stay in
-    separate UI sections and someone not using ah4c never sees this one.
-
-    Registers up to two sources:
-    - "... Android Bridge (ah4c)" (with our EPG XML)
-    - "... Android Bridge Gracenote (ah4c)" (no EPG URL): only if the feed has
-      trusted bridge channels with a Gracenote ID.
-    """
-    from .. import fc_player_bridge
-
-    feed = Feed.query.get_or_404(feed_id)
-    settings = AppSettings.get()
-
-    dvr_url = (settings.effective_channels_dvr_url() or '').strip()
-    if not dvr_url:
-        return jsonify({'error': 'Channels DVR URL is not configured in Settings.'}), 400
-    if not fc_player_bridge.ah4c_bridge_active(settings):
-        return jsonify({'error': 'ah4c Capture is disabled or not configured. Enable it in Bridge settings.'}), 400
-    ah4c_url = (settings.effective_fc_player_bridge_ah4c_url() or '').strip()
-
-    base = public_base_url()
-    dvr_type = 'MPEG-TS'
-
-    split = _feed_split_counts(feed)
-    std_count = split.get('drm_bridge_count', 0)
-    gn_count  = split.get('drm_bridge_gracenote_count', 0)
-    has_gracenote = gn_count > 0
-    if std_count == 0 and gn_count == 0:
-        return jsonify({'error': 'This feed has no eligible FastChannels Android Bridge channels to add to Channels DVR.'}), 400
-
-    mixed = (feed.guide_mode or 'split') == 'mixed'
-    if mixed and (blocked := _mixed_guide_unsupported(dvr_url)):
-        return blocked
-    largest = (std_count + gn_count) if mixed else max(std_count, gn_count)
-    force = bool((request.get_json(silent=True) or {}).get('force'))
-    if largest > _CHANNELS_DVR_RECOMMENDED_MAX and not force:
-        return jsonify({
-            'error': f'This FastChannels Android Bridge feed has {largest} channels in one source. Channels DVR usually works best at 750 or fewer.',
-            'requires_confirm': True,
-            'channel_count': largest,
-            'recommended_max': _CHANNELS_DVR_RECOMMENDED_MAX,
-        }), 409
-
-    try:
-        _ensure_feed_dvr_artifacts(feed, base, has_gracenote=has_gracenote, fc_player=True,
-                                    ah4c_url=ah4c_url, force_refresh=True, mixed=mixed)
-    except TimeoutError:
-        return jsonify({'error': 'Timed out waiting for FastChannels Android Bridge feed artifacts to build. Try again in a moment.'}), 503
-
-    def _put(name, url, xmltv_url='', mixed=False):
-        return _dvr_put_source(dvr_url, name, dvr_type, url, xmltv_url, mixed=mixed)
-
-    ah4c_name    = f"FastChannels {feed.name} Android Bridge (ah4c)"
-    ah4c_gn_name = f"FastChannels {feed.name} Android Bridge Gracenote (ah4c)"
-    sources_added = []
-
-    try:
-        if mixed:
-            r0 = _put(ah4c_name, f"{base}/feeds/{feed.slug}/m3u/fc-player/ah4c/mixed", f"{base}/feeds/{feed.slug}/epg.xml", mixed=True)
-            r0.raise_for_status()
-            return jsonify({'ok': True, 'sources_added': [ah4c_name], 'mixed': True,
-                            'stale_sources': _stale_gracenote_source(dvr_url, feed, ah4c_gn_name)})
-
-        if std_count > 0:
-            r1 = _put(ah4c_name, f"{base}/feeds/{feed.slug}/m3u/fc-player/ah4c", f"{base}/feeds/{feed.slug}/epg.xml")
-            r1.raise_for_status()
-            sources_added.append(ah4c_name)
-
-        if has_gracenote:
-            r2 = _put(ah4c_gn_name, f"{base}/feeds/{feed.slug}/m3u/fc-player/ah4c/gracenote")
-            r2.raise_for_status()
-            sources_added.append(ah4c_gn_name)
-    except _req.exceptions.ConnectionError:
-        return jsonify({'error': f'Could not connect to Channels DVR at {dvr_url}'}), 502
-    except _req.exceptions.Timeout:
-        return jsonify({'error': 'Channels DVR timed out.'}), 504
-    except _req.exceptions.HTTPError as exc:
-        resp = exc.response
-        return jsonify({'error': f'DVR {resp.status_code}: {resp.text[:300]}'}), 502
-
-    return jsonify({'ok': True, 'sources_added': sources_added})
-
-
-@dvr_bp.route('/feeds/<int:feed_id>/push-combined-ah4c-to-dvr', methods=['POST'])
-def push_feed_combined_ah4c_to_dvr(feed_id):
-    """Register the whole feed as ONE Channels DVR source: mixed-guide standard
-    channels plus the bridge channels routed through ah4c (see
-    generate_combined_ah4c_m3u for why this is ah4c-only).
-
-    Uses the feed's main source name ("FastChannels <feed>"), so it replaces
-    the regular push in place rather than sitting beside it, and reports the
-    Gracenote / separate ah4c sources that are now redundant.
-    """
-    from .. import fc_player_bridge
-    from ..generators.m3u import (
-        combined_ah4c_channel_count, feed_number_kwargs, feed_to_query_filters,
-        generate_combined_ah4c_m3u,
-    )
-    from ..generators.xmltv import feed_xml_artifact_key, write_xmltv
-    from ..xml_cache import write_artifact, write_xml_artifact
-
-    feed = Feed.query.get_or_404(feed_id)
-    settings = AppSettings.get()
-
-    dvr_url = (settings.effective_channels_dvr_url() or '').strip()
-    if not dvr_url:
-        return jsonify({'error': 'Channels DVR URL is not configured in Settings.'}), 400
-    if not fc_player_bridge.ah4c_bridge_active(settings):
-        return jsonify({'error': 'ah4c Capture is disabled or not configured. Enable it in Bridge settings.'}), 400
-    if (feed.guide_mode or 'split') != 'mixed':
-        return jsonify({'error': 'The single playlist needs this feed in mixed guide mode. '
-                                 'Switch the feed to one mixed playlist first.'}), 409
-    if (blocked := _mixed_guide_unsupported(dvr_url)):
-        return blocked
-
-    base = public_base_url()
-    filters = feed_to_query_filters(feed.filters or {})
-    channel_count = combined_ah4c_channel_count(filters)
-    if channel_count == 0:
-        return jsonify({'error': 'This feed has no eligible channels to add to Channels DVR.'}), 400
-
-    force = bool((request.get_json(silent=True) or {}).get('force'))
-    if channel_count > _CHANNELS_DVR_RECOMMENDED_MAX and not force:
-        return jsonify({
-            'error': f'This feed has {channel_count} channels in one source. Channels DVR usually works best at 750 or fewer.',
-            'requires_confirm': True,
-            'channel_count': channel_count,
-            'recommended_max': _CHANNELS_DVR_RECOMMENDED_MAX,
-        }), 409
-
-    std_kw = feed_number_kwargs(feed)
-    xml_key = feed_xml_artifact_key(feed)
-    write_xml_artifact(
-        xml_key,
-        lambda fp: write_xmltv(fp, {} if xml_key == 'master' else filters,
-                               base_url=base, feed_name=None if xml_key == 'master' else feed.name),
-    )
-    write_artifact(
-        f'feed-{feed.slug}-combined-ah4c-m3u',
-        lambda fp: fp.write(generate_combined_ah4c_m3u(filters, base_url=base, **std_kw)),
-        ext='m3u',
-    )
-
-    name = f"FastChannels {feed.name}"
-    try:
-        # MPEG-TS: an HLS-type source rejects ah4c's transport stream, while an
-        # MPEG-TS-type one plays the HLS channels too.
-        r = _dvr_put_source(dvr_url, name, 'MPEG-TS',
-                            f"{base}/feeds/{feed.slug}/m3u/combined/ah4c",
-                            f"{base}/feeds/{feed.slug}/epg.xml", mixed=True)
-        r.raise_for_status()
-    except _req.exceptions.ConnectionError:
-        return jsonify({'error': f'Could not connect to Channels DVR at {dvr_url}'}), 502
-    except _req.exceptions.Timeout:
-        return jsonify({'error': 'Channels DVR timed out.'}), 504
-    except _req.exceptions.HTTPError as exc:
-        resp = exc.response
-        return jsonify({'error': f'DVR {resp.status_code}: {resp.text[:300]}'}), 502
-
-    return jsonify({'ok': True, 'sources_added': [name], 'mixed': True, 'channel_count': channel_count,
-                    'stale_sources': _stale_sources(dvr_url, _feed_combined_ah4c_redundant_sources(feed))})
-
-
 def _dvr_error_response(exc):
     if isinstance(exc, _req.exceptions.ConnectionError):
         return jsonify({'error': 'Could not connect to Channels DVR.'}), 502
@@ -975,6 +222,196 @@ def _dvr_error_response(exc):
         return jsonify({'error': 'Channels DVR timed out.'}), 504
     resp = exc.response
     return jsonify({'error': f'DVR {resp.status_code}: {resp.text[:300]}'}), 502
+
+
+def _too_many_channels(count: int, what: str):
+    """A 409 the user can override when one source would pass the recommended size."""
+    if count <= _CHANNELS_DVR_RECOMMENDED_MAX or (request.get_json(silent=True) or {}).get('force'):
+        return None
+    return jsonify({
+        'error': f'{what} has {count} channels in one source. Channels DVR usually works best at 750 or fewer.',
+        'requires_confirm': True,
+        'channel_count': count,
+        'recommended_max': _CHANNELS_DVR_RECOMMENDED_MAX,
+    }), 409
+
+
+# Feed playlist (app/generators/playlists.py) -> what its Channels DVR source is
+# called after "FastChannels <feed>", and the URL it's registered with. The /mixed
+# form is an alias since 6.6.0, kept because it is what existing sources point at
+# and the only one older versions put every channel in.
+_DVR_SOURCES = {
+    '':               ('', '/mixed'),
+    'prismcast':      (' PrismCast', '/prismcast/mixed'),
+    'fc-player':      (' Android Bridge', '/fc-player/mixed'),
+    'fc-player-ah4c': (' Android Bridge (ah4c)', '/fc-player/ah4c/mixed'),
+    'capture':        (' Built-in Capture', '/capture/mixed'),
+    'charon':         (' Charon', '/charon/mixed'),
+}
+
+
+def _register_feed_source(feed: Feed, dvr_url: str, variant: str, name: str, dvr_type: str,
+                          url_path: str, redundant: dict):
+    """Build a feed's guide and one of its playlists, and register them in
+    Channels DVR. An import is a user-triggered snapshot, so both are rebuilt
+    now rather than served as cached: they reflect edits made a moment ago.
+    `redundant` are the sources this one replaces, reported if still there."""
+    from ..generators.playlists import playlist_builders, playlist_key
+    from ..generators.xmltv import feed_xml_artifact_key, write_xmltv
+
+    base = public_base_url()
+    xml_key, m3u_key = feed_xml_artifact_key(feed), playlist_key(variant, feed.slug)
+    # Counts as a request, so refresh passes keep both current from here on.
+    for key in (xml_key, m3u_key):
+        note_artifact_request(key)
+    master = xml_key == 'master'
+    write_xml_artifact(xml_key, lambda fp: write_xmltv(
+        fp, {} if master else feed_to_query_filters(feed.filters or {}),
+        base_url=base, feed_name=None if master else feed.name))
+    build = playlist_builders(feed, base)[variant]
+    write_artifact(m3u_key, lambda fp: fp.write(build()), ext='m3u')
+
+    feed_url = f'{base}/feeds/{feed.slug}'
+    try:
+        r = _dvr_put_source(dvr_url, name, dvr_type, f'{feed_url}/m3u{url_path}', f'{feed_url}/epg.xml')
+        r.raise_for_status()
+    except (_req.exceptions.ConnectionError, _req.exceptions.Timeout, _req.exceptions.HTTPError) as exc:
+        return _dvr_error_response(exc)
+    return jsonify({'ok': True, 'sources_added': [name], 'stream_type': dvr_type,
+                    'stale_sources': _stale_sources(dvr_url, redundant)})
+
+
+def _push_feed_playlist(feed: Feed, dvr_url: str, variant: str, dvr_type: str, count: int, what: str):
+    """Register one of a feed's playlists as its own source, next to the feed's
+    others. Reports the separate Gracenote source it used to come with."""
+    if (blocked := _mixed_guide_unsupported(dvr_url) or _too_many_channels(count, what)):
+        return blocked
+    label, url_path = _DVR_SOURCES[variant]
+    old_path = f'/feeds/{feed.slug}/m3u' + url_path[:-len('mixed')] + 'gracenote'
+    redundant = {n: p for n, p in _feed_gracenote_source_names(feed).items() if p == old_path}
+    return _register_feed_source(feed, dvr_url, variant, f'FastChannels {feed.name}{label}',
+                                 dvr_type, url_path, redundant)
+
+
+def _push_combined_playlist(feed: Feed, dvr_url: str, via: str, dvr_type: str):
+    """Register the whole feed as ONE source: its regular channels plus the DRM
+    channels through `via`, routed at tune time (generate_combined_m3u). Takes
+    the feed's main source name, so it replaces the regular push in place, and
+    reports the sources that makes redundant."""
+    from ..generators.m3u import combined_channel_count
+    count = combined_channel_count(feed_to_query_filters(feed.filters or {}), via)
+    if count == 0:
+        return jsonify({'error': 'This feed has no eligible channels to add to Channels DVR.'}), 400
+    if (blocked := _mixed_guide_unsupported(dvr_url) or _too_many_channels(count, 'This feed')):
+        return blocked
+    return _register_feed_source(feed, dvr_url, f'combined-{via}', f'FastChannels {feed.name}',
+                                 dvr_type, f'/combined/{via}', dict(_COMBINED_PUSHES)[f'combined/{via}'](feed))
+
+
+def _dvr_stream_format(channels) -> str:
+    """Channels DVR stream format (the source 'type') for a playlist of `channels`.
+
+    'MPEG-TS' when every channel is a raw transport stream (e.g. an HDHomeRun
+    OTA tuner, stream_type='mpegts') so Channels DVR ingests it via ffmpeg
+    without the user having to flip the format by hand. Otherwise 'HLS', which
+    is what /play serves for everything else; a source has one type, so a feed
+    with some of each stays 'HLS'.
+    """
+    types = {(ch.stream_type or 'hls').lower() for ch in channels}
+    return 'MPEG-TS' if types and types <= {'mpegts'} else 'HLS'
+
+
+def _dvr_url_or_error():
+    dvr_url = (AppSettings.get().effective_channels_dvr_url() or '').strip()
+    if dvr_url:
+        return dvr_url, None
+    return None, (jsonify({'error': 'Channels DVR URL is not configured in Settings.'}), 400)
+
+
+@dvr_bp.route('/feeds/<int:feed_id>/push-to-dvr', methods=['POST'])
+def push_feed_to_dvr(feed_id):
+    """Register this feed's regular playlist and guide as a custom source in Channels DVR."""
+    from ..generators.m3u import _selected_channels
+
+    feed = Feed.query.get_or_404(feed_id)
+    dvr_url, blocked = _dvr_url_or_error()
+    if blocked:
+        return blocked
+    channels = _selected_channels(feed_to_query_filters(feed.filters or {}))
+    if not channels:
+        return jsonify({'error': 'This feed has no eligible channels to add to Channels DVR.'}), 400
+    return _push_feed_playlist(feed, dvr_url, '', _dvr_stream_format(channels), len(channels), 'This feed')
+
+
+@dvr_bp.route('/feeds/<int:feed_id>/push-prismcast-to-dvr', methods=['POST'])
+def push_feed_prismcast_to_dvr(feed_id):
+    """Register this feed's PrismCast (DRM-bridge) playlist in Channels DVR,
+    alongside its regular source."""
+    from ..generators.m3u import _selected_channels
+
+    feed = Feed.query.get_or_404(feed_id)
+    dvr_url, blocked = _dvr_url_or_error()
+    if blocked:
+        return blocked
+    if not AppSettings.get().prismcast_capture_configured():
+        return jsonify({'error': 'PrismCast bridge mode is disabled or not configured. Enable it in Bridge settings.'}), 400
+    count = _feed_split_counts(feed)['prismcast_count']
+    if count == 0:
+        return jsonify({'error': 'This feed has no eligible PrismCast channels to add to Channels DVR.'}), 400
+    dvr_type = _dvr_stream_format(_selected_channels(feed_to_query_filters(feed.filters or {})))
+    return _push_feed_playlist(feed, dvr_url, 'prismcast', dvr_type, count, 'This PrismCast output')
+
+
+def _push_android_bridge(feed_id: int, variant: str, ready, not_ready: str):
+    feed = Feed.query.get_or_404(feed_id)
+    dvr_url, blocked = _dvr_url_or_error()
+    if blocked:
+        return blocked
+    if not ready(AppSettings.get()):
+        return jsonify({'error': not_ready}), 400
+    count = _feed_split_counts(feed)['drm_bridge_count']
+    if count == 0:
+        return jsonify({'error': 'This feed has no eligible FastChannels Android Bridge channels to add to Channels DVR.'}), 400
+    # Every channel here plays through the HDMI encoder's capture URL (a raw
+    # transport stream), not the DRM source's own stream type.
+    return _push_feed_playlist(feed, dvr_url, variant, 'MPEG-TS', count,
+                               'This FastChannels Android Bridge output')
+
+
+@dvr_bp.route('/feeds/<int:feed_id>/push-fc-player-to-dvr', methods=['POST'])
+def push_feed_fc_player_to_dvr(feed_id):
+    """Register this feed's Android Bridge playlist, routed through the single
+    fixed encoder URL, in Channels DVR."""
+    from .. import fc_player_bridge
+    return _push_android_bridge(
+        feed_id, 'fc-player', fc_player_bridge.hdmi_bridge_active,
+        'FastChannels Player bridge mode is disabled or not configured. Enable it in Bridge settings.')
+
+
+@dvr_bp.route('/feeds/<int:feed_id>/push-fc-player-ah4c-to-dvr', methods=['POST'])
+def push_feed_fc_player_ah4c_to_dvr(feed_id):
+    """ah4c-routed sibling of push_feed_fc_player_to_dvr: same channels and guide,
+    but every entry points at ah4c's /play/tuner/<channel>."""
+    from .. import fc_player_bridge
+    return _push_android_bridge(
+        feed_id, 'fc-player-ah4c', fc_player_bridge.ah4c_bridge_active,
+        'ah4c Capture is disabled or not configured. Enable it in Bridge settings.')
+
+
+@dvr_bp.route('/feeds/<int:feed_id>/push-combined-ah4c-to-dvr', methods=['POST'])
+def push_feed_combined_ah4c_to_dvr(feed_id):
+    """Register the whole feed as one source, DRM channels through ah4c."""
+    from .. import fc_player_bridge
+
+    feed = Feed.query.get_or_404(feed_id)
+    dvr_url, blocked = _dvr_url_or_error()
+    if blocked:
+        return blocked
+    if not fc_player_bridge.ah4c_bridge_active(AppSettings.get()):
+        return jsonify({'error': 'ah4c Capture is disabled or not configured. Enable it in Bridge settings.'}), 400
+    # MPEG-TS: an HLS-type source rejects ah4c's transport stream, while an
+    # MPEG-TS-type one plays the HLS channels too.
+    return _push_combined_playlist(feed, dvr_url, 'ah4c', 'MPEG-TS')
 
 
 def _capture_push_preflight(feed: Feed):
@@ -992,159 +429,52 @@ def _capture_push_preflight(feed: Feed):
 
 @dvr_bp.route('/feeds/<int:feed_id>/push-capture-to-dvr', methods=['POST'])
 def push_feed_capture_to_dvr(feed_id):
-    """Register this feed's Built-in Capture output in Channels DVR: one mixed
-    source, or a standard + Gracenote pair in split guide mode. No stream limit is
-    set: when every tuner is busy the capture route turns the tune away itself, and
-    anyone who wants Channels DVR to stop sooner sets the limit there."""
+    """Register this feed's Built-in Capture playlist in Channels DVR. No stream
+    limit is set: when every tuner is busy the capture route turns the tune away
+    itself, and anyone who wants Channels DVR to stop sooner sets the limit there."""
     from .. import capture
     feed = Feed.query.get_or_404(feed_id)
     dvr_url, blocked = _capture_push_preflight(feed)
     if blocked:
         return blocked
-
-    split = _feed_split_counts(feed)
-    std_count = split.get('capture_count', 0)
-    gn_count = split.get('capture_gracenote_count', 0)
-    if std_count == 0 and gn_count == 0:
+    count = _feed_split_counts(feed)['capture_count']
+    if count == 0:
         return jsonify({'error': 'This feed has no channels Built-in Capture can play.'}), 400
-
-    mixed = (feed.guide_mode or 'split') == 'mixed'
-    if mixed and (blocked := _mixed_guide_unsupported(dvr_url)):
-        return blocked
-    # The playlists link to HLS or MPEG-TS per the Bridge page; the source must match.
+    # The playlist links to HLS or MPEG-TS per the Bridge page; the source must match.
     dvr_type = 'MPEG-TS' if capture.read_config()['stream_format'] == 'ts' else 'HLS'
-    largest = (std_count + gn_count) if mixed else max(std_count, gn_count)
-    force = bool((request.get_json(silent=True) or {}).get('force'))
-    if largest > _CHANNELS_DVR_RECOMMENDED_MAX and not force:
-        return jsonify({
-            'error': f'This Built-in Capture output has {largest} channels in one source. Channels DVR usually works best at 750 or fewer.',
-            'requires_confirm': True,
-            'channel_count': largest,
-            'recommended_max': _CHANNELS_DVR_RECOMMENDED_MAX,
-        }), 409
-
-    base = public_base_url()
-    try:
-        _ensure_feed_dvr_artifacts(feed, base, has_gracenote=gn_count > 0, capture=True,
-                                   force_refresh=True, mixed=mixed)
-    except TimeoutError:
-        return jsonify({'error': 'Timed out building the capture playlist. Try again in a moment.'}), 503
-
-    std_name = f"FastChannels {feed.name} Built-in Capture"
-    gn_name = f"FastChannels {feed.name} Built-in Capture Gracenote"
-    epg = f"{base}/feeds/{feed.slug}/epg.xml"
-    added = []
-    try:
-        if mixed:
-            r = _dvr_put_source(dvr_url, std_name, dvr_type, f"{base}/feeds/{feed.slug}/m3u/capture/mixed",
-                                epg, mixed=True)
-            r.raise_for_status()
-            return jsonify({'ok': True, 'sources_added': [std_name], 'mixed': True,
-                            'stale_sources': _stale_gracenote_source(dvr_url, feed, gn_name)})
-        if gn_count:
-            r = _dvr_put_source(dvr_url, gn_name, dvr_type, f"{base}/feeds/{feed.slug}/m3u/capture/gracenote")
-            r.raise_for_status()
-            added.append(gn_name)
-        if std_count:
-            r = _dvr_put_source(dvr_url, std_name, dvr_type, f"{base}/feeds/{feed.slug}/m3u/capture",
-                                epg)
-            r.raise_for_status()
-            added.append(std_name)
-    except (_req.exceptions.ConnectionError, _req.exceptions.Timeout, _req.exceptions.HTTPError) as exc:
-        return _dvr_error_response(exc)
-    return jsonify({'ok': True, 'sources_added': added})
-
-
-def _feed_has_raw_ts(filters: dict) -> bool:
-    """Whether any of the feed's standard channels is a raw MPEG-TS stream (e.g. an
-    HDHomeRun tuner). Channels DVR rejects those in an HLS-type source."""
-    from ..generators.m3u import _selected_channels
-    return any((ch.stream_type or '').lower() == 'mpegts'
-               for ch in _selected_channels(filters, gracenote='mixed'))
+    return _push_feed_playlist(feed, dvr_url, 'capture', dvr_type, count, 'This Built-in Capture output')
 
 
 @dvr_bp.route('/feeds/<int:feed_id>/push-combined-capture-to-dvr', methods=['POST'])
 def push_feed_combined_capture_to_dvr(feed_id):
-    """Register the whole feed as ONE Channels DVR source: mixed-guide standard
-    channels plus the DRM channels through Built-in Capture, routed at tune time
-    (generate_combined_m3u via='capture'). Takes the feed's main source name, so it
-    replaces the regular push in place, and reports the sources it makes redundant.
-    No stream limit: the capture route refuses a tune itself when its tuners are full."""
-    from ..generators.m3u import combined_channel_count, feed_number_kwargs, feed_to_query_filters, generate_combined_m3u
-    from ..generators.xmltv import feed_xml_artifact_key, write_xmltv
-    from ..xml_cache import write_artifact, write_xml_artifact
-
+    """Register the whole feed as one source, DRM channels through Built-in Capture."""
+    from ..generators.m3u import _selected_channels
     feed = Feed.query.get_or_404(feed_id)
     dvr_url, blocked = _capture_push_preflight(feed)
     if blocked:
         return blocked
-    if (feed.guide_mode or 'split') != 'mixed':
-        return jsonify({'error': 'The single playlist needs this feed in mixed guide mode. '
-                                 'Switch the feed to one mixed playlist first.'}), 409
-    if (blocked := _mixed_guide_unsupported(dvr_url)):
-        return blocked
-
-    base = public_base_url()
-    filters = feed_to_query_filters(feed.filters or {})
-    channel_count = combined_channel_count(filters, 'capture')
-    if channel_count == 0:
-        return jsonify({'error': 'This feed has no eligible channels to add to Channels DVR.'}), 400
-    force = bool((request.get_json(silent=True) or {}).get('force'))
-    if channel_count > _CHANNELS_DVR_RECOMMENDED_MAX and not force:
-        return jsonify({
-            'error': f'This feed has {channel_count} channels in one source. Channels DVR usually works best at 750 or fewer.',
-            'requires_confirm': True,
-            'channel_count': channel_count,
-            'recommended_max': _CHANNELS_DVR_RECOMMENDED_MAX,
-        }), 409
-
-    std_kw = feed_number_kwargs(feed)
-    xml_key = feed_xml_artifact_key(feed)
-    write_xml_artifact(
-        xml_key,
-        lambda fp: write_xmltv(fp, {} if xml_key == 'master' else filters,
-                               base_url=base, feed_name=None if xml_key == 'master' else feed.name),
-    )
-    write_artifact(
-        f'feed-{feed.slug}-combined-capture-m3u',
-        lambda fp: fp.write(generate_combined_m3u(filters, base_url=base, via='capture', **std_kw)),
-        ext='m3u',
-    )
-
-    name = f"FastChannels {feed.name}"
-    # Capture output is HLS, so HLS unless the feed has raw-TS channels, which an
-    # HLS-type source rejects (an MPEG-TS-type source plays HLS too).
-    dvr_type = 'MPEG-TS' if _feed_has_raw_ts(filters) else 'HLS'
-    try:
-        r = _dvr_put_source(dvr_url, name, dvr_type,
-                            f"{base}/feeds/{feed.slug}/m3u/combined/capture",
-                            f"{base}/feeds/{feed.slug}/epg.xml", mixed=True)
-        r.raise_for_status()
-    except (_req.exceptions.ConnectionError, _req.exceptions.Timeout, _req.exceptions.HTTPError) as exc:
-        return _dvr_error_response(exc)
-
-    return jsonify({'ok': True, 'sources_added': [name], 'mixed': True, 'channel_count': channel_count,
-                    'stream_type': dvr_type,
-                    'stale_sources': _stale_sources(dvr_url, _feed_combined_capture_redundant_sources(feed))})
+    # Capture output is HLS, so HLS unless the feed has raw-TS channels (e.g. an
+    # HDHomeRun tuner), which an HLS-type source rejects (an MPEG-TS-type source
+    # plays HLS too).
+    raw_ts = any((ch.stream_type or '').lower() == 'mpegts'
+                 for ch in _selected_channels(feed_to_query_filters(feed.filters or {})))
+    return _push_combined_playlist(feed, dvr_url, 'capture', 'MPEG-TS' if raw_ts else 'HLS')
 
 
 @dvr_bp.route('/feeds/<int:feed_id>/remove-dvr-gracenote-source', methods=['POST'])
 def remove_feed_dvr_gracenote_source(feed_id):
-    """Delete a leftover source of this feed from Channels DVR: a split-mode
-    Gracenote source, or the separate ah4c bridge source once the single ah4c
-    playlist has replaced it.
+    """Delete a leftover source of this feed from Channels DVR: a separate
+    Gracenote source from before 6.6.0, or a bridge source once the feed's
+    single playlist has replaced it.
 
-    Only for a feed in mixed guide mode, only for a name this feed's own pushes
-    register (_feed_gracenote_source_names /
-    _feed_combined_ah4c_redundant_sources), and only while the DVR source's
-    playlist URL is still ours — never an arbitrary source.
+    Only for a name this feed's own pushes register or registered
+    (_feed_gracenote_source_names / _COMBINED_PUSHES), and only while the DVR
+    source's playlist URL is still ours — never an arbitrary source.
     """
     feed = Feed.query.get_or_404(feed_id)
     dvr_url = (AppSettings.get().effective_channels_dvr_url() or '').strip()
     if not dvr_url:
         return jsonify({'error': 'Channels DVR URL is not configured in Settings.'}), 400
-    if (feed.guide_mode or 'split') != 'mixed':
-        return jsonify({'error': 'This feed still uses its separate Gracenote source.'}), 409
 
     name = ((request.get_json(silent=True) or {}).get('name') or '').strip()
     path = _feed_gracenote_source_names(feed).get(name)
@@ -1178,114 +508,6 @@ def remove_feed_dvr_gracenote_source(feed_id):
 
     logger.info('[dvr] removed leftover source %r for feed %s', name, feed.slug)
     return jsonify({'ok': True, 'removed': name})
-
-
-@dvr_bp.route('/sources/<int:source_id>/push-to-dvr', methods=['POST'])
-def push_source_to_dvr(source_id):
-    """Register a source-filtered raw output as custom M3U source(s) in Channels DVR."""
-    from ..generators.m3u import _build_channel_query, _parse_gracenote_id
-
-    source = Source.query.get_or_404(source_id)
-    settings = AppSettings.get()
-
-    dvr_url = (settings.effective_channels_dvr_url() or '').strip()
-    if not dvr_url:
-        return jsonify({'error': 'Channels DVR URL is not configured in Settings.'}), 400
-
-    base = public_base_url()
-    source_query = _build_channel_query({'source': [source.name]})
-    channel_count, has_gracenote = _channel_query_summary(source_query, _parse_gracenote_id)
-    dvr_type = _dvr_stream_format(source_query)
-    if channel_count == 0:
-        return jsonify({'error': f'{source.display_name} has no eligible channels to add to Channels DVR.'}), 400
-    force = bool((request.get_json(silent=True) or {}).get('force'))
-    if channel_count > _CHANNELS_DVR_RECOMMENDED_MAX and not force:
-        return jsonify({
-            'error': f'{source.display_name} has {channel_count} channels. Channels DVR usually works best at 750 or fewer.',
-            'requires_confirm': True,
-            'channel_count': channel_count,
-            'recommended_max': _CHANNELS_DVR_RECOMMENDED_MAX,
-        }), 409
-
-    def _put(name, url, xmltv_url='', mixed=False):
-        return _dvr_put_source(dvr_url, name, dvr_type, url, xmltv_url, mixed=mixed)
-
-    query_param = f"?source={source.name}"
-    std_name = f"FastChannels {source.display_name}"
-    gn_name = f"FastChannels {source.display_name} Gracenote"
-    sources_added = []
-
-    try:
-        if has_gracenote:
-            r1 = _put(gn_name, f"{base}/m3u/gracenote{query_param}")
-            r1.raise_for_status()
-            sources_added.append(gn_name)
-
-        r2 = _put(std_name, f"{base}/m3u{query_param}", f"{base}/epg.xml{query_param}")
-        r2.raise_for_status()
-        sources_added.append(std_name)
-    except _req.exceptions.ConnectionError:
-        return jsonify({'error': f'Could not connect to Channels DVR at {dvr_url}'}), 502
-    except _req.exceptions.Timeout:
-        return jsonify({'error': 'Channels DVR timed out.'}), 504
-    except _req.exceptions.HTTPError as exc:
-        resp = exc.response
-        return jsonify({'error': f'DVR {resp.status_code}: {resp.text[:300]}'}), 502
-
-    return jsonify({'ok': True, 'sources_added': sources_added})
-
-
-@dvr_bp.route('/raw-output/push-to-dvr', methods=['POST'])
-def push_raw_output_to_dvr():
-    """Register the full raw output M3U source(s) in Channels DVR."""
-    from ..generators.m3u import _build_channel_query, _parse_gracenote_id
-
-    settings = AppSettings.get()
-
-    dvr_url = (settings.effective_channels_dvr_url() or '').strip()
-    if not dvr_url:
-        return jsonify({'error': 'Channels DVR URL is not configured in Settings.'}), 400
-
-    base = public_base_url()
-    raw_query = _build_channel_query({})
-    channel_count, has_gracenote = _channel_query_summary(raw_query, _parse_gracenote_id)
-    dvr_type = _dvr_stream_format(raw_query)
-    if channel_count == 0:
-        return jsonify({'error': 'Raw Output has no eligible channels to add to Channels DVR.'}), 400
-    force = bool((request.get_json(silent=True) or {}).get('force'))
-    if channel_count > _CHANNELS_DVR_RECOMMENDED_MAX and not force:
-        return jsonify({
-            'error': f'Raw Output has {channel_count} channels. Channels DVR usually works best at 750 or fewer.',
-            'requires_confirm': True,
-            'channel_count': channel_count,
-            'recommended_max': _CHANNELS_DVR_RECOMMENDED_MAX,
-        }), 409
-
-    def _put(name, url, xmltv_url='', mixed=False):
-        return _dvr_put_source(dvr_url, name, dvr_type, url, xmltv_url, mixed=mixed, timeout=8)
-
-    std_name = 'FastChannels Raw Output'
-    gn_name = 'FastChannels Raw Output Gracenote'
-    sources_added = []
-
-    try:
-        if has_gracenote:
-            r1 = _put(gn_name, f"{base}/m3u/gracenote")
-            r1.raise_for_status()
-            sources_added.append(gn_name)
-
-        r2 = _put(std_name, f"{base}/m3u", f"{base}/epg.xml")
-        r2.raise_for_status()
-        sources_added.append(std_name)
-    except _req.exceptions.ConnectionError:
-        return jsonify({'error': f'Could not connect to Channels DVR at {dvr_url}'}), 502
-    except _req.exceptions.Timeout:
-        return jsonify({'error': 'Channels DVR timed out.'}), 504
-    except _req.exceptions.HTTPError as exc:
-        resp = exc.response
-        return jsonify({'error': f'DVR {resp.status_code}: {resp.text[:300]}'}), 502
-
-    return jsonify({'ok': True, 'sources_added': sources_added})
 
 
 @dvr_bp.route('/dvr/test-connection', methods=['GET'])
