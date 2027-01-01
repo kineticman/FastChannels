@@ -329,7 +329,7 @@
             <td>
               {% set t = feed_totals[feed.id] %}
               {{ t.total if ui.show_drm else t.standard }}
-              {% if t.standard > 750 %}<span class="warn" title="{{ t.standard }} channels in the regular playlist — large; may slow some clients">⚠</span>{% endif %}
+              {% if t.standard > 750 %}<span class="warn" title="{{ t.standard }} channels in the regular playlist. Channels DVR loads up to 750 per source, so split large feeds">⚠</span>{% endif %}
               {% if ui.show_drm and t.bridged %}<div class="feed-split" title="Standard channels are in the regular playlist. Bridge-only channels are DRM-protected and play through a bridge.">{{ t.standard }} standard · {{ t.bridged }} bridge-only</div>{% endif %}
             </td>
           </tr>
@@ -357,7 +357,7 @@
           </span>
         </td>
         <td class="ch-cell">
-          <span class="ch-count mono" title="{{ meta.feed_channel_count }} of this source's {{ meta.channel_count }} output channel{{ 's' if meta.channel_count != 1 else '' }} are in a feed (the default all-channels feed is excluded)">{{ meta.feed_channel_count }}</span>{% if meta.channel_count > 750 %} <span class="warn" title="{{ meta.channel_count }} output channels available — large; may slow some clients">⚠</span>{% endif %}
+          <span class="ch-count mono" title="{{ meta.feed_channel_count }} of this source's {{ meta.channel_count }} output channel{{ 's' if meta.channel_count != 1 else '' }} are in a feed (the default all-channels feed is excluded)">{{ meta.feed_channel_count }}</span>{% if meta.channel_count > 750 %} <span class="warn" title="{{ meta.channel_count }} output channels available. Channels DVR loads up to 750 per source">⚠</span>{% endif %}
         </td>
         <td class="upd-cell">
           {% if source.name == 'custom' %}

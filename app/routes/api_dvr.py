@@ -229,7 +229,9 @@ def _too_many_channels(count: int, what: str):
     if count <= _CHANNELS_DVR_RECOMMENDED_MAX or (request.get_json(silent=True) or {}).get('force'):
         return None
     return jsonify({
-        'error': f'{what} has {count} channels in one source. Channels DVR usually works best at 750 or fewer.',
+        'error': f'{what} has {count} channels in one source. '
+                 f'Channels DVR loads up to {_CHANNELS_DVR_RECOMMENDED_MAX} per source, so the rest would be missing. '
+                 'To get them all, split the channels over two feeds.',
         'requires_confirm': True,
         'channel_count': count,
         'recommended_max': _CHANNELS_DVR_RECOMMENDED_MAX,

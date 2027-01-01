@@ -100,7 +100,7 @@ reason.
 
 ## My source has more than 750 channels now
 
-Channels DVR works best with 750 or fewer channels per source. A standard and
+Channels DVR loads up to 750 channels per source and drops the rest. A standard and
 Gracenote pair could each be under that and go over it as one. If so, split
 the channels over two feeds, or set the feed's filters to fewer sources.
 

@@ -1148,8 +1148,8 @@
       </div>
       <div class="field">
         <label for="f-max">Max channels</label>
-        <input type="number" id="f-max" min="1" max="9999" placeholder="750 recommended for Channels DVR">
-        <div class="help">Leave blank for no limit. Channels DVR degrades above ~750.</div>
+        <input type="number" id="f-max" min="1" max="9999" placeholder="750 or fewer for Channels DVR">
+        <div class="help">Leave blank for no limit. Channels DVR loads up to 750 channels per source and drops the rest.</div>
       </div>
     </fieldset>
     <div class="count-preview" id="count-preview"></div>
@@ -1774,7 +1774,7 @@ async function updateCountPreview() {
     const ch = _allChannels.find(c => c.id === id);
     return ch && (!filters.event || (filters.event === '1') === !!ch.is_event);
   }).length;
-  const warn  = (shown + pinnedExtra) > 750 ? ' ⚠️ over 750 — Channels DVR may be slow' : '';
+  const warn  = (shown + pinnedExtra) > 750 ? ' ⚠️ over 750 — Channels DVR will drop the rest' : '';
   const pinnedNote = pinnedExtra > 0 ? ` + <strong>${pinnedExtra}</strong> pinned` : '';
   // Standard/bridge split, from the loaded channel list (the server total
   // above has no split). Skipped under a channel cap: which channels it keeps
@@ -2166,7 +2166,7 @@ async function saveFeed() {
 async function pushToDvr(endpoint, label, id, name, count, btn, force = false) {
   const what = label ? `${name}'s ${label} playlist` : name;
   if (count > 750 && !force) {
-    if (!confirm(`${what} has ${count} channels in one source.\n\nChannels DVR usually works best at 750 or fewer.\n\nAdd it anyway?`)) return;
+    if (!confirm(`${what} has ${count} channels in one source.\n\nChannels DVR loads up to 750 per source, so the rest would be missing. To get them all, split the channels over two feeds.\n\nAdd it anyway?`)) return;
     force = true;
   }
   const orig = btn.innerHTML;

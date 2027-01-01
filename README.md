@@ -275,7 +275,7 @@ As you set filters, the feed modal shows a live count of matching channels.
 - **Program posters** — the guide includes a poster for each program. If your player downloads and stores every one (Jellyfin can), turn off **Include program posters in the guide** under Settings → Feeds & Guide.
 - **Add to Channels DVR** — registers the feed as a custom M3U source in Channels DVR with one click. Configure the DVR server URL in **Settings** first. Re-adding keeps settings you made in the DVR, such as a stream limit.
 - **Add whole feed as one source** (Beta, with [ah4c](#fastchannels-player) or [Built-in Capture](#built-in-capture-beta)) — one Channels DVR source carrying the feed's regular channels and its bridged DRM channels. Each channel is routed when it's tuned, so it keeps its URL if it starts or stops needing the bridge.
-- **Max Channels** — Channels DVR works best with 750 or fewer channels per source. The feed modal warns you if you're over.
+- **Max Channels** — Channels DVR loads up to 750 channels per source and drops the rest. The feed modal warns you if you're over.
 
 ### Using with Plex (unsupported)
 
