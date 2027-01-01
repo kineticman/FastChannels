@@ -589,3 +589,9 @@ The value is in seconds and applies to all sources. It can raise a source's limi
 - FastChannels doesn't host, sell or provide any channels or subscriptions. Streams come from the services themselves, and sources that need an account or a TV provider only work with your own.
 - You're responsible for how you use it, including following the law where you live and the terms of the services you sign in to. Please don't use it to share accounts, resell streams or show them publicly.
 - It's provided as is, with no warranty. Services change often, and any source can stop working at any time.
+
+## License
+
+FastChannels' source is available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You can use, change and share it for noncommercial purposes. Commercial use, including bundling it with a paid product, needs permission first.
+
+Some parts were written by other contributors, who keep the rights to their own code. Code from other projects keeps its own license, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
