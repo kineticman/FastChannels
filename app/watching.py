@@ -49,3 +49,20 @@ def is_watching(source_name: str) -> bool:
         return bool(r.exists(_KEY.format(source_name)))
     except Exception:
         return False
+
+
+def scrape_held(source, now) -> bool:
+    """True when a source's scheduled scrape is late only because the scheduler
+    is holding it for someone watching (worker._hold_for_watching: at most one
+    extra interval), so the admin pages don't call it overdue. The hold's end
+    gets the same 10 minutes a scrape normally has before it counts as late."""
+    from datetime import timedelta
+    from app.scrapers import registry
+    nxt = source.next_scrape_at()
+    if nxt is None or source.scrape_cron or nxt > now:
+        return False
+    if not (getattr(registry.get(source.name), 'hold_scrape_while_watching_minutes', 0) or 0):
+        return False
+    if now - nxt > timedelta(minutes=source.scrape_interval + 10):
+        return False
+    return is_watching(source.name)

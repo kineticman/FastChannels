@@ -30,6 +30,7 @@ from ..generators.m3u import (
     filter_match_clauses,
 )
 from ..scrapers import registry as _scraper_registry
+from ..watching import scrape_held
 from ..lite import channels_for_ui, source_visible, ui_context
 from ..channel_tags import event_channel_clause, event_filter_clause, sport_filter_clause
 from ..sports import KNOWN_SPORTS, UNKNOWN_SPORT
@@ -475,7 +476,7 @@ def _source_health(s, epg_stale, now):
         if nxt.tzinfo is None:
             nxt = nxt.replace(tzinfo=timezone.utc)
         # >10m past due means it isn't merely queued behind another scrape.
-        if (now - nxt).total_seconds() > 600:
+        if (now - nxt).total_seconds() > 600 and not scrape_held(s, now):
             return ('warn', 'Overdue')
     return ('live', 'Active')
 
@@ -660,6 +661,10 @@ def _source_status_line(s, *, cfg_status, epg, cfm, retired, mix, now, tz_name, 
     if nxt is not None:
         if nxt.tzinfo is None:
             nxt = nxt.replace(tzinfo=timezone.utc)
+        if scrape_held(s, now):
+            return {'state': 'ok', 'text': f'Updated {_humanize_age(s.last_scraped_at, now)} · next after playback stops',
+                    'title': 'Someone is watching this source, so its scrape is waiting to keep playback smooth. '
+                             'It waits at most one extra interval. ' + title, 'ts': s.last_scraped_at}
         if (now - nxt).total_seconds() > 600:
             return {'state': 'warn', 'text': f'Scrape overdue — was due {_humanize_age(nxt, now)}', 'title': title}
     when = f'next {_humanize_until(nxt, now)}' if nxt else ('clock-aligned' if s.scrape_cron else 'manual only')
@@ -777,7 +782,7 @@ def dashboard():
             nxt = nxt.replace(tzinfo=timezone.utc)
         source_updated[source.id] = {
             'rel': _humanize_age(source.last_scraped_at, _now),
-            'due': bool(source.is_enabled and nxt and nxt < _now),
+            'due': bool(source.is_enabled and nxt and nxt < _now and not scrape_held(source, _now)),
         }
         if state in ('error', 'warn'):
             attention += 1
