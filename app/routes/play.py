@@ -3659,6 +3659,93 @@ def license_certificate(source_name: str):
 
 
 
+def resolve_playback(channel, drm):
+    """Resolve an external tune and save the credentials needed by subsequent requests."""
+    scraper = registry.get(channel.source.name)(config=channel.source.config or {})
+    try:
+        if drm == 'fairplay':
+            session = scraper.resolve_fairplay(channel.stream_url)
+            if session and not (session.get('license_url') and scraper.fairplay_certificate_url):
+                return scraper, None
+        else:
+            session = {'manifest': scraper.resolve(channel.stream_url)}
+        if not session or not (session.get('manifest') or '').startswith(('https://', 'http://')):
+            return scraper, None
+        return scraper, session
+    finally:
+        if scraper._pending_config_updates:
+            persist_source_config_updates(channel.source_id, scraper._pending_config_updates)
+        if scraper._pending_cache_updates and not persist_source_cache_updates(
+                channel.source_id, scraper._pending_cache_updates):
+            raise RuntimeError('Could not save playback session')
+
+
+def _fairplay_channel(source_name, channel_id):
+    from .external_player import _catalog_channel
+    cls = registry.get(source_name)
+    if not cls or 'fairplay' not in cls.playback_drm or not channel_id:
+        abort(404)
+    channel = _catalog_channel(source_name, channel_id)
+    if channel is None:
+        abort(404)
+    if _channel_is_retired(channel):
+        abort(410)
+    return channel
+
+
+def _fairplay_session(channel):
+    try:
+        scraper, session = resolve_playback(channel, 'fairplay')
+    except Exception as exc:
+        logger.warning('[fairplay] resolve failed (%s)', type(exc).__name__)
+        abort(502)
+    if not session:
+        abort(502)
+    return scraper, session
+
+
+@play_bp.get('/play/<source_name>/<channel_id>/fairplay.m3u8')
+def fairplay_manifest(source_name, channel_id):
+    channel = _fairplay_channel(source_name, channel_id)
+    _, session = _fairplay_session(channel)
+    response = redirect(session['manifest'], 302)
+    response.cache_control.no_store = True
+    return response
+
+
+@play_bp.get('/play/<source_name>/fairplay/certificate')
+def fairplay_certificate(source_name):
+    _fairplay_channel(source_name, request.args.get('channel_id'))
+    try:
+        result = _requests.get(registry.get(source_name).fairplay_certificate_url, timeout=15)
+        result.raise_for_status()
+    except _requests.RequestException:
+        abort(502)
+    if not result.content:
+        abort(502)
+    return Response(result.content, mimetype='application/octet-stream')
+
+
+@play_bp.post('/play/<source_name>/fairplay/license')
+def fairplay_license(source_name):
+    channel = _fairplay_channel(source_name, request.args.get('channel_id'))
+    key_uri = request.headers.get('X-FC-Key-URI', '')
+    spc = request.stream.read(131073)
+    if len(spc) > 131072:
+        abort(413)
+    if not spc or not key_uri.startswith('skd://') or not key_uri[6:].strip():
+        abort(400)
+    scraper, session = _fairplay_session(channel)
+    try:
+        ckc = scraper.fairplay_license(spc, key_uri, session)
+    except Exception as exc:
+        logger.warning('[fairplay] license failed (%s)', type(exc).__name__)
+        abort(502)
+    if not ckc:
+        abort(502)
+    return Response(ckc, mimetype='application/octet-stream', headers={'Cache-Control': 'no-store'})
+
+
 @play_bp.route('/play/<source_name>/<channel_id>.m3u8')
 def play(source_name: str, channel_id: str):
     client_ip = _client_ip()

@@ -219,7 +219,7 @@ def load_source_cache_by_name(source_name: str, *, keys=None, exclude=None) -> d
 # audit reports) prune by deleting keys, so they MUST fully replace the row value.
 _MERGE_CACHE_KEYS = frozenset({
     "stream_url_cache", "play_id_cache", "selector_url_cache", "dash_cache",
-    "drm_param_cache", "hbomax_streams", "discovery_streams",
+    "drm_param_cache", "hbomax_streams", "discovery_streams", "fairplay_sessions",
 })
 
 
@@ -278,7 +278,14 @@ def persist_source_cache_updates(source_id: int, updates: dict | None, *, wait: 
                     ):
                         # Union over the fresh DB value (new wins per entry); a new
                         # dict object so SQLAlchemy flags the JSON column dirty.
-                        row.value = {**row.value, **copy.deepcopy(value)}
+                        merged = {**row.value, **copy.deepcopy(value)}
+                        if key == "fairplay_sessions":
+                            # Each entry names its own expiry; the union would
+                            # otherwise bring back the ones the writer pruned.
+                            now = time.time()
+                            merged = {k: v for k, v in merged.items()
+                                      if isinstance(v, dict) and float(v.get("expires_at") or 0) > now}
+                        row.value = merged
                     else:
                         row.value = copy.deepcopy(value)
                 if not wait:

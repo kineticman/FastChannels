@@ -1,6 +1,7 @@
 import copy
 import logging
 import socket
+import time
 import unicodedata
 from abc import ABC, abstractmethod
 from typing import Optional
@@ -831,6 +832,40 @@ class BaseScraper(ABC):
         """Headers to attach when proxying a DRM license request to the license server.
         Override in scrapers that require auth on their license server."""
         return {}
+
+    # External playback is opt-in. Listing a channel must never mint a stream.
+    playback_drm: tuple[str, ...] = ()
+    fairplay_certificate_url = ''
+    fairplay_content_id = 'after_scheme'
+
+    def resolve_fairplay(self, raw_url: str) -> dict | None:
+        """Return a server-only session with manifest, license_url and license_headers."""
+        return None
+
+    def fairplay_cached(self, key: str, mint) -> dict | None:
+        """Reuse the same rights context across the manifest and license requests."""
+        now = time.time()
+        sessions = {k: v for k, v in (self.cache.get('fairplay_sessions') or {}).items()
+                    if isinstance(v, dict) and float(v.get('expires_at') or 0) > now}
+        if key not in sessions:
+            data = mint()
+            if not data:
+                return None
+            sessions[key] = {'expires_at': now + 600, **data}
+            self._update_cache('fairplay_sessions', sessions)
+        return sessions[key]
+
+    def fairplay_license(self, spc: bytes, key_uri: str, session: dict) -> bytes:
+        """Raw SPC/CKC exchange. Providers needing the SKD URI or wrapping override this."""
+        response = requests.post(session['license_url'], data=spc, timeout=20, allow_redirects=False,
+                                 headers={'Content-Type': 'application/octet-stream',
+                                          **(session.get('license_headers') or {})})
+        ckc = response.content
+        mime = response.headers.get('Content-Type', '').lower()
+        if (response.status_code != 200 or not ckc.strip() or mime.startswith('text/')
+                or 'json' in mime or 'xml' in mime or ckc.lstrip().startswith((b'{', b'[', b'<'))):
+            raise ValueError('FairPlay license refused')
+        return ckc
 
     @classmethod
     def get_license_url(cls, config: dict, channel_id: str | None = None) -> str | None:
