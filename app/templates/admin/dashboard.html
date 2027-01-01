@@ -140,6 +140,7 @@
 
     /* Instrument-readout type for the data cells — one line each. */
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .feed-split { font-size: 0.75rem; color: var(--text-dim); margin-top: 0.15rem; }
     .ch-count { font-size: 0.9rem; font-weight: 700; color: var(--text); }
     .upd { font-size: 0.78rem; color: var(--text-soft); }
     .upd.due { color: var(--warning); font-weight: 600; }
@@ -326,8 +327,10 @@
               {% if not f.get('sources') and not f.get('categories') %}<span style="color:var(--text-muted);font-size:0.8rem">all channels</span>{% endif %}
             </td>
             <td>
-              {{ feed.channel_count() }}
-              {% if feed.channel_count() > 750 %}<span class="warn">⚠</span>{% endif %}
+              {% set t = feed_totals[feed.id] %}
+              {{ t.total if ui.show_drm else t.standard }}
+              {% if t.standard > 750 %}<span class="warn" title="{{ t.standard }} channels in the regular playlist — large; may slow some clients">⚠</span>{% endif %}
+              {% if ui.show_drm and t.bridged %}<div class="feed-split" title="Standard channels are in the regular playlist. Bridge-only channels are DRM-protected and play through a bridge.">{{ t.standard }} standard · {{ t.bridged }} bridge-only</div>{% endif %}
             </td>
           </tr>
           {% endfor %}

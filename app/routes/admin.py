@@ -417,6 +417,19 @@ def _feed_split_counts(feed: Feed) -> dict[str, int]:
     }
 
 
+def _feed_channel_totals(feed: Feed) -> dict[str, int]:
+    """A feed's standard and bridge-only channel counts for the dashboard: the
+    Feeds page's total_count and bridged_count, without loading the channels
+    unless a cap or pins need them."""
+    filters = feed_to_query_filters(feed.filters or {})
+    if filters.get('max_channels') or filters.get('pinned_channel_ids'):
+        standard = len(_selected_channels(filters))
+    else:
+        standard = _build_channel_query(filters).count()
+    bridged = _build_channel_query(_drm_bridge_query_filters(filters), activity='drm_bridge').count()
+    return {'standard': standard, 'bridged': bridged, 'total': standard + bridged}
+
+
 def _epg_freshness_meta(sources, now=None):
     """Per-source EPG freshness keyed by source id.
 
@@ -717,14 +730,20 @@ def dashboard():
     )
     count_map = {source_id: count for source_id, count in count_rows}
 
-    # Count channels in any non-default feed per source
+    feed_totals = {feed.id: _feed_channel_totals(feed) for feed in feeds}
+
+    # Count channels in any non-default feed per source. Lite mode hides
+    # bridge-only channels, so it counts the standard ones alone.
+    feed_activity = 'any' if ui_context()['show_drm'] else 'active'
     non_default_feeds = [f for f in feeds if f.slug != 'default']
     feed_member_map: dict[int, int] = {}
     if non_default_feeds:
         all_feed_channel_ids: set[int] = set()
         for feed in non_default_feeds:
             ids = (
-                _build_channel_query(feed_to_query_filters(feed.filters or {}))
+                _build_channel_query(
+                    _drm_bridge_query_filters(feed_to_query_filters(feed.filters or {})),
+                    activity=feed_activity)
                 .with_entities(Channel.id)
                 .all()
             )
@@ -815,7 +834,8 @@ def dashboard():
                            enabled_source_groups=enabled_source_groups,
                            disabled_source_groups=disabled_source_groups,
                            total_channels=total_channels, base_url=base_url,
-                           feeds=feeds, source_output_meta=source_output_meta,
+                           feeds=feeds, feed_totals=feed_totals,
+                           source_output_meta=source_output_meta,
                            epg_meta=epg_meta, source_health=source_health,
                            source_updated=source_updated,
                            under_development=under_development,
