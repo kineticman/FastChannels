@@ -4,6 +4,8 @@ One live-TV lineup from everything you can watch: free streaming services, the c
 
 It started as a FAST (free ad-supported TV) aggregator, which is where the name comes from, and grew from there.
 
+FastChannels is a free personal project and isn't affiliated with any of the services it works with. See the [Disclaimer](#disclaimer).
+
 ## Sources
 
 Sources are grouped the same way as on the **Sources** page. A handful of free sources are on out of the box; the rest are one switch away. See [Source Notes](#source-notes) for sign-in and playback details on each.
@@ -579,3 +581,11 @@ services:
 ```
 
 The value is in seconds and applies to all sources. It can raise a source's limit but never lower it: a source with a longer built-in limit (Vidaa, custom playlists) keeps it.
+
+## Disclaimer
+
+- FastChannels is a free hobby project for personal, non-commercial use at home. It isn't sold, and it doesn't take donations or sponsorships.
+- It isn't affiliated with, endorsed by or sponsored by any of the streaming services, networks, TV providers or apps named here. Their names and logos belong to their owners and are only used to say what FastChannels works with.
+- FastChannels doesn't host, sell or provide any channels or subscriptions. Streams come from the services themselves, and sources that need an account or a TV provider only work with your own.
+- You're responsible for how you use it, including following the law where you live and the terms of the services you sign in to. Please don't use it to share accounts, resell streams or show them publicly.
+- It's provided as is, with no warranty. Services change often, and any source can stop working at any time.
