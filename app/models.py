@@ -467,6 +467,10 @@ class Feed(db.Model):
             # Convenience URLs for the client / admin UI
             'm3u_url':        f'{base_url}/feeds/{self.slug}/m3u',
             'epg_url':        f'{base_url}/feeds/{self.slug}/epg.xml',
+            # Aliases from before 6.6.0, for scripts that read these fields.
+            'mixed_url':      f'{base_url}/feeds/{self.slug}/m3u/mixed',
+            'native_m3u_url': f'{base_url}/feeds/{self.slug}/native/m3u',
+            'native_epg_url': f'{base_url}/feeds/{self.slug}/native/epg.xml',
         }
 
 

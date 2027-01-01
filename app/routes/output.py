@@ -211,6 +211,13 @@ _PATHS = {
 _FEED_ONLY = ('/fc-player/adbtuner', '/combined/ah4c', '/combined/capture', '/combined/charon')
 
 
+def combined_playlist_paths() -> dict[str, str | None]:
+    """Feed API field -> path below /feeds/<slug> of each whole-feed playlist
+    (regular channels plus one bridge method's), None while it can't be served."""
+    return {f"combined_{path.rsplit('/', 1)[-1]}_url": f'/m3u{path}' if blocked() is None else None
+            for path, (_variant, blocked) in _PATHS.items() if path.startswith('/combined/')}
+
+
 def _client() -> str:
     """Who is asking, for telling whether one client reads two playlists. The
     program name is part of it because behind Docker's NAT every client can

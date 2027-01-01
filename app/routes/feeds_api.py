@@ -17,6 +17,16 @@ feeds_api_bp = Blueprint('feeds_api', __name__)
 SYSTEM_FEED_SLUGS = {'default'}
 
 
+def _feed_dicts(feeds: list[Feed]) -> list[dict]:
+    """Feeds as the API returns them, with the whole-feed playlist URLs."""
+    from .output import combined_playlist_paths
+    base_url = public_base_url()
+    paths = combined_playlist_paths()
+    return [feed.to_dict(base_url)
+            | {field: f'{base_url}/feeds/{feed.slug}{path}' if path else None for field, path in paths.items()}
+            for feed in feeds]
+
+
 def _invalidate_and_refresh_xml() -> None:
     invalidate_xml_cache()
     trigger_xml_refresh()
@@ -296,7 +306,7 @@ def set_channel_order(feed_id):
     if err:
         return err
     _invalidate_and_refresh_xml()
-    return jsonify(feed.to_dict(public_base_url()))
+    return jsonify(_feed_dicts([feed])[0])
 
 
 def _displayed_feed_chnum_map(feed: Feed) -> dict[int, int]:
@@ -310,9 +320,8 @@ def _displayed_feed_chnum_map(feed: Feed) -> dict[int, int]:
 
 @feeds_api_bp.route('', methods=['GET'])
 def list_feeds():
-    base_url = public_base_url()
     feeds = Feed.query.order_by(Feed.name).all()
-    return jsonify([f.to_dict(base_url) for f in feeds])
+    return jsonify(_feed_dicts(feeds))
 
 
 @feeds_api_bp.route('', methods=['POST'])
@@ -366,13 +375,13 @@ def create_feed():
         return err
     invalidate_xml_cache()
     trigger_xml_refresh()   # queues a catch-up itself if a refresh is in flight
-    return jsonify(feed.to_dict(public_base_url())), 201
+    return jsonify(_feed_dicts([feed])[0]), 201
 
 
 @feeds_api_bp.route('/<int:feed_id>', methods=['GET'])
 def get_feed(feed_id):
     feed = Feed.query.get_or_404(feed_id)
-    return jsonify(feed.to_dict(public_base_url()))
+    return jsonify(_feed_dicts([feed])[0])
 
 
 @feeds_api_bp.route('/<int:feed_id>', methods=['PATCH'])
@@ -438,7 +447,7 @@ def update_feed(feed_id):
     if err:
         return err
     _invalidate_and_refresh_xml()
-    return jsonify(feed.to_dict(public_base_url()))
+    return jsonify(_feed_dicts([feed])[0])
 
 
 def _reset_default_channel_numbers() -> None:
@@ -487,7 +496,7 @@ def reset_feed_channel_numbers(feed_id):
     return jsonify({
         'status': 'reset',
         'message': 'Channel numbers regenerated from the current start value.',
-        'feed': feed.to_dict(public_base_url()),
+        'feed': _feed_dicts([feed])[0],
     })
 
 
