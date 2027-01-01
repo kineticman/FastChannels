@@ -261,6 +261,43 @@ _YOUTUBE_RE = re.compile(
     r'^https?://(www\.)?(youtube\.com/(watch|live|embed/|@|channel|user|c/|shorts/)|youtu\.be/)',
     re.IGNORECASE,
 )
+# Forms _YOUTUBE_RE doesn't cover but the YouTube resolver should still own when
+# one is entered directly: the mobile/music hosts and bare playlists.
+_YOUTUBE_ALT_RE = re.compile(
+    r'^https?://((m|music)\.youtube\.com/|(www\.)?youtube\.com/playlist\b)',
+    re.IGNORECASE,
+)
+_YOUTUBE_CHANNEL_PATH_RE = re.compile(r'^/(@[^/]+|(?:channel|user|c)/[^/]+)(?:/.*)?$', re.IGNORECASE)
+_YOUTUBE_NOT_LIVE_ERROR = (
+    "This YouTube video isn't a live stream. Custom channels need a live "
+    'stream; to make a channel from videos or playlists, use a tool such '
+    'as ErsatzTV or Tunarr.'
+)
+# yt-dlp options that keep a playlist (a channel page, or watch?v=…&list=…) from
+# being extracted video by video: that ran for minutes in the web worker and got
+# the container OOM-killed (issue #148).  A playlist never yields a stream here
+# anyway.  playlist_items also stops a long list from being paged through.
+_YTDLP_NO_PLAYLIST_OPTS = {
+    'noplaylist': True,
+    'extract_flat': 'in_playlist',
+    'playlist_items': '1',
+}
+
+
+def is_youtube_page(url: str | None) -> bool:
+    return bool(url and (_YOUTUBE_RE.match(url) or _YOUTUBE_ALT_RE.match(url)))
+
+
+def _youtube_live_url(url: str) -> str:
+    """A channel URL (any tab) pointed at the channel's current live stream;
+    any other YouTube URL unchanged."""
+    parts = urlsplit(url)
+    match = _YOUTUBE_CHANNEL_PATH_RE.match(parts.path)
+    if not match or (parts.hostname or '').lower().endswith('youtu.be'):
+        return url
+    return f'https://www.youtube.com/{match.group(1)}/live'
+
+
 _TWITCH_RE = re.compile(
     r'^https?://(www\.)?(twitch\.tv/(?:videos/|clip/|[^/?#]+)|player\.twitch\.tv/[^?#]+)',
     re.IGNORECASE,
@@ -491,7 +528,7 @@ class StreamDetector:
         self._detect_budget_hit = False
         self._set_stage('starting', urlsplit(input_url).netloc or None)
         # Fast path for yt-dlp-native sites we know it can own cleanly.
-        if _YOUTUBE_RE.match(input_url):
+        if is_youtube_page(input_url):
             self._set_stage('yt-dlp', urlsplit(input_url).netloc or None)
             try:
                 return self._resolve_youtube(input_url)
@@ -3933,6 +3970,7 @@ class StreamDetector:
                 'skip_download': True,
                 'format': 'best[protocol~=m3u8]/best',
             }
+            ydl_opts.update(_YTDLP_NO_PLAYLIST_OPTS)
             ydl_opts.update(self._ytdlp_log_opts('[yt-dlp:generic]'))
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=False)
@@ -4042,6 +4080,7 @@ class StreamDetector:
                 resolver='yt-dlp',
             )
 
+        url = _youtube_live_url(url)
         last_error = 'Extraction failed'
         # Remember the first client that returned only a throttled (n-param
         # unsolved) URL. If no client yields a clean URL we report a specific
@@ -4075,6 +4114,7 @@ class StreamDetector:
                         }
                     },
                 }
+                ydl_opts.update(_YTDLP_NO_PLAYLIST_OPTS)
                 ydl_opts.update(self._ytdlp_log_opts(f'[yt-dlp:{client}]'))
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     info = ydl.extract_info(url, download=False)
@@ -4082,6 +4122,12 @@ class StreamDetector:
                 if not info:
                     logger.debug('[youtube] client=%s returned no info', client)
                     continue
+
+                if info.get('_type') in ('playlist', 'multi_video'):
+                    logger.info('[youtube] %s is a playlist, not a live stream', url[:80])
+                    return DetectionResult(
+                        error=_YOUTUBE_NOT_LIVE_ERROR, is_youtube=True, resolver='yt-dlp',
+                    )
 
                 # Custom channels pass a live stream through; an upload (or an
                 # ended livestream) only yields one progressive file, which
@@ -4091,11 +4137,7 @@ class StreamDetector:
                 if live_status in ('not_live', 'was_live', 'post_live'):
                     logger.info('[youtube] %s is not live (live_status=%s)', url[:80], live_status)
                     return DetectionResult(
-                        error=(
-                            "This YouTube video isn't a live stream. Custom channels need a live "
-                            'stream; to make a channel from videos or playlists, use a tool such '
-                            'as ErsatzTV or Tunarr.'
-                        ),
+                        error=_YOUTUBE_NOT_LIVE_ERROR,
                         is_youtube=True,
                         resolver='yt-dlp',
                     )
@@ -4142,6 +4184,14 @@ class StreamDetector:
             except Exception as exc:
                 last_error = str(exc)
                 logger.debug('[youtube] client=%s failed: %s', client, exc)
+                # About the channel, not the client: the others say the same.
+                if 'channel is not currently live' in last_error:
+                    logger.info('[youtube] %s: channel is not live', url[:80])
+                    return DetectionResult(
+                        error="This YouTube channel isn't live right now. Custom channels need a live stream.",
+                        is_youtube=True,
+                        resolver='yt-dlp',
+                    )
                 continue
 
         # Every client either failed or returned only throttled URLs. We don't

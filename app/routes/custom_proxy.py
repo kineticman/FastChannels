@@ -37,6 +37,10 @@ def configure_custom_proxy(*, unavailable_response, stream_upstream_response) ->
 # Key: channel.id  Value: (stream_url, headers, monotonic_timestamp, resolver)
 _CUSTOM_STREAM_CACHE: dict[int, tuple[str, dict, float, str]] = {}
 _REDETECT_TTL = 300  # seconds
+# YouTube resolves that failed: channel id -> (page URL, error, time). A DVR
+# retries a failed tune at once; each retry would run yt-dlp again (issue #148).
+_YOUTUBE_FAIL_CACHE: dict[int, tuple[str, str | None, float]] = {}
+_YOUTUBE_FAIL_TTL = 30  # seconds
 _REDETECT_TTL_LIVE = 60  # seconds for rolling direct-video clips behind a live wrapper
 
 # Variant URL stored in Redis so ALL gunicorn workers share the same Wowza worker
@@ -361,8 +365,17 @@ def _redetect_custom_stream_with_info(channel, ttl: int = _REDETECT_TTL) -> tupl
     from ..scrapers.stream_detector import StreamDetector
 
     page_url = channel.page_url or channel.stream_url
+    failed = _YOUTUBE_FAIL_CACHE.get(channel_id)
+    if failed and failed[0] == page_url and now - failed[2] < _YOUTUBE_FAIL_TTL:
+        return channel.stream_url or '', stored_hdrs, {
+            'path': 'detect-failed-cached',
+            'resolver': 'yt-dlp',
+            'elapsed_ms': int((_time.monotonic() - started) * 1000),
+            'error': failed[1],
+        }
     result = StreamDetector().detect(page_url)
     if result.success and result.stream_url:
+        _YOUTUBE_FAIL_CACHE.pop(channel_id, None)
         stream_url = result.stream_url
         headers = result.headers or {}
         resolver = result.resolver or 'detector'
@@ -405,6 +418,8 @@ def _redetect_custom_stream_with_info(channel, ttl: int = _REDETECT_TTL) -> tupl
             'stream_type': detected_type,
         }
 
+    if result.is_youtube:
+        _YOUTUBE_FAIL_CACHE[channel_id] = (page_url, result.error, _time.monotonic())
     logger.warning('[custom-redetect] detection failed for channel %d (%s): %s',
                    channel_id, (page_url or '')[:80], result.error)
     return channel.stream_url or '', stored_hdrs, {
@@ -800,6 +815,11 @@ def custom_live_manifest(channel_id: str):
 
     if channel.page_url:
         stream_url, custom_headers = _redetect_custom_stream(channel, ttl=_REDETECT_TTL_LIVE)
+        # Nothing live: stream_url is still the YouTube page itself, and a web
+        # page is no segment to hand a client.
+        from ..scrapers.stream_detector import is_youtube_page
+        if is_youtube_page(stream_url):
+            return _unavailable_response()
     else:
         stream_url = channel.stream_url or ''
         custom_headers = channel.custom_headers or {}
