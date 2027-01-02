@@ -33,6 +33,7 @@ Key facts established by probing:
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -448,7 +449,30 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
                 },
             }
 
-        return self.fairplay_cached(raw_url, mint)
+        # A deferred cache write can arrive after the user changes providers.
+        # Bind paid rights to the Adobe registration, never to a rotating token.
+        requestor = _BRANDS[brand][1]
+        scope = ''
+        if requestor and not free:
+            auth = self._mvpd_auth().get(requestor) or {}
+            if not auth.get('client_id'):
+                raise self._sign_in_needed(
+                    'Disney TVE: not signed in yet — sign in from its card on the Sources page.')
+            identity = [auth.get(k) for k in ('mso_id', 'client_id', 'device_fingerprint', 'captured_at')]
+            scope = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        return self.fairplay_cached(raw_url, mint, scope=scope)
+
+    def expire_rejected_fairplay(self, raw_url, response):
+        if response is None or (response.status_code != 401 and
+                                (response.status_code, _error(response).get('code')) not in _STALE_LICENSE_ERRORS):
+            return False
+        self._set_fairplay_session(raw_url, {})
+        if response.status_code == 401:
+            brand = self._stream_parts(raw_url)[0]
+            tokens = dict(self.cache.get('disney_bam_tokens') or {})
+            tokens.pop(_BRANDS[brand][0], None)
+            self._update_cache('disney_bam_tokens', tokens)
+        return True
 
     def _mint(self, brand: str, channel_id: str, free: bool, fairplay: bool = False) -> dict:
         key_name, requestor, resource = _BRANDS[brand][:3]

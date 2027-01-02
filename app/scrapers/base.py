@@ -842,24 +842,36 @@ class BaseScraper(ABC):
         """Return a server-only session with manifest, license_url and license_headers."""
         return None
 
-    def fairplay_cached(self, key: str, mint) -> dict | None:
-        """Reuse the same rights context across the manifest and license requests."""
+    def _set_fairplay_session(self, key, session):
+        # Only write this channel. The store merges concurrent tunes and prunes
+        # expired entries, including the empty marker for a rejected session.
+        self.cache.setdefault('fairplay_sessions', {})[key] = session
+        self._pending_cache_updates.setdefault('fairplay_sessions', {})[key] = session
+
+    def fairplay_cached(self, key: str, mint, *, scope: str = '') -> dict | None:
+        """Keep manifest and license rights together for one sign-in."""
         now = time.time()
-        sessions = {k: v for k, v in (self.cache.get('fairplay_sessions') or {}).items()
-                    if isinstance(v, dict) and float(v.get('expires_at') or 0) > now}
-        if key not in sessions:
-            data = mint()
-            if not data:
-                return None
-            sessions[key] = {'expires_at': now + 600, **data}
-            self._update_cache('fairplay_sessions', sessions)
-        return sessions[key]
+        cached = (self.cache.get('fairplay_sessions') or {}).get(key)
+        if (cached and cached.get('scope') == scope
+                and float(cached.get('expires_at') or 0) > now):
+            return cached
+        data = mint()
+        if not data:
+            return None
+        session = {'expires_at': now + 600, 'scope': scope, **data}
+        self._set_fairplay_session(key, session)
+        return session
+
+    def expire_rejected_fairplay(self, raw_url: str, response) -> bool:
+        """Return True if the provider rejected stale credentials and a retry can help."""
+        return False
 
     def fairplay_license(self, spc: bytes, key_uri: str, session: dict) -> bytes:
         """Raw SPC/CKC exchange. Providers needing the SKD URI or wrapping override this."""
         response = requests.post(session['license_url'], data=spc, timeout=20, allow_redirects=False,
                                  headers={'Content-Type': 'application/octet-stream',
                                           **(session.get('license_headers') or {})})
+        response.raise_for_status()
         ckc = response.content
         mime = response.headers.get('Content-Type', '').lower()
         if (response.status_code != 200 or not ckc.strip() or mime.startswith('text/')

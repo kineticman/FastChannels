@@ -266,11 +266,8 @@ def persist_source_cache_updates(source_id: int, updates: dict | None, *, wait: 
                 for key, value in updates.items():
                     row = existing.get(key)
                     if row is None:
-                        db.session.add(SourceCache(
-                            source_id=source_id,
-                            cache_key=key,
-                            value=copy.deepcopy(value),
-                        ))
+                        row = SourceCache(source_id=source_id, cache_key=key, value=copy.deepcopy(value))
+                        db.session.add(row)
                     elif (
                         key in _MERGE_CACHE_KEYS
                         and isinstance(value, dict)
@@ -278,16 +275,15 @@ def persist_source_cache_updates(source_id: int, updates: dict | None, *, wait: 
                     ):
                         # Union over the fresh DB value (new wins per entry); a new
                         # dict object so SQLAlchemy flags the JSON column dirty.
-                        merged = {**row.value, **copy.deepcopy(value)}
-                        if key == "fairplay_sessions":
-                            # Each entry names its own expiry; the union would
-                            # otherwise bring back the ones the writer pruned.
-                            now = time.time()
-                            merged = {k: v for k, v in merged.items()
-                                      if isinstance(v, dict) and float(v.get("expires_at") or 0) > now}
-                        row.value = merged
+                        row.value = {**row.value, **copy.deepcopy(value)}
                     else:
                         row.value = copy.deepcopy(value)
+                    # Prune after merging so expired rights and rejection markers
+                    # cannot survive a deferred write, even on first insert.
+                    if key == "fairplay_sessions" and isinstance(row.value, dict):
+                        now = time.time()
+                        row.value = {k: v for k, v in row.value.items()
+                                     if isinstance(v, dict) and float(v.get("expires_at") or 0) > now}
                 if not wait:
                     return _commit_without_waiting('cache', source_id, updates)
                 db.session.commit()

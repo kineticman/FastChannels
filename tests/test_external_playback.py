@@ -188,3 +188,135 @@ def test_signed_in_tve(client, upstream, monkeypatch, drm, variant):
     assert url.endswith('/dtc-tve/' + variant)
     assert body['tveAuth']['accessToken'] == 'adobe-secret'
     assert b'adobe-secret' not in result.data
+
+
+def test_unsupported_system_before_mint(client, monkeypatch):
+    monkeypatch.setattr(Disney, 'playback_drm', ('widevine',))
+    result = tune(client)
+    assert (result.status_code, result.json['code']) == (409, 'drm_not_available')
+    assert not Disney._bam_token.called
+
+
+def test_merge_prunes_expiry_and_keeps_other_channels(client):
+    import time
+    from app.config_store import persist_source_cache_updates, load_source_cache
+
+    sid = Source.query.one().id
+    fresh = {'expires_at': time.time() + 600}
+    stale = {'expires_at': 1}
+    for entries in ({'one': fresh, 'old': stale, 'revoked': fresh},
+                    {'two': fresh, 'expired': stale, 'revoked': {}}):
+        assert persist_source_cache_updates(sid, {'fairplay_sessions': entries})
+        assert 'old' not in load_source_cache(sid)['fairplay_sessions']
+    assert load_source_cache(sid)['fairplay_sessions'] == {'one': fresh, 'two': fresh}
+
+
+@pytest.mark.parametrize('operation', ['switch', 'reset', 'relink'])
+def test_disney_cleanup(client, upstream, monkeypatch, operation):
+    from types import SimpleNamespace
+    from app.models import SourceCache, TVEAccount
+    from app.tve.accounts import clear_signin_state
+    from app.tve.link_login import _Disney
+
+    assert tune(client).status_code == 200
+    assert SourceCache.query.filter_by(cache_key='fairplay_sessions').count() == 1
+    if operation == 'switch':
+        clear_signin_state(Source.query.one(), None)
+        db.session.commit()
+    elif operation == 'reset':
+        from app.routes import api_tve
+        from app.tve.mvpd import hulu
+        import redis
+        monkeypatch.setattr(api_tve, '_os', SimpleNamespace(path=SimpleNamespace(isdir=lambda _: False)))
+        monkeypatch.setattr(hulu, 'unlink_shared', Mock())
+        monkeypatch.setattr(redis, 'from_url', Mock())
+        assert api_tve.tve_reset().json['ok']
+    else:
+        account = TVEAccount(provider_id='mvpd', display_name='test', config={})
+        db.session.add(account)
+        db.session.commit()
+        adobe = Mock(client_id='new', client_secret='secret', access_token='token')
+        adobe._bearer_headers.return_value = {}
+        adobe._post.return_value = response(b'{"decisions":[]}')
+        link = _Disney(account, 'mso', None)
+        assert link.save(dict(client=adobe, requestor='dtci', fingerprint='new'), {}) == 'authorized'
+    db.session.expire_all()
+    assert not SourceCache.query.filter_by(cache_key='fairplay_sessions').count()
+
+
+def test_old_session_cannot_follow_a_changed_account(client, upstream, monkeypatch):
+    Channel.query.one().stream_url = 'disney-tve://001/vid/abc'
+    db.session.commit()
+    auth = {'dtci': dict(client_id='first', device_fingerprint='device', mso_id='mso')}
+    monkeypatch.setattr(Disney, '_mvpd_auth', lambda self: auth)
+    monkeypatch.setattr(Disney, '_sign_in_needed', staticmethod(TVEAuthError))
+    mint = Mock(return_value=dict(manifest_url='https://cdn/abc', token='secret', rights_ctx='rights'))
+    monkeypatch.setattr(Disney, '_mint', mint)
+    assert tune(client).status_code == 200
+    auth['dtci']['client_id'] = 'second'
+    assert tune(client).status_code == 200
+    assert mint.call_count == 2
+    auth.clear()
+    assert tune(client).json['code'] == 'sign_in_needed'
+    assert client.post(LICENSE, headers=KEY, data=b'spc').status_code == 502
+    assert not upstream.called
+
+
+@pytest.mark.parametrize('status', [401, 403])
+def test_stale_rights_retry_once(client, upstream, status):
+    assert tune(client).status_code == 200
+    upstream.side_effect = [response(b'{"errors":[{"code":"playback-rights-context.rejected"}]}', status),
+                            response(b'new-license')]
+    assert client.post(LICENSE, headers=KEY, data=b'spc').data == b'new-license'
+    assert Disney._post_playback.call_count == 2
+    assert [call.kwargs['data'] for call in upstream.call_args_list] == [b'spc', b'spc']
+
+
+def test_second_rejection_drops_rights(client, upstream):
+    upstream.return_value = response(b'{}', 401)
+    assert client.post(LICENSE, headers=KEY, data=b'spc').status_code == 502
+    assert upstream.call_count == 2
+    assert tune(client).status_code == 200
+    assert Disney._post_playback.call_count == 3
+
+
+@pytest.mark.parametrize('failure', [False, True])
+@pytest.mark.parametrize('write_error', [None, RuntimeError('storage')])
+def test_deferred_write_preserves_response(client, monkeypatch, failure, write_error):
+    def resolve(self, raw):
+        self._update_config('sample', 1)
+        self._update_cache('sample', 1)
+        if failure:
+            raise TVEAuthError('fixture')
+        return dict(manifest='https://cdn/channel', license_url='https://license')
+
+    config, cache = Mock(return_value=False), Mock(return_value=False, side_effect=write_error)
+    monkeypatch.setattr(Disney, 'resolve_fairplay', resolve)
+    monkeypatch.setattr(play, 'persist_source_config_updates', config)
+    monkeypatch.setattr(play, 'persist_source_cache_updates', cache)
+    result = tune(client)
+    assert result.status_code == (502 if failure else 200)
+    if failure:
+        assert result.json['code'] == 'sign_in_needed'
+    for save in (config, cache):
+        save.assert_called_once_with(Source.query.one().id, {'sample': 1}, wait=False)
+
+
+def test_certificate_cache(client, upstream, monkeypatch):
+    cache = Mock()
+    cache.get.return_value = None
+    monkeypatch.setattr(play, '_amazon_sht_redis', lambda: cache)
+    url = tune(client).json['drm']['certificate_url']
+    requests.get.return_value = response(b'<html>error</html>')
+    assert client.get(url).status_code == 502
+    assert not cache.setex.called
+    requests.get.return_value = response(b'\x00\xffcert')
+    assert client.get(url).data == b'\x00\xffcert'
+    key, ttl, value = cache.setex.call_args.args
+    assert ttl == 86400 and isinstance(value, str)
+    cache.get.return_value = value
+    assert client.get(url).data == b'\x00\xffcert'
+    cache.get.assert_called_with(key)
+    assert requests.get.call_count == 2
+    cache.get.side_effect = cache.setex.side_effect = OSError('cache offline')
+    assert client.get(url).data == b'\x00\xffcert'
