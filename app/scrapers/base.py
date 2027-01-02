@@ -1,6 +1,8 @@
 import copy
 import logging
+import math
 import socket
+import time
 import unicodedata
 from abc import ABC, abstractmethod
 from typing import Optional
@@ -272,6 +274,12 @@ def mask_username(username: str | None) -> str:
     else:
         masked = f'{local[:2]}***{local[-2:]}'
     return masked + (sep + domain if sep else '')
+
+
+def fairplay_session_active(entry, now):
+    """Ignore malformed and expired entries both on lookup and on cache merge."""
+    expiry = entry.get('expires_at') if isinstance(entry, dict) else None
+    return isinstance(expiry, (int, float)) and now < expiry < math.inf
 
 
 def merge_config_updates(existing: dict | None, updates: dict | None) -> dict:
@@ -831,6 +839,53 @@ class BaseScraper(ABC):
         """Headers to attach when proxying a DRM license request to the license server.
         Override in scrapers that require auth on their license server."""
         return {}
+
+    # External playback is opt-in. Listing a channel must never mint a stream.
+    playback_drm: tuple[str, ...] = ()
+    fairplay_certificate_url = ''
+    fairplay_content_id = 'after_scheme'
+
+    def resolve_fairplay(self, raw_url: str) -> dict | None:
+        """Return a server-only session with manifest, license_url and license_headers."""
+        return None
+
+    def _set_fairplay_session(self, key, session):
+        # Only write this channel. The store merges concurrent tunes and prunes
+        # expired entries, including the empty marker for a rejected session.
+        self.cache.setdefault('fairplay_sessions', {})[key] = session
+        self._pending_cache_updates.setdefault('fairplay_sessions', {})[key] = session
+
+    def fairplay_cached(self, key: str, mint, *, scope: str = '') -> dict | None:
+        """Keep manifest and license rights together for one sign-in."""
+        now = time.time()
+        cached = (self.cache.get('fairplay_sessions') or {}).get(key)
+        if fairplay_session_active(cached, now) and cached.get('scope') == scope:
+            if cached.get('rejected'):
+                raise ValueError('FairPlay license refresh temporarily unavailable')
+            return cached
+        data = mint()
+        if not data:
+            return None
+        session = {'expires_at': now + 600, 'scope': scope, **data}
+        self._set_fairplay_session(key, session)
+        return session
+
+    def expire_rejected_fairplay(self, raw_url: str, response) -> bool:
+        """Return True if the provider rejected stale credentials and a retry can help."""
+        return False
+
+    def fairplay_license(self, spc: bytes, key_uri: str, session: dict) -> bytes:
+        """Raw SPC/CKC exchange. Providers needing the SKD URI or wrapping override this."""
+        response = requests.post(session['license_url'], data=spc, timeout=20, allow_redirects=False,
+                                 headers={'Content-Type': 'application/octet-stream',
+                                          **(session.get('license_headers') or {})})
+        response.raise_for_status()
+        ckc = response.content
+        mime = response.headers.get('Content-Type', '').lower()
+        if (response.status_code != 200 or not ckc.strip() or mime.startswith('text/')
+                or 'json' in mime or 'xml' in mime or ckc.lstrip().startswith((b'{', b'[', b'<'))):
+            raise ValueError('FairPlay license refused')
+        return ckc
 
     @classmethod
     def get_license_url(cls, config: dict, channel_id: str | None = None) -> str | None:

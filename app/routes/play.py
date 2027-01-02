@@ -7,6 +7,7 @@ is automatically marked is_active=False so it drops out of M3U/EPG output.
 It remains visible in the admin channels page so users can see what was
 disabled and manually re-enable if desired.
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -3657,6 +3658,133 @@ def license_certificate(source_name: str):
     abort(502)
 
 
+
+
+def _save_playback_updates(source_id, scraper):
+    from ..extensions import db
+
+    # Like other play routes, use the short lock timeout. A deferred cache
+    # write must not replace an entitlement error or discard a usable tune.
+    for persist, updates in ((persist_source_config_updates, scraper._pending_config_updates),
+                             (persist_source_cache_updates, scraper._pending_cache_updates)):
+        if updates:
+            try:
+                persist(source_id, updates, wait=False)
+            except Exception as exc:
+                db.session.rollback()
+                logger.warning('[playback] source %s persistence failed (%s)', source_id, type(exc).__name__)
+
+
+def resolve_playback(channel, drm):
+    """Resolve an external tune and save the credentials needed by subsequent requests."""
+    scraper = registry.get(channel.source.name)(config=channel.source.config or {})
+    try:
+        if drm == 'fairplay':
+            session = scraper.resolve_fairplay(channel.stream_url)
+            if session and not (session.get('license_url') and scraper.fairplay_certificate_url):
+                return scraper, None
+        else:
+            session = {'manifest': scraper.resolve(channel.stream_url)}
+        if not session or not (session.get('manifest') or '').startswith(('https://', 'http://')):
+            return scraper, None
+        return scraper, session
+    finally:
+        _save_playback_updates(channel.source_id, scraper)
+
+
+def _fairplay_channel(source_name, channel_id):
+    from .external_player import _catalog_channel
+    cls = registry.get(source_name)
+    if not cls or 'fairplay' not in cls.playback_drm or not channel_id:
+        abort(404)
+    channel = _catalog_channel(source_name, channel_id)
+    if channel is None:
+        abort(404)
+    if _channel_is_retired(channel):
+        abort(410)
+    return channel
+
+
+def _fairplay_session(channel):
+    try:
+        scraper, session = resolve_playback(channel, 'fairplay')
+    except Exception as exc:
+        logger.warning('[fairplay] resolve failed (%s)', type(exc).__name__)
+        abort(502)
+    if not session:
+        abort(502)
+    return scraper, session
+
+
+@play_bp.get('/play/<source_name>/<channel_id>/fairplay.m3u8')
+def fairplay_manifest(source_name, channel_id):
+    channel = _fairplay_channel(source_name, channel_id)
+    _, session = _fairplay_session(channel)
+    response = redirect(session['manifest'], 302)
+    response.cache_control.no_store = True
+    return response
+
+
+@play_bp.get('/play/<source_name>/fairplay/certificate')
+def fairplay_certificate(source_name):
+    _fairplay_channel(source_name, request.args.get('channel_id'))
+    url = registry.get(source_name).fairplay_certificate_url
+    key = 'fairplay:cert:' + hashlib.sha256(url.encode()).hexdigest()
+    redis = _amazon_sht_redis()
+    if redis:
+        try:
+            cached = redis.get(key)
+            if cached:
+                return Response(base64.b64decode(cached, validate=True), mimetype='application/octet-stream')
+        except Exception:
+            logger.debug('[fairplay] certificate cache unavailable')
+    try:
+        result = _requests.get(url, timeout=15)
+        result.raise_for_status()
+    except _requests.RequestException:
+        abort(502)
+    mime = result.headers.get('Content-Type', '').lower()
+    if (result.status_code != 200 or not result.content.strip() or mime.startswith('text/')
+            or 'json' in mime or 'xml' in mime or result.content.lstrip().startswith((b'<', b'{', b'['))):
+        abort(502)
+    if redis:
+        try:
+            redis.setex(key, 86400, base64.b64encode(result.content).decode('ascii'))
+        except Exception:
+            logger.debug('[fairplay] certificate cache write failed')
+    return Response(result.content, mimetype='application/octet-stream')
+
+
+@play_bp.post('/play/<source_name>/fairplay/license')
+def fairplay_license(source_name):
+    channel = _fairplay_channel(source_name, request.args.get('channel_id'))
+    key_uri = request.headers.get('X-FC-Key-URI', '')
+    spc = request.stream.read(131073)
+    if len(spc) > 131072:
+        abort(413)
+    if not spc or not key_uri.startswith('skd://') or not key_uri[6:].strip():
+        abort(400)
+    scraper = registry.get(source_name)(config=channel.source.config or {})
+    try:
+        for attempt in range(2):
+            session = scraper.resolve_fairplay(channel.stream_url)
+            if not session:
+                raise ValueError('Missing FairPlay session')
+            try:
+                ckc = scraper.fairplay_license(spc, key_uri, session)
+                break
+            except _requests.HTTPError as exc:
+                # Retire rejected credentials even if the single retry fails.
+                if not scraper.expire_rejected_fairplay(channel.stream_url, exc.response) or attempt:
+                    raise
+    except Exception as exc:
+        logger.warning('[fairplay] license failed (%s)', type(exc).__name__)
+        abort(502)
+    finally:
+        _save_playback_updates(channel.source_id, scraper)
+    if not ckc:
+        abort(502)
+    return Response(ckc, mimetype='application/octet-stream', headers={'Cache-Control': 'no-store'})
 
 
 @play_bp.route('/play/<source_name>/<channel_id>.m3u8')

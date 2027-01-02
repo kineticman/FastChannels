@@ -11,7 +11,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.extensions import db
 from app.models import Source, SourceCache
-from app.scrapers.base import merge_config_updates
+from app.scrapers.base import fairplay_session_active, merge_config_updates
 
 logger = logging.getLogger(__name__)
 
@@ -219,7 +219,7 @@ def load_source_cache_by_name(source_name: str, *, keys=None, exclude=None) -> d
 # audit reports) prune by deleting keys, so they MUST fully replace the row value.
 _MERGE_CACHE_KEYS = frozenset({
     "stream_url_cache", "play_id_cache", "selector_url_cache", "dash_cache",
-    "drm_param_cache", "hbomax_streams", "discovery_streams",
+    "drm_param_cache", "hbomax_streams", "discovery_streams", "fairplay_sessions",
 })
 
 
@@ -266,11 +266,8 @@ def persist_source_cache_updates(source_id: int, updates: dict | None, *, wait: 
                 for key, value in updates.items():
                     row = existing.get(key)
                     if row is None:
-                        db.session.add(SourceCache(
-                            source_id=source_id,
-                            cache_key=key,
-                            value=copy.deepcopy(value),
-                        ))
+                        row = SourceCache(source_id=source_id, cache_key=key, value=copy.deepcopy(value))
+                        db.session.add(row)
                     elif (
                         key in _MERGE_CACHE_KEYS
                         and isinstance(value, dict)
@@ -281,6 +278,12 @@ def persist_source_cache_updates(source_id: int, updates: dict | None, *, wait: 
                         row.value = {**row.value, **copy.deepcopy(value)}
                     else:
                         row.value = copy.deepcopy(value)
+                    # Prune after merging so expired rights and rejection markers
+                    # cannot survive a deferred write, even on first insert.
+                    if key == "fairplay_sessions" and isinstance(row.value, dict):
+                        now = time.time()
+                        row.value = {k: v for k, v in row.value.items()
+                                     if fairplay_session_active(v, now)}
                 if not wait:
                     return _commit_without_waiting('cache', source_id, updates)
                 db.session.commit()

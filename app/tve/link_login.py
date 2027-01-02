@@ -702,6 +702,10 @@ class _Disney:
         }
         cfg['disney_mvpd_auth'] = auth
         self.account.config = cfg
+        # Replace the account and drop its rights in the same transaction.
+        # Writing {} would merge the old FairPlay entries back in.
+        from ..models import SourceCache
+        SourceCache.query.filter_by(source_id=self.source.id, cache_key='fairplay_sessions').delete()
         db.session.commit()
         self.scraper._update_cache('disney_adobe_tokens', {})
         self.scraper._update_cache('disney_streams', {})

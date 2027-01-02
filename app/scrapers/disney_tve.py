@@ -33,6 +33,7 @@ Key facts established by probing:
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -85,6 +86,8 @@ _STATION_MVPDS = ('Comcast_SSO', 'Spectrum', 'Charter_Direct', 'DTV', 'Cox', 'Ve
 _BAM_GRAPH = 'https://disney-entertainment.api.edge.bamgrid.com/graph/v1/device/graphql'
 _PLAYBACK = 'https://disney-entertainment.playback.edge.bamgrid.com/v7/playback'
 _LICENSE_URL = 'https://disney-entertainment.playback.edge.bamgrid.com/widevine/v1/channel/obtain-license'
+_FAIRPLAY_LICENSE_URL = 'https://disney-entertainment.playback.edge.bamgrid.com/fairplay/v1/channel/obtain-license'
+_FAIRPLAY_CERT_URL = 'https://playback-certs.bamgrid.com/static/v1.0/disney/fairplay.cer'
 _BAM_HEADERS = {
     'User-Agent': UA,
     'Origin': 'https://abc.com',
@@ -148,6 +151,8 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
     scrape_interval = 360
     stream_audit_enabled = True
     license_url = _LICENSE_URL
+    playback_drm = ('widevine', 'fairplay')
+    fairplay_certificate_url = _FAIRPLAY_CERT_URL
     # Widevine CENC on every channel — the HLS master reads as clear to the
     # generic audit, so bridge from the first scrape.
     all_channels_require_drm_bridge = True
@@ -387,18 +392,23 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
             raise
         return raw_url
 
-    def resolve(self, raw_url: str) -> str:
+    @staticmethod
+    def _stream_parts(raw_url: str):
         if not raw_url.startswith(SCHEME):
             raise ValueError(f'Unsupported Disney TVE stream URL: {raw_url}')
         path, _, query = raw_url[len(SCHEME):].partition('?')
         brand, vid, channel_id = (path.split('/') + ['', ''])[:3]
         if brand not in _BRANDS or not vid or not channel_id:
             raise ValueError(f'Unsupported Disney TVE stream URL: {raw_url}')
+        return brand, vid, channel_id, 'free=1' in query
+
+    def resolve(self, raw_url: str) -> str:
+        brand, vid, channel_id, free = self._stream_parts(raw_url)
         streams = dict(self.cache.get('disney_streams') or {})
         cached = streams.get(vid)
         if cached and time.time() - float(cached.get('cached_at', 0)) < _STREAM_CACHE_TTL:
             return cached['manifest_url']
-        streams[vid] = self._mint(brand, channel_id, free='free=1' in query)
+        streams[vid] = self._mint(brand, channel_id, free=free)
         self._update_cache('disney_streams', streams)
         return streams[vid]['manifest_url']
 
@@ -424,16 +434,69 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
         entry = (config.get('disney_streams') or {}).get(channel_id) or {}
         return time.time() - float(entry.get('cached_at') or 0) > _REMINT_COOLDOWN
 
-    def _mint(self, brand: str, channel_id: str, free: bool) -> dict:
+    def resolve_fairplay(self, raw_url: str) -> dict | None:
+        brand, _, channel_id, free = self._stream_parts(raw_url)
+
+        def mint():
+            minted = self._mint(brand, channel_id, free=free, fairplay=True)
+            return {
+                'manifest': minted['manifest_url'],
+                'license_url': _FAIRPLAY_LICENSE_URL,
+                'license_headers': {
+                    **_BAM_HEADERS,
+                    'Authorization': minted['token'],
+                    'x-playback-rights-authorization': minted['rights_ctx'],
+                },
+            }
+
+        # A deferred cache write can arrive after the user changes providers.
+        # Bind paid rights to the Adobe registration, never to a rotating token.
+        requestor = _BRANDS[brand][1]
+        scope = ''
+        if requestor and not free:
+            auth = self._mvpd_auth().get(requestor) or {}
+            if not auth.get('client_id'):
+                raise self._sign_in_needed(
+                    'Disney TVE: not signed in yet — sign in from its card on the Sources page.')
+            identity = [auth.get(k) for k in ('mso_id', 'client_id', 'device_fingerprint', 'captured_at')]
+            scope = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        return self.fairplay_cached(raw_url, mint, scope=scope)
+
+    def expire_rejected_fairplay(self, raw_url, response):
+        if response is None or (response.status_code != 401 and
+                                (response.status_code, _error(response).get('code')) not in _STALE_LICENSE_ERRORS):
+            return False
+        # Forget rejected rights locally for the route's single immediate retry.
+        # A successful mint replaces the pending cooldown. If the retry
+        # fails before reaching the license server, the next request must wait.
+        rejected = self.cache['fairplay_sessions'].pop(raw_url)
+        self._pending_cache_updates.setdefault('fairplay_sessions', {})[raw_url] = {
+            'expires_at': time.time() + _REMINT_COOLDOWN,
+            'scope': rejected['scope'],
+            'rejected': True,
+        }
+        if response.status_code == 401:
+            brand = self._stream_parts(raw_url)[0]
+            tokens = dict(self.cache.get('disney_bam_tokens') or {})
+            key = _BRANDS[brand][0]
+            if (tokens.get(key) or {}).get('token') == rejected['license_headers']['Authorization']:
+                tokens.pop(key, None)
+                self._update_cache('disney_bam_tokens', tokens)
+        return True
+
+    def _mint(self, brand: str, channel_id: str, free: bool, fairplay: bool = False) -> dict:
         key_name, requestor, resource = _BRANDS[brand][:3]
         token = self._bam_token(key_name)
         playback_id = base64.b64encode(json.dumps(
             {'channelId': channel_id, 'contentType': 'linear', 'sourceId': 'disney-entertainment-static'},
             separators=(',', ':')).encode()).decode()
-        body = _playback_body(playback_id)
+        body = _playback_body(playback_id, fairplay=fairplay)
+        variant = 'cbcs-high' if fairplay else 'ctr-regular'
         if free or not requestor:
-            r = self._post_playback(f'{_PLAYBACK}/tve/ctr-regular', body, token)
-            return self._parse_playback(r, brand, key_name)
+            r = self._post_playback(f'{_PLAYBACK}/tve/{variant}', body, token)
+            parsed = self._parse_playback(r, brand, key_name)
+            parsed['token'] = token
+            return parsed
         auth = self._mvpd_auth().get(requestor) or {}
         if not auth.get('client_id'):
             raise self._sign_in_needed(
@@ -445,7 +508,7 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
             body['tveAuth'] = {'tokenType': 'ADOBE', 'resource': mrss,
                                'accessToken': self._adobe_token(requestor, auth, force=attempt > 0),
                                'deviceIdentifier': 'fingerprint ' + fingerprint, 'mvpd': auth['mso_id']}
-            r = self._post_playback(f'{_PLAYBACK}/dtc-tve/ctr-regular', body, token)
+            r = self._post_playback(f'{_PLAYBACK}/dtc-tve/{variant}', body, token)
             # 401 adobe-pass-unauthorized: usually just a stale client token.
             if not (r.status_code == 401 and _error(r).get('code') == 'adobe-pass-unauthorized'):
                 break
@@ -460,7 +523,9 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
             raise self._sign_in_needed(
                 f'Disney TVE: the {REQUESTORS[requestor]["label"]} sign-in has expired — sign in again '
                 'under Settings → TV Everywhere.')
-        return self._parse_playback(r, brand, key_name)
+        parsed = self._parse_playback(r, brand, key_name)
+        parsed['token'] = token
+        return parsed
 
     def _post_playback(self, url: str, body: dict, token: str) -> requests.Response:
         return self.session.post(url, json=body, timeout=20, headers={
@@ -498,7 +563,11 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
         # No "Bearer " prefix on the license call, unlike the other BAM requests.
         headers = {**_BAM_HEADERS, 'Content-Type': 'application/octet-stream'}
         entry = (config.get('disney_streams') or {}).get(channel_id or '') or {}
-        token = ((config.get('disney_bam_tokens') or {}).get(entry.get('key') or '') or {}).get('token')
+        # Keep the token paired with its rights context across brand token refreshes.
+        # Older stream entries only have a brand key.
+        token = entry.get('token')
+        if not token:
+            token = ((config.get('disney_bam_tokens') or {}).get(entry.get('key') or '') or {}).get('token')
         if token:
             headers['Authorization'] = token
         if entry.get('rights_ctx'):
@@ -608,7 +677,7 @@ def _jwt_claims(token: str) -> dict:
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
-def _playback_body(playback_id: str) -> dict:
+def _playback_body(playback_id: str, fairplay: bool = False) -> dict:
     return {
         'playbackId': playback_id,
         'playback': {
@@ -616,7 +685,7 @@ def _playback_body(playback_id: str) -> dict:
                 'resolution': {'max': ['1920x1080']}, 'protocol': 'HTTPS',
                 'assetInsertionStrategies': {'point': 'SGAI', 'range': 'SGAI'},
                 'playbackInitiationContext': 'ONLINE', 'frameRates': [60],
-                'videoSegmentTypes': ['FMP4'], 'encryption': ['ctr'],
+                'videoSegmentTypes': ['FMP4'], 'encryption': ['cbcs' if fairplay else 'ctr'],
                 'codecs': {'video': ['h.264'], 'audio': [{'name': 'aac', 'muxed': False}]},
                 'maxSlideDuration': '4_HOUR', 'supportsPlaylistFiltering': True, 'iframe': False,
             },

@@ -53,7 +53,7 @@ from the environment.
 For example, create a Peacock-only feed for Charon and a second feed that
 excludes Peacock. Select the second feed under **External tuners**. Refresh
 the tuner's channel list after changing the selection. The guide follows the
-catalog and `/prepare` returns 404 for channels outside the selected feed.
+catalog and both `/prepare` and `/playback` return 404 for channels outside the selected feed.
 Channels keep their master numbers.
 
 Disabling the selected feed leaves the catalog and guide empty. Choose
@@ -87,7 +87,7 @@ A missing or wrong token gets `401`. The API doesn't use the admin login, so it 
 the same whether or not an admin password is set. Responses are sent with
 `Cache-Control: no-store`.
 
-The token gates this API only. The manifest and license URLs that `prepare` returns
+The token gates this API only. The player URLs from `prepare` and `playback`
 are FastChannels' normal `/play/...` proxy routes, which are open on your network like
 every other playback URL FastChannels serves. Treat the token as a key to the channel
 list, not as protection for the streams.
@@ -101,7 +101,7 @@ All paths are under `/api/external-player/v1`.
 ```json
 {
   "version": 1,
-  "capabilities": ["catalog", "prepare", "xmltv"],
+  "capabilities": ["catalog", "prepare", "xmltv", "playback"],
   "controls_devices": false,
   "package": "com.fastchannels.player"
 }
@@ -126,7 +126,8 @@ subject to the optional feed selection. Retired channels are left out.
       "gracenote_id": "124328",
       "logo_url": "https://...",
       "group": "Latino",
-      "number": 5000
+      "number": 5000,
+      "drm": []
     }
   ]
 }
@@ -134,6 +135,9 @@ subject to the optional feed selection. Retired channels are left out.
 
 - `source` + `channel_id` together identify a channel. They're stable across scrapes;
   use them as your key and to call `prepare`.
+- `drm` lists possible systems for `/playback`. Discovery never starts a stream.
+  An empty list means the source has no integration with this endpoint.
+  Existing `/prepare` support is unchanged.
 - `tvg_id` matches the `channel` attribute in `/xmltv`.
 - `gracenote_id`, `logo_url`, `group` and `number` can be `null`. `number` is
   FastChannels' own master channel number; you're free to number channels yourself.
@@ -183,6 +187,57 @@ the user's FastChannels Player settings.
 | 404 | Not a current bridge channel, or outside the feed selected under External tuners |
 | 410 | The channel has been retired |
 | 502 | The provider couldn't be resolved right now (sign-in, entitlement, upstream outage). Retry later; the reason is in the FastChannels log, never in the response |
+
+### `POST /playback`
+
+Players with their own DRM support can tune Disney TVE directly through this API.
+Call it for every tune, requesting one system. Discard the response after the tune.
+
+```json
+{"source": "disney_tve", "channel_id": "123", "drm": "fairplay"}
+```
+
+FastChannels resolves the stream before returning the player URLs.
+
+```json
+{
+  "version": 1,
+  "stream_url": "http://fastchannels:5523/play/disney_tve/123/fairplay.m3u8",
+  "stream_type": "hls",
+  "drm": {
+    "type": "fairplay",
+    "license_url": "http://fastchannels:5523/play/disney_tve/fairplay/license?channel_id=123",
+    "certificate_url": "http://fastchannels:5523/play/disney_tve/fairplay/certificate?channel_id=123",
+    "content_id": "after_scheme"
+  }
+}
+```
+
+Follow redirects on `stream_url`. The stream type can be `hls` or `dash`.
+Disney TVE uses HLS for both systems. Keep the API token off the player requests.
+FastChannels handles provider credentials and license headers.
+
+- For `widevine`, the DRM object contains only `type` and `license_url`.
+  POST the raw challenge to receive the raw license.
+- For `fairplay`, GET the application certificate from `certificate_url`.
+  Build the key request using the playlist key URI. With `after_scheme`, use
+  everything after `skd://`. With `key_uri`, use the whole URI. With
+  `query:<name>`, use that query parameter. POST the raw SPC to `license_url`
+  with the **full** URI in the `X-FC-Key-URI` header. A successful response
+  contains the raw CKC. A license failure returns an HTTP error.
+
+Use the same license URL for renewals. The usual 401 and 503 responses apply.
+Other playback errors include `error` and a stable `code`.
+
+| HTTP | Code | Meaning |
+| --- | --- | --- |
+| 400 | `bad_request` | Invalid request or unknown DRM system |
+| 404 | `not_available` | Outside the catalog or selected feed |
+| 409 | `drm_not_available` | Requested DRM unavailable for this channel |
+| 410 | `retired` | Channel retired |
+| 502 | `sign_in_needed` | Sign in again in FastChannels |
+| 502 | `not_in_plan` | Channel outside the account plan |
+| 502 | `provider_error` | Other resolution failure, try again later |
 
 ### `GET /xmltv`
 
