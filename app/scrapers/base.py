@@ -1,5 +1,6 @@
 import copy
 import logging
+import math
 import socket
 import time
 import unicodedata
@@ -273,6 +274,12 @@ def mask_username(username: str | None) -> str:
     else:
         masked = f'{local[:2]}***{local[-2:]}'
     return masked + (sep + domain if sep else '')
+
+
+def fairplay_session_active(entry, now):
+    """Ignore malformed and expired entries both on lookup and on cache merge."""
+    expiry = entry.get('expires_at') if isinstance(entry, dict) else None
+    return isinstance(expiry, (int, float)) and now < expiry < math.inf
 
 
 def merge_config_updates(existing: dict | None, updates: dict | None) -> dict:
@@ -852,8 +859,9 @@ class BaseScraper(ABC):
         """Keep manifest and license rights together for one sign-in."""
         now = time.time()
         cached = (self.cache.get('fairplay_sessions') or {}).get(key)
-        if (cached and cached.get('scope') == scope
-                and float(cached.get('expires_at') or 0) > now):
+        if fairplay_session_active(cached, now) and cached.get('scope') == scope:
+            if cached.get('rejected'):
+                raise ValueError('FairPlay license refresh temporarily unavailable')
             return cached
         data = mint()
         if not data:

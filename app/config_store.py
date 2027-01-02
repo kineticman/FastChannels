@@ -11,7 +11,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.extensions import db
 from app.models import Source, SourceCache
-from app.scrapers.base import merge_config_updates
+from app.scrapers.base import fairplay_session_active, merge_config_updates
 
 logger = logging.getLogger(__name__)
 
@@ -283,7 +283,7 @@ def persist_source_cache_updates(source_id: int, updates: dict | None, *, wait: 
                     if key == "fairplay_sessions" and isinstance(row.value, dict):
                         now = time.time()
                         row.value = {k: v for k, v in row.value.items()
-                                     if isinstance(v, dict) and float(v.get("expires_at") or 0) > now}
+                                     if fairplay_session_active(v, now)}
                 if not wait:
                     return _commit_without_waiting('cache', source_id, updates)
                 db.session.commit()

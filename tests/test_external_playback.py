@@ -204,7 +204,7 @@ def test_merge_prunes_expiry_and_keeps_other_channels(client):
     sid = Source.query.one().id
     fresh = {'expires_at': time.time() + 600}
     stale = {'expires_at': 1}
-    for entries in ({'one': fresh, 'old': stale, 'revoked': fresh},
+    for entries in ({'one': fresh, 'old': stale, 'broken': {'expires_at': 'bogus'}, 'revoked': fresh},
                     {'two': fresh, 'expired': stale, 'revoked': {}}):
         assert persist_source_cache_updates(sid, {'fairplay_sessions': entries})
         assert 'old' not in load_source_cache(sid)['fairplay_sessions']
@@ -272,10 +272,15 @@ def test_stale_rights_retry_once(client, upstream, status):
     assert [call.kwargs['data'] for call in upstream.call_args_list] == [b'spc', b'spc']
 
 
-def test_second_rejection_drops_rights(client, upstream):
+def test_second_rejection_drops_rights(client, upstream, monkeypatch):
+    import time
+    now = time.time()
     upstream.return_value = response(b'{}', 401)
     assert client.post(LICENSE, headers=KEY, data=b'spc').status_code == 502
+    assert client.post(LICENSE, headers=KEY, data=b'spc').status_code == 502
     assert upstream.call_count == 2
+    assert Disney._post_playback.call_count == 2
+    monkeypatch.setattr(time, 'time', lambda: now + 65)
     assert tune(client).status_code == 200
     assert Disney._post_playback.call_count == 3
 
@@ -290,6 +295,8 @@ def test_deferred_write_preserves_response(client, monkeypatch, failure, write_e
             raise TVEAuthError('fixture')
         return dict(manifest='https://cdn/channel', license_url='https://license')
 
+    rollback = Mock(wraps=db.session.rollback)
+    monkeypatch.setattr(db.session, 'rollback', rollback)
     config, cache = Mock(return_value=False), Mock(return_value=False, side_effect=write_error)
     monkeypatch.setattr(Disney, 'resolve_fairplay', resolve)
     monkeypatch.setattr(play, 'persist_source_config_updates', config)
@@ -298,6 +305,8 @@ def test_deferred_write_preserves_response(client, monkeypatch, failure, write_e
     assert result.status_code == (502 if failure else 200)
     if failure:
         assert result.json['code'] == 'sign_in_needed'
+    if write_error:
+        rollback.assert_called_once_with()
     for save in (config, cache):
         save.assert_called_once_with(Source.query.one().id, {'sample': 1}, wait=False)
 
@@ -320,3 +329,33 @@ def test_certificate_cache(client, upstream, monkeypatch):
     assert requests.get.call_count == 2
     cache.get.side_effect = cache.setex.side_effect = OSError('cache offline')
     assert client.get(url).data == b'\x00\xffcert'
+
+
+def test_widevine_keeps_mint_token_across_fairplay_refresh(client, upstream, monkeypatch):
+    tokens = iter(['original', 'original', 'refreshed'])
+
+    def rotate(scraper, brand):
+        token = next(tokens)
+        scraper._update_cache('disney_bam_tokens', {brand: {'token': token}})
+        return token
+
+    monkeypatch.setattr(Disney, '_bam_token', rotate)
+    wv = tune(client, drm='widevine').json
+    assert tune(client).status_code == 200
+    upstream.side_effect = [response(b'{}', 401), response(b'ckc'), response(b'license')]
+    assert client.post(LICENSE, headers=KEY, data=b'spc').data == b'ckc'
+    assert upstream.call_args.kwargs['headers']['Authorization'] == 'refreshed'
+    assert client.post(wv['drm']['license_url'], data=b'challenge').data == b'license'
+    headers = upstream.call_args.kwargs['headers']
+    assert headers['Authorization'] == 'original'
+    assert headers['x-playback-rights-authorization'] == 'rights-ctr'
+
+
+def test_failed_remint_keeps_cooldown(client, upstream):
+    assert tune(client).status_code == 200
+    upstream.return_value = response(b'{}', 401)
+    Disney._post_playback.side_effect = requests.Timeout()
+    for _ in range(2):
+        assert client.post(LICENSE, headers=KEY, data=b'spc').status_code == 502
+    assert upstream.call_count == 1
+    assert Disney._post_playback.call_count == 2

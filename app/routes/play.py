@@ -3661,6 +3661,8 @@ def license_certificate(source_name: str):
 
 
 def _save_playback_updates(source_id, scraper):
+    from ..extensions import db
+
     # Like other play routes, use the short lock timeout. A deferred cache
     # write must not replace an entitlement error or discard a usable tune.
     for persist, updates in ((persist_source_config_updates, scraper._pending_config_updates),
@@ -3669,6 +3671,7 @@ def _save_playback_updates(source_id, scraper):
             try:
                 persist(source_id, updates, wait=False)
             except Exception as exc:
+                db.session.rollback()
                 logger.warning('[playback] source %s persistence failed (%s)', source_id, type(exc).__name__)
 
 

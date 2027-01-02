@@ -466,12 +466,22 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
         if response is None or (response.status_code != 401 and
                                 (response.status_code, _error(response).get('code')) not in _STALE_LICENSE_ERRORS):
             return False
-        self._set_fairplay_session(raw_url, {})
+        # Forget rejected rights locally for the route's single immediate retry.
+        # A successful mint replaces the pending cooldown. If the retry
+        # fails before reaching the license server, the next request must wait.
+        rejected = self.cache['fairplay_sessions'].pop(raw_url)
+        self._pending_cache_updates.setdefault('fairplay_sessions', {})[raw_url] = {
+            'expires_at': time.time() + _REMINT_COOLDOWN,
+            'scope': rejected['scope'],
+            'rejected': True,
+        }
         if response.status_code == 401:
             brand = self._stream_parts(raw_url)[0]
             tokens = dict(self.cache.get('disney_bam_tokens') or {})
-            tokens.pop(_BRANDS[brand][0], None)
-            self._update_cache('disney_bam_tokens', tokens)
+            key = _BRANDS[brand][0]
+            if (tokens.get(key) or {}).get('token') == rejected['license_headers']['Authorization']:
+                tokens.pop(key, None)
+                self._update_cache('disney_bam_tokens', tokens)
         return True
 
     def _mint(self, brand: str, channel_id: str, free: bool, fairplay: bool = False) -> dict:
@@ -485,8 +495,7 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
         if free or not requestor:
             r = self._post_playback(f'{_PLAYBACK}/tve/{variant}', body, token)
             parsed = self._parse_playback(r, brand, key_name)
-            if fairplay:
-                parsed['token'] = token
+            parsed['token'] = token
             return parsed
         auth = self._mvpd_auth().get(requestor) or {}
         if not auth.get('client_id'):
@@ -515,8 +524,7 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
                 f'Disney TVE: the {REQUESTORS[requestor]["label"]} sign-in has expired — sign in again '
                 'under Settings → TV Everywhere.')
         parsed = self._parse_playback(r, brand, key_name)
-        if fairplay:
-            parsed['token'] = token
+        parsed['token'] = token
         return parsed
 
     def _post_playback(self, url: str, body: dict, token: str) -> requests.Response:
@@ -555,7 +563,11 @@ class DisneyTVEScraper(MvpdCooldownMixin, BaseScraper):
         # No "Bearer " prefix on the license call, unlike the other BAM requests.
         headers = {**_BAM_HEADERS, 'Content-Type': 'application/octet-stream'}
         entry = (config.get('disney_streams') or {}).get(channel_id or '') or {}
-        token = ((config.get('disney_bam_tokens') or {}).get(entry.get('key') or '') or {}).get('token')
+        # Keep the token paired with its rights context across brand token refreshes.
+        # Older stream entries only have a brand key.
+        token = entry.get('token')
+        if not token:
+            token = ((config.get('disney_bam_tokens') or {}).get(entry.get('key') or '') or {}).get('token')
         if token:
             headers['Authorization'] = token
         if entry.get('rights_ctx'):
